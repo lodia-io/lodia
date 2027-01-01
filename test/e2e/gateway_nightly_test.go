@@ -181,6 +181,131 @@ func TestGatewayOverhead(t *testing.T) {
 	testenv.Test(t, f)
 }
 
+func TestGatewayClusterCARotation(t *testing.T) {
+	var (
+		k8s    client.WithWatch
+		access *tenantAccess
+		node   string
+		loops  []apiLoopRun
+	)
+	key := client.ObjectKey{Namespace: "team-gw-rotation", Name: controlPlane}
+	const class = "e2e-gateway-rotation"
+	gateway := tenantsGateway(key.Namespace)
+	f := features.New("a rotation of the cluster CA of a tenant behind the Gateway, under a loop outside and one in a pod").
+		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			k8s = newClient(t, cfg)
+			createTenant(ctx, t, k8s, key, class, behindTheGateway(key.Namespace))
+			createGateway(ctx, t, k8s, gateway)
+			return ctx
+		}).
+		Assess("the tenant is Ready, a node joins, and a loop outside and one in a pod get answers", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			until(ctx, t, 5*time.Minute, "Ready=True", func(ctx context.Context) error {
+				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
+			})
+			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
+			throughTheGateway(kubeconfig)
+			access = connect(t, kubeconfig)
+			nodeImages = []reference.NamedTagged{execImage(ctx, t, access)}
+			node = joinOneNode(ctx, t, cfg, k8s, key, access)
+			until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
+				return coreDNSAvailable(ctx, access.client)
+			})
+			image, err := build(ctx, cfg.KubeconfigFile(), "./test/"+apiLoop)
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := startLoops(ctx, t, cfg, k8s, access, key, node, image)
+			loops = append(loopsOf(started, readsOutside), loopsOf(started, readsInside)...)
+			return ctx
+		}).
+		Assess("the CredentialRotation is Completed with the node Ready all the while and no request lost, from outside through the Gateway or from inside through the tunnel, which ends at a certificate of the new CA", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			before := readLoops(ctx, t, "every loop's counts are read before the rotation", loops)
+			rotationPolicyInForce(ctx, t, k8s)
+			rotation := createRotation(ctx, t, k8s, key, "cluster-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClusterCA})
+			rotationReads(ctx, t, k8s, rotation, lodiav1alpha1.ReasonCompleted, 40*time.Minute)
+			completed := time.Now()
+			t.Logf("the rotation took %s from the object's creation to Completed", completed.Sub(rotation.CreationTimestamp.Time).Round(time.Second))
+			stayedReady(ctx, t, access, []string{node}, rotation.CreationTimestamp.Time)
+			after, logs := readLoopsPast(ctx, t, completed.Add(apiLoopTimeout+time.Second), loops)
+			checkLoops(t, loops, before, after, logs)
+			cp := &lodiav1alpha1.ControlPlane{}
+			if err := k8s.Get(ctx, key, cp); err != nil {
+				t.Fatal(err)
+			}
+			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
+			throughTheGateway(kubeconfig)
+			renewed := connect(t, kubeconfig)
+			if bytes.Equal(renewed.cfg.CAData, access.cfg.CAData) {
+				t.Error("a kubeconfig from after the rotation trusts what one from before it does")
+			}
+			session, err := intoTheTunnel(ctx, cp.Status.Endpoint.Tunnel, trusting(t, renewed.cfg.CAData))
+			if err != nil {
+				t.Fatalf("who trusts the new CA alone refuses the tunnel's certificate: %v", err)
+			}
+			_ = session.Close()
+			return ctx
+		}).
+		Assess("a credential-less flood of held sessions through the tunnel neither ends serve nor keeps a pod out, and is no weaker there than at the API's own name", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			cp := &lodiav1alpha1.ControlPlane{}
+			if err := k8s.Get(ctx, key, cp); err != nil {
+				t.Fatal(err)
+			}
+			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
+			throughTheGateway(kubeconfig)
+			fresh := connect(t, kubeconfig)
+			tunnel, api, cas := cp.Status.Endpoint.Tunnel, cp.Status.Endpoint.APIServer, trusting(t, fresh.cfg.CAData)
+			before, podUID := tunnelRestarts(ctx, t, k8s, key)
+
+			const target = 1500
+			held := flood(ctx, target, func(ctx context.Context) (net.Conn, error) {
+				outer, err := intoTheTunnel(ctx, tunnel, cas)
+				if err != nil {
+					return nil, err
+				}
+				return pipelineHeld(outer, api.Host, cas)
+			})
+			t.Logf("a credential-less flood through the Gateway to the tunnel held %d of %d sessions", len(held), target)
+			t.Log("the flood idles for two minutes")
+			time.Sleep(2 * time.Minute)
+			tunnelContainerMemory(ctx, t, managementNode(t, cfg), podUID)
+			for _, c := range held {
+				_ = c.Close()
+			}
+
+			if after, _ := tunnelRestarts(ctx, t, k8s, key); after != before {
+				t.Errorf("the tunnel sidecar restarted %d times under the flood, want none: it was killed for its memory", after-before)
+			}
+			until(ctx, t, 30*time.Second, "a pod's request through the tunnel is answered once the flood is over", func(ctx context.Context) error {
+				return tunnelAnswersUnauthorized(ctx, tunnel, api, cas, cp)
+			})
+
+			atAPI := flood(ctx, target, func(ctx context.Context) (net.Conn, error) {
+				raw, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", atTheGateway(api))
+				if err != nil {
+					return nil, err
+				}
+				return pipelineHeld(raw, api.Host, cas)
+			})
+			t.Logf("the same flood at the API's own name held %d of %d sessions", len(atAPI), target)
+			for _, c := range atAPI {
+				_ = c.Close()
+			}
+			return ctx
+		}).
+		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			if k8s == nil {
+				return ctx
+			}
+			if err := client.IgnoreNotFound(k8s.Delete(ctx, gateway)); err != nil {
+				t.Error(err)
+			}
+			closeTenant(ctx, t, k8s, key, class)
+			return ctx
+		}).
+		Feature()
+	testenv.Test(t, f)
+}
+
 func g6DirectService(key client.ObjectKey) *corev1.Service {
 	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name + g6ServiceSuffix},

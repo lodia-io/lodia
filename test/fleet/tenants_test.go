@@ -6,6 +6,7 @@ package fleet
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/tenant"
+	"go.lodia.io/lodia/internal/etcddruid"
 )
 
 const (
@@ -40,6 +42,7 @@ const (
 	pathAPI          = "api"
 	pathTunnel       = "tunnel"
 	pathKonnectivity = "konnectivity"
+	pathEtcd         = "etcd"
 )
 
 const pastEveryTimeout = 15 * time.Second
@@ -53,6 +56,7 @@ type tenantServer struct {
 	listener  net.Listener
 	conns     chan net.Conn
 	server    *http.Server
+	etcd      string
 
 	mu      sync.Mutex
 	tenants map[string]*stubTenant
@@ -101,7 +105,7 @@ type tenantConn struct {
 	last   atomic.Value
 }
 
-func startTenants(t *testing.T, admin client.Client, cfg *rest.Config, nodes int) *tenantServer {
+func startTenants(t *testing.T, admin client.Client, cfg *rest.Config, nodes int, etcd string) *tenantServer {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -113,7 +117,7 @@ func startTenants(t *testing.T, admin client.Client, cfg *rest.Config, nodes int
 	}
 	s := &tenantServer{
 		admin: admin, discovery: &discovery{client: httpClient, host: strings.TrimSuffix(cfg.Host, "/"), cached: map[string]*answer{}}, nodes: nodes,
-		listener: listener, conns: make(chan net.Conn), tenants: map[string]*stubTenant{}, certs: map[string]*tls.Certificate{},
+		listener: listener, conns: make(chan net.Conn), etcd: strings.TrimPrefix(etcd, "http://"), tenants: map[string]*stubTenant{}, certs: map[string]*tls.Certificate{},
 		padding: bytes.Repeat([]byte{'x'}, boundedBody), record: recorder{last: map[string]time.Time{}}, states: map[net.Conn]http.ConnState{},
 	}
 	s.server = &http.Server{
@@ -170,9 +174,12 @@ func (s *tenantServer) tenant(namespace string) *stubTenant {
 
 func (s *tenantServer) classify(name string) (*stubTenant, string) {
 	labels := strings.Split(name, ".")
+	etcd, _ := etcddruid.Endpoint(contract.EtcdName(controlPlaneName))
 	switch {
 	case len(labels) == 3 && labels[2] == "svc" && labels[0] == lodiav1alpha1.APIServerServiceName(controlPlaneName):
 		return s.tenant(labels[1]), pathService
+	case len(labels) == 3 && labels[2] == "svc" && labels[0] == etcd:
+		return s.tenant(labels[1]), pathEtcd
 	case len(labels) == 4 && labels[2]+"."+labels[3] == hostSuffix:
 		switch labels[0] {
 		case pathAPI, pathTunnel, pathKonnectivity:
@@ -201,7 +208,7 @@ func (s *tenantServer) handshake(raw net.Conn) {
 			s.unexpected.Add(1)
 			return nil, fmt.Errorf("no tenant answers %q", hello.ServerName)
 		}
-		if tenant.hanging.Load() {
+		if tenant.hanging.Load() && path != pathEtcd {
 			time.Sleep(pastEveryTimeout)
 			return nil, errors.New("hanging")
 		}
@@ -209,6 +216,9 @@ func (s *tenantServer) handshake(raw net.Conn) {
 	}})
 	_ = raw.SetDeadline(time.Now().Add(pastEveryTimeout))
 	if err := outer.Handshake(); err != nil {
+		if _, plain := errors.AsType[tls.RecordHeaderError](err); plain {
+			s.unexpected.Add(1)
+		}
 		_ = raw.Close()
 		return
 	}
@@ -217,6 +227,10 @@ func (s *tenantServer) handshake(raw net.Conn) {
 	case pathKonnectivity:
 		_, _ = io.Copy(io.Discard, outer)
 		_ = raw.Close()
+		return
+	case pathEtcd:
+		_ = raw.SetDeadline(time.Time{})
+		s.relayToEtcd(outer)
 		return
 	case pathTunnel:
 		inner := tls.Server(outer, &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
@@ -237,15 +251,30 @@ func (s *tenantServer) handshake(raw net.Conn) {
 	}
 }
 
+func (s *tenantServer) relayToEtcd(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	etcd, err := net.Dial("tcp", s.etcd)
+	if err != nil {
+		return
+	}
+	go func() {
+		_, _ = io.Copy(etcd, conn)
+		_ = etcd.Close()
+	}()
+	_, _ = io.Copy(conn, etcd)
+}
+
 func (s *tenantServer) serving(tenant *stubTenant, path string) (*tls.Config, error) {
-	secret := lodiav1alpha1.APIServerServingSecret
+	secret, protocol := lodiav1alpha1.APIServerServingSecret.Name(controlPlaneName), "http/1.1"
 	switch path {
 	case pathTunnel:
-		secret = lodiav1alpha1.TunnelServingSecret
+		secret = lodiav1alpha1.TunnelServingSecret.Name(controlPlaneName)
 	case pathKonnectivity:
-		secret = lodiav1alpha1.KonnectivityServerSecret
+		secret = lodiav1alpha1.KonnectivityServerSecret.Name(controlPlaneName)
+	case pathEtcd:
+		secret, protocol = contract.EtcdCertificateSecretName(controlPlaneName, contract.EtcdServerRole, 1), "h2"
 	}
-	key := tenant.namespace + "/" + secret.Name(controlPlaneName)
+	key := tenant.namespace + "/" + secret
 	s.mu.Lock()
 	cert := s.certs[key]
 	s.mu.Unlock()
@@ -253,7 +282,7 @@ func (s *tenantServer) serving(tenant *stubTenant, path string) (*tls.Config, er
 		read := &corev1.Secret{}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := s.admin.Get(ctx, client.ObjectKey{Namespace: tenant.namespace, Name: secret.Name(controlPlaneName)}, read); err != nil {
+		if err := s.admin.Get(ctx, client.ObjectKey{Namespace: tenant.namespace, Name: secret}, read); err != nil {
 			return nil, err
 		}
 		pair, err := tls.X509KeyPair(read.Data[corev1.TLSCertKey], read.Data[corev1.TLSPrivateKeyKey])
@@ -265,7 +294,7 @@ func (s *tenantServer) serving(tenant *stubTenant, path string) (*tls.Config, er
 		s.certs[key] = cert
 		s.mu.Unlock()
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*cert}, ClientAuth: tls.RequestClientCert, NextProtos: []string{"http/1.1"}}, nil
+	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*cert}, ClientAuth: tls.RequestClientCert, NextProtos: []string{protocol}}, nil
 }
 
 type chanListener struct {
@@ -295,6 +324,7 @@ const (
 	nodeLeasePath = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases"
 	nodesPath     = "/api/v1/nodes"
 	clientCAsPath = "/api/v1/namespaces/kube-system/configmaps/extension-apiserver-authentication"
+	metricsPath   = "/metrics"
 )
 
 func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -328,6 +358,8 @@ func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeList(w, t, s.nodeList())
 	case r.Method == http.MethodGet && path == clientCAsPath:
 		s.writeClientCAs(w, r, t)
+	case r.Method == http.MethodGet && path == metricsPath:
+		s.writeMetrics(w, r, t)
 	default:
 		res, ok := parseResource(path)
 		if !ok {
@@ -393,6 +425,15 @@ func (s *tenantServer) writeClientCAs(w http.ResponseWriter, r *http.Request, t 
 		ObjectMeta: metav1.ObjectMeta{Name: "extension-apiserver-authentication", Namespace: metav1.NamespaceSystem},
 		Data:       files,
 	})
+}
+
+func (s *tenantServer) writeMetrics(w http.ResponseWriter, r *http.Request, t *stubTenant) {
+	keys := &corev1.Secret{}
+	if err := s.admin.Get(r.Context(), client.ObjectKey{Namespace: t.namespace, Name: lodiav1alpha1.EncryptionConfigSecret.Name(controlPlaneName)}, keys); err != nil {
+		writeStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, err.Error())
+		return
+	}
+	_, _ = fmt.Fprintf(w, "apiserver_encryption_config_controller_last_config_info{apiserver_id_hash=\"sha256:00\",hash=\"sha256:%x\"} 1\n", sha256.Sum256(keys.Data[lodiav1alpha1.EncryptionConfigKey]))
 }
 
 func (s *tenantServer) leaderLease(name string) *coordinationv1.Lease {

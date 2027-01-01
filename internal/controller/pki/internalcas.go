@@ -25,9 +25,6 @@ type internalCA struct {
 	// bundle has the roots, and pair is the certificate that is shown to those who trust them.
 	bundle, pair lodiav1alpha1.Secret
 	profile      certs.Profile
-	lifetime     time.Duration
-	// reread says that the API servers read bundle again while they run, so that they restart only for a CA that leaves it.
-	reread bool
 	// taken says whether everybody who is shown pair trusts the CA that the bundle has got.
 	taken func(*Part, *tenant) bool
 	// gone is when nobody shows a certificate of a CA before that of the record any more, and zero while somebody does.
@@ -39,25 +36,18 @@ type internalCA struct {
 	lag func(*tenant, record) string
 }
 
-// internalCAs are in the order in which they mostly hold up the end of a rotation of all of them.
-func (r *Part) internalCAs(t *tenant) []internalCA {
-	cas := []internalCA{{
+// internalCAs are in the order in which they mostly hold up the end of a rotation of both.
+var internalCAs = []internalCA{
+	{
 		name: etcdCA, bundle: lodiav1alpha1.EtcdCASecret, pair: lodiav1alpha1.APIServerEtcdClientSecret,
-		profile: certs.Profile{CommonName: "kube-apiserver-etcd-client", Usages: clientAuth}, lifetime: r.LeafLifetime,
-		taken: (*Part).etcdTaken, gone: (*Part).etcdGone, told: (*tenant).etcdTold, waits: (*tenant).etcdPairWaits, lag: (*tenant).etcdLag,
-	}}
-	if t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		cas = append(cas, internalCA{
-			name: tunnelCA, bundle: lodiav1alpha1.TunnelCASecret, pair: lodiav1alpha1.TunnelClientSecret,
-			profile: certs.Profile{CommonName: "tunnel-client", Usages: clientAuth}, lifetime: certs.TunnelClientLifetime, reread: true,
-			taken: (*Part).tunnelTaken, gone: (*Part).tunnelGone, lag: (*tenant).tunnelLag,
-		})
-	}
-	return append(cas, internalCA{
+		profile: certs.Profile{CommonName: "kube-apiserver-etcd-client", Usages: clientAuth},
+		taken:   (*Part).etcdTaken, gone: (*Part).etcdGone, told: (*tenant).etcdTold, waits: (*tenant).etcdPairWaits, lag: (*tenant).etcdLag,
+	},
+	{
 		name: frontProxyCA, bundle: lodiav1alpha1.FrontProxyCASecret, pair: lodiav1alpha1.FrontProxyClientSecret,
-		profile: certs.Profile{CommonName: contract.FrontProxyClientCommonName, Usages: clientAuth}, lifetime: r.LeafLifetime,
-		taken: (*Part).frontProxyTaken, gone: (*Part).frontProxyGone, lag: (*tenant).frontProxyLag,
-	})
+		profile: certs.Profile{CommonName: contract.FrontProxyClientCommonName, Usages: clientAuth},
+		taken:   (*Part).frontProxyTaken, gone: (*Part).frontProxyGone, lag: (*tenant).frontProxyLag,
+	},
 }
 
 // frontProxyTaken goes by the tenant's own copy, from which its extension API servers learn whom to trust.
@@ -72,22 +62,6 @@ func (r *Part) frontProxyGone(t *tenant, rec record) time.Time {
 		return time.Time{}
 	}
 	return t.now
-}
-
-func (r *Part) tunnelTaken(t *tenant) bool {
-	at := takenAt(t.existing[t.secret(lodiav1alpha1.TunnelCASecret)], r.SignerPropagation)
-	t.wakeAt(at)
-	return come(at, t.now)
-}
-
-// tunnelGone goes by what Tenant has brought to the nodes, which until then show what a CA before signed.
-func (r *Part) tunnelGone(t *tenant, rec record) time.Time {
-	addons, pair := t.cp.Status.Addons, t.existing[t.secret(lodiav1alpha1.TunnelClientSecret)]
-	leaf := t.ownCertificate(lodiav1alpha1.TunnelClientSecret)
-	if leaf == nil || !signedBy(leaf, rec.own.Cert) || addons == nil || addons.TunnelClient.Hash != contract.TunnelClientHash(pair.Data) {
-		return time.Time{}
-	}
-	return addons.TunnelClient.Since.Add(time.Second + r.SignerPropagation)
 }
 
 // internalFacts are what the pass has found beside the record of an internal CA.
@@ -107,9 +81,9 @@ type internalState struct {
 
 type internalStates []internalState
 
-func (r *Part) internalStates(t *tenant) internalStates {
+func (t *tenant) internalStates() internalStates {
 	var out internalStates
-	for _, c := range r.internalCAs(t) {
+	for _, c := range internalCAs {
 		s := internalState{internalCA: c, rec: readRecord(t.existing[t.name("cakey-"+c.name)])}
 		// Before the first Etcd there is nobody who trusts a CA.
 		if !t.seen.NoEtcdYet {
@@ -121,7 +95,7 @@ func (r *Part) internalStates(t *tenant) internalStates {
 	return out
 }
 
-// names is a record that names each object which one of the three does, for their one queue.
+// names is a record that names each object which one of the two does, for their one queue.
 func (s internalStates) names() record {
 	var out record
 	for _, c := range s {
@@ -143,7 +117,7 @@ func (s internalStates) served(q *queue, cp *lodiav1alpha1.ControlPlane) []types
 }
 
 // left are the objects of a rotation under way that are all gone.
-// It runs to its end with all three CAs, unless one is lost, which is replaced for an object alone.
+// It runs to its end with both CAs, unless one is lost, which is replaced for an object alone.
 func (s internalStates) left() []types.UID {
 	i := slices.IndexFunc(s, func(c internalState) bool { return len(c.rec.replaced) > 0 })
 	if _, lost := s.lost(); lost || i < 0 {
@@ -171,7 +145,7 @@ func (s internalStates) busy() bool {
 }
 
 // wishes are what the objects ask of each record.
-// A rotation under way is of every record, and the next one waits for the end of all three, unless one is lost.
+// A rotation under way is of every record, and the next one waits for the end of both, unless one is lost.
 func (s internalStates) wishes(q *queue, cp *lodiav1alpha1.ControlPlane) map[string]*wish {
 	served, left, next, out := s.served(q, cp), s.left(), q.wish, map[string]*wish{}
 	if _, lost := s.lost(); lost && !q.replace || !lost && s.busy() {
@@ -251,11 +225,7 @@ func (r *Part) internalBundle(ctx context.Context, t *tenant, c internalCA) erro
 	if err != nil {
 		return err
 	}
-	restarts := rec.restarts(roots(stored), t.now)
-	if c.reread {
-		restarts = t.reduces(stored, rec.trusted(), nil)
-	}
-	r.applyBundle(ctx, t, name, pem, t.restartTime(stored, restarts))
+	r.applyBundle(ctx, t, name, pem, t.restartTime(stored, rec.restarts(roots(stored), t.now)))
 	return nil
 }
 
@@ -272,7 +242,7 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 		t.etcdPairAwaited = true
 		return nil
 	default:
-		if leaf, err = rec.own.Issue(c.profile, t.now, c.lifetime); err != nil {
+		if leaf, err = rec.own.Issue(c.profile, t.now, r.LeafLifetime); err != nil {
 			return err
 		}
 		t.wakeAt(certs.RenewalTime(leaf.Cert))
@@ -357,11 +327,4 @@ func (t *tenant) frontProxyLag(rec record) string {
 		return t.rotationEnd()
 	}
 	return ""
-}
-
-func (t *tenant) tunnelLag(rec record) string {
-	if len(rec.replaced) == 0 {
-		return ""
-	}
-	return "the old tunnel CA leaves " + t.secret(lodiav1alpha1.TunnelCASecret) + " once the nodes have a certificate of the new one" + t.says()
 }

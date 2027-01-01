@@ -40,7 +40,7 @@ ControlPlaneSpec is what the owner of the cluster wants.
 | `health` | [Health](#health) | Configures how Lodia protects the tenant's workloads. |
 | `serviceAccount` | [ServiceAccount](#serviceaccount) | Configures the tokens the API server issues. |
 | `restoreFrom` | [RestoreFrom](#restorefrom) | Starts the datastore from a Backup, whose source this ControlPlane replaces; set only at creation. The restored cluster has new CAs, so its nodes join again and old kubeconfigs stop working. |
-| `paused` | boolean | Stops Lodia's work here, a deletion included; everything keeps running, and KubeconfigRequests and ComponentCredentials are still served. Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate. |
+| `paused` | boolean | Stops Lodia's work here, a deletion included; everything keeps running, and KubeconfigRequests and ComponentCredentials are still served. Nothing renews certificates or holds the controller manager meanwhile. |
 
 ### HighAvailability
 
@@ -782,7 +782,6 @@ It can exist before the addons were ever applied in full, and has no version the
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
 | `trustTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The later lodia.io/restart-time of the two bundles that kube-system/extension-apiserver-authentication in the tenant holds, that of the client CAs in client-ca-file and that of the front proxy's CA in requestheader-client-ca-file. Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it. |
 | `clusterCATime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The lodia.io/restart-time of the cluster CA bundle that the tenant has in cluster-info of kube-public, which kubeadm join reads, and in kube-root-ca.crt of kube-system; a CredentialRotation of the cluster CA ends with it. The controller manager writes the second into every namespace, where pods read it, and Lodia looks at that of kube-system alone. It reads the bundle only when it starts, so after a change the field follows once it has restarted. |
-| `tunnelClient` | [TunnelClientStatus](#tunnelclientstatus) | The client certificate of the in-cluster tunnel that the nodes have, from Secret kube-system/apiserver-proxy-client in the tenant; absent without endpoint.gateway. In a CredentialRotation of the internal CAs the old tunnel CA leaves five minutes after the nodes have a certificate of the new one. |
 
 ### EndpointStatus
 
@@ -804,15 +803,6 @@ HostPort is a host and a port.
 | --- | --- | --- |
 | `host` **required** | string | An IP address, an IPv6 one without brackets, or a lowercase DNS name: labels of at most 63 characters, and not digits and dots alone. |
 | `port` **required** | integer | A TCP port. At least 1. At most 65535. |
-
-### TunnelClientStatus
-
-TunnelClientStatus names a client certificate of the in-cluster tunnel, and says since when the nodes have it.
-
-| Field | Type | |
-| --- | --- | --- |
-| `hash` **required** | string | The SHA-256 of tls.crt of Secret &lt;cp&gt;-tunnel-client, in hexadecimal. |
-| `since` **required** | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found the certificate in the tenant's Secret for the first time. |
 
 ### DatastoreStatus
 
@@ -1202,12 +1192,12 @@ After creation gracePeriodSeconds can only be lowered and ifLost only become Rep
 
 ### RotationCredential
 
-RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; InternalCAs are the CAs of etcd, of what the API server shows to extension API servers, and behind a Gateway of what the nodes show to the tunnel, which only the control plane and those servers trust; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with; KubeletSigner is the CA that signs the certificates that the nodes sign in with; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts; EncryptionKey is the key that encrypts the tenant's Secrets in etcd.
+RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; InternalCAs are the CAs of etcd and of what the API server shows to extension API servers, which only the control plane and those servers trust; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with; KubeletSigner is the CA that signs the certificates that the nodes sign in with; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts; EncryptionKey is the key that encrypts the tenant's Secrets in etcd.
 
 | Value | |
 | --- | --- |
 | `ClusterCA` | Is the tenant's cluster CA. |
-| `InternalCAs` | Is the tenant's etcd CA, front-proxy CA and tunnel CA. |
+| `InternalCAs` | Is the tenant's etcd CA and front-proxy CA. |
 | `ClientCA` | Is the tenant's client CA. |
 | `KubeletSigner` | Is the tenant's kubelet signer. |
 | `KubeconfigRequestCA` | Is the tenant's request CA, which signs KubeconfigRequest certificates. |

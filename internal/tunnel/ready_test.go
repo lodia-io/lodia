@@ -5,7 +5,6 @@ package tunnel
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"io"
@@ -24,13 +23,9 @@ const apiHost = "api.lodia.test"
 
 var advertiseProfile = certs.Profile{CommonName: "kube-apiserver", IPAddresses: []net.IP{loopbackIP}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 
-func noClientCert(c *tls.Config) {
-	c.ClientAuth = tls.NoClientCert
-}
-
 func startAPIServer(t *testing.T, leaf *certs.Certificate) *tlsUpstream {
 	t.Helper()
-	return startTLSUpstream(t, leaf, noClientCert)
+	return startTLSUpstream(t, leaf, nil)
 }
 
 func byName(t *testing.T, addr string) string {
@@ -45,7 +40,7 @@ func byName(t *testing.T, addr string) string {
 func startCheckedProxy(t *testing.T, upstream string, ca map[string][]byte, tune func(*Proxy)) *proxyFixture {
 	t.Helper()
 	f := newProxyFixture(t, byName(t, upstream), func(p *Proxy) {
-		p.CertDir = ""
+		p.Tunnel = false
 		p.Resolver = always("127.0.0.1")
 		if tune != nil {
 			tune(p)

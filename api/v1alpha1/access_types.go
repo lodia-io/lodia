@@ -401,14 +401,14 @@ type CredentialRotationSpec struct {
 	IfLost IfLost `json:"ifLost,omitempty"`
 }
 
-// RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; InternalCAs are the CAs of etcd, of what the API server shows to extension API servers, and behind a Gateway of what the nodes show to the tunnel, which only the control plane and those servers trust; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with; KubeletSigner is the CA that signs the certificates that the nodes sign in with; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts; EncryptionKey is the key that encrypts the tenant's Secrets in etcd.
+// RotationCredential is the credential a CredentialRotation replaces: ClusterCA is the CA that signs what the API server, konnectivity-server and the tunnel serve with, and what the API server shows to kubelets, so every node and every kubeconfig trusts it; InternalCAs are the CAs of etcd and of what the API server shows to extension API servers, which only the control plane and those servers trust; ClientCA is the CA that signs the certificates that Lodia and the control plane's components sign in with; KubeletSigner is the CA that signs the certificates that the nodes sign in with; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else; ServiceAccountKey is the key that signs the tokens of the tenant's ServiceAccounts; EncryptionKey is the key that encrypts the tenant's Secrets in etcd.
 // +kubebuilder:validation:Enum=ClusterCA;InternalCAs;ClientCA;KubeletSigner;KubeconfigRequestCA;ServiceAccountKey;EncryptionKey
 type RotationCredential string
 
 const (
 	// RotationCredentialClusterCA is the tenant's cluster CA.
 	RotationCredentialClusterCA RotationCredential = "ClusterCA"
-	// RotationCredentialInternalCAs is the tenant's etcd CA, front-proxy CA and tunnel CA.
+	// RotationCredentialInternalCAs is the tenant's etcd CA and front-proxy CA.
 	RotationCredentialInternalCAs RotationCredential = "InternalCAs"
 	// RotationCredentialClientCA is the tenant's client CA.
 	RotationCredentialClientCA RotationCredential = "ClientCA"

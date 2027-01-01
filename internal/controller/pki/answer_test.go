@@ -227,12 +227,6 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		}, true},
 		{"the time that the tenant trusts the client CAs from", ofPlain, reportTrustLost, true},
 		{"the time that the tenant has the cluster CAs from", ofPlain, reportClusterCATaken, true},
-		{"the tunnel's client certificate that the nodes have", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			reportTunnelClient(t, cp, strings.Repeat("0", 64), time.Now())
-		}, true},
-		{"since when they have it", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			reportTunnelClient(t, cp, strings.Repeat("0", 64), time.Now().Add(time.Minute))
-		}, true},
 		{"the generation that the Etcd names", ofPlain, members(contract.EtcdMembers{Generation: 1}), true},
 		{"whether every member runs it", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true}), true},
 		{"whether a member that stops would start again", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true, Stranded: true}), true},

@@ -68,25 +68,19 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"no mode", nil, "usage"},
 		{"an unknown mode", []string{"tunnel"}, "usage"},
 		{"a stray argument", []string{"probe", "--socket=s", "stray"}, "stray"},
-		{"serve without --listen", []string{"serve", "--hostname=h", "--cert-dir=c", "--client-ca=a", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--listen"},
-		{"serve without --hostname", []string{"serve", "--listen=l:1", "--cert-dir=c", "--client-ca=a", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--hostname"},
-		{"serve without --cert-dir", []string{"serve", "--listen=l:1", "--hostname=h", "--client-ca=a", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--cert-dir"},
-		{"serve without --client-ca", []string{"serve", "--listen=l:1", "--hostname=h", "--cert-dir=c", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--client-ca"},
-		{"serve without --upstream", []string{"serve", "--listen=l:1", "--hostname=h", "--cert-dir=c", "--client-ca=a", "--health-probe-bind-address=p:1"}, "--upstream"},
-		{"serve without --health-probe-bind-address", []string{"serve", "--listen=l:1", "--hostname=h", "--cert-dir=c", "--client-ca=a", "--upstream=u:1"}, "--health-probe-bind-address"},
+		{"serve without --listen", []string{"serve", "--hostname=h", "--cert-dir=c", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--listen"},
+		{"serve without --hostname", []string{"serve", "--listen=l:1", "--cert-dir=c", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--hostname"},
+		{"serve without --cert-dir", []string{"serve", "--listen=l:1", "--hostname=h", "--upstream=u:1", "--health-probe-bind-address=p:1"}, "--cert-dir"},
+		{"serve without --upstream", []string{"serve", "--listen=l:1", "--hostname=h", "--cert-dir=c", "--health-probe-bind-address=p:1"}, "--upstream"},
+		{"serve without --health-probe-bind-address", []string{"serve", "--listen=l:1", "--hostname=h", "--cert-dir=c", "--upstream=u:1"}, "--health-probe-bind-address"},
 		{"addr without --address", []string{"addr"}, "--address"},
 		{"addr without --address, checking", []string{"addr", "--check"}, "--address"},
 		{"addr with no IP", []string{"addr", "--address=tunnel.lodia.test"}, "--address"},
-		{"proxy without --listen", []string{"proxy", "--upstream=u:1", "--cert-dir=c", "--ca=a", "--socket=s"}, "--listen"},
-		{"proxy without --upstream", []string{"proxy", "--listen=l:1", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
-		{"proxy without the tunnel and without --listen", []string{"proxy", "--upstream=u:1", "--ca=a", "--socket=s"}, "--listen"},
-		{"proxy without the tunnel and without --upstream", []string{"proxy", "--listen=l:1", "--ca=a", "--socket=s"}, "--upstream"},
-		{"proxy without the tunnel and without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--ca=a"}, "--socket"},
-		{"proxy without the tunnel and with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--ca=a", "--socket=s"}, "--upstream"},
-		{"proxy without the tunnel and without --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--socket=s"}, "--ca"},
-		{"proxy without --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--cert-dir=c", "--socket=s"}, "--ca"},
-		{"proxy without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--cert-dir=c", "--ca=a"}, "--socket"},
-		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
+		{"proxy without --listen", []string{"proxy", "--upstream=u:1", "--ca=a", "--socket=s"}, "--listen"},
+		{"proxy without --upstream", []string{"proxy", "--listen=l:1", "--ca=a", "--socket=s"}, "--upstream"},
+		{"proxy without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--ca=a"}, "--socket"},
+		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--ca=a", "--socket=s"}, "--upstream"},
+		{"proxy without --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--socket=s"}, "--ca"},
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
 		{"install without a path", []string{"install"}, "install <path>"},
@@ -238,15 +232,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tunnelCA, err := certs.NewCA("tunnel", time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 	servingLeaf, err := cluster.Issue(certs.Profile{CommonName: "localhost", DNSNames: []string{"localhost"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientLeaf, err := tunnelCA.Issue(certs.Profile{CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +272,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	}
 
 	serve := start(t, "serve",
-		"--listen="+serveListen, "--hostname=localhost", "--cert-dir="+pairDir(t, servingLeaf), "--client-ca="+caDir(t, tunnelCA),
+		"--listen="+serveListen, "--hostname=localhost", "--cert-dir="+pairDir(t, servingLeaf),
 		"--upstream="+upstream.Addr().String(), "--health-probe-bind-address="+health)
 	eventually(t, "/healthz", func() bool {
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+health+"/healthz", http.NoBody)
@@ -302,7 +288,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	})
 
 	proxy := start(t, "proxy",
-		"--listen="+proxyListen, "--upstream="+net.JoinHostPort("localhost", servePort), "--cert-dir="+pairDir(t, clientLeaf), "--ca="+caDir(t, cluster), "--socket="+socket)
+		"--listen="+proxyListen, "--upstream="+net.JoinHostPort("localhost", servePort), "--tunnel", "--ca="+caDir(t, cluster), "--socket="+socket)
 	eventually(t, "probe", func() bool { return exitCode(t, "probe", "--socket="+socket) == 0 })
 
 	echoed := func() error {
@@ -322,24 +308,6 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 		return err
 	}
 	eventually(t, "a byte through proxy and serve", func() bool { return echoed() == nil })
-
-	refused := &tls.Config{ServerName: "localhost", RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS13}
-	refused.RootCAs.AddCert(cluster.Cert)
-	raw, err := net.DialTimeout("tcp", serveListen, 10*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = raw.Close() }()
-	c := tls.Client(raw, refused)
-	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Write([]byte("ping")); err == nil {
-		_, err = c.Read(make([]byte, 1))
-		if err == nil {
-			t.Fatal("serve took a session with no client certificate")
-		}
-	}
 
 	for name, cmd := range map[string]*exec.Cmd{"proxy": proxy, "serve": serve} {
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {

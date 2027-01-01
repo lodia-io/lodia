@@ -258,8 +258,8 @@ func (w *queueWalker) steps(s queueWalk) []queueStep {
 }
 
 type internalQueueWalk struct {
-	Records, Newest [3]queuedRecord
-	ToldBoth        [3]bool
+	Records, Newest [2]queuedRecord
+	ToldBoth        [2]bool
 	Objects         [walkObjects]queuedObject
 	Wrong           string
 	Made, Left      int8
@@ -268,8 +268,8 @@ type internalQueueWalk struct {
 type internalQueueStep = walkStep[internalQueueWalk]
 
 type internalPass struct {
-	records  [3]queuedRecord
-	toldBoth [3]bool
+	records  [2]queuedRecord
+	toldBoth [2]bool
 	objects  [walkObjects]queuedObject
 }
 
@@ -288,7 +288,7 @@ func (w *internalQueueWalker) states(p internalPass, ends int, over bool) (*tena
 	tn := newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}}, w.now)
 	tn.cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{RestartTime: &metav1.Time{Time: w.now}}}
 	var out internalStates
-	for i, name := range []string{etcdCA, tunnelCA, frontProxyCA} {
+	for i, name := range []string{etcdCA, frontProxyCA} {
 		secret, told := lodiav1alpha1.Secret("bundle-"+name), roots(w.bundles[p.toldBoth[i]])
 		tn.existing[tn.secret(secret)] = w.bundles[p.toldBoth[i]]
 		out = append(out, internalState{
@@ -412,7 +412,7 @@ func (w *internalQueueWalker) begun(p internalPass, before internalState, served
 	}
 	if !lost && len(served) == 0 && slices.ContainsFunc(p.records[:], func(r queuedRecord) bool { return r.Phase == queueUnderWay }) &&
 		!slices.ContainsFunc(p.records[:], func(r queuedRecord) bool { return r.Phase == queueLost || r.Phase == queueOldCopy }) {
-		return "the next rotation starts before the one under way is over with all three"
+		return "the next rotation starts before the one under way is over with both"
 	}
 	return ""
 }
@@ -426,14 +426,13 @@ func (w *internalQueueWalker) steps(s internalQueueWalk) []internalQueueStep {
 				found = append(found, o)
 			}
 		}
-		for ends := range 4 {
-			if ends == 3 {
+		for ends := range 3 {
+			if ends == 2 {
 				add(w.pass(before, ends, true, 1, 0))
-				add(w.pass(before, ends, true, 2, 0))
 			}
 			for _, over := range []bool{true, false} {
 				for written := range 3 {
-					add(w.pass(before, ends, over, 3, written))
+					add(w.pass(before, ends, over, 2, written))
 				}
 			}
 		}
@@ -569,7 +568,7 @@ func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T
 	}
 }
 
-func TestEveryObjectOfTheThreeInternalCAsEndsInWhateverOrderTheyComeAndTheirRecordsAreLost(t *testing.T) {
+func TestEveryObjectOfTheInternalCAsEndsInWhateverOrderTheyComeAndTheirRecordsAreLost(t *testing.T) {
 	t.Parallel()
 	w := &internalQueueWalker{queueWalker: newQueueWalker(t), runs: map[internalPass][]internalOutcome{}}
 	for _, c := range []struct {

@@ -31,9 +31,6 @@ const Backdate = 5 * time.Minute
 // The schema repeats it as the upper bound of cluster-signing-duration, since the API module cannot import it.
 const KubeletClientLifetime = 30 * 24 * time.Hour
 
-// TunnelClientLifetime outlasts 30 days without a renewal, which comes at two thirds (docs/decisions/apiserver-proxy.md).
-const TunnelClientLifetime = 90 * 24 * time.Hour
-
 // KubeconfigRequestLifetime is the schema's maximum of a KubeconfigRequest's spec.expirationSeconds.
 const KubeconfigRequestLifetime = 24 * time.Hour
 

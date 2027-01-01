@@ -11,7 +11,6 @@ Decided 2026-12-10.
 | `<cp>-client-ca` | when a CA that still counts leaves it | the API server |
 | `<cp>-etcd-ca`, `<cp>-front-proxy-ca` | when a CA leaves it, or a new one has no link | the API server |
 | `<cp>-sa-keys` | when [a key leaves](the-serviceaccount-key-in-three-steps.md) | the API server |
-| `<cp>-tunnel-ca` | when a CA leaves it | the API server |
 | `<cp>-konnectivity-server` | with every change | the API server, where konnectivity is older than v0.37.3 |
 | `<cp>-ca-bundle` | with every change | the controller manager |
 | `<cp>-apiserver-serving` | when [a CA without a link](the-cluster-ca-waits-for-no-node.md) takes it over | the API server, and the scheduler before 1.36 |
@@ -29,7 +28,7 @@ Tenant then reports the later of their times in `status.addons.trustTime`, and a
 
 ## Why
 
-- A component reads three of the eight only when it starts.
+- A component reads three of the seven only when it starts.
   An API server waits for [its bundles of CAs](an-api-server-waits-for-etcd.md) and [its keys](tokens-signed-by-a-sidecar.md), and a controller manager for [its bundle](the-cluster-ca-waits-for-no-node.md#why).
 - The API server loads a changed client CA bundle by itself, and refuses the next request.
   But it checks a certificate only when a request begins ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203)), and a `watch` or an `exec` runs on until the replica that serves it stops.

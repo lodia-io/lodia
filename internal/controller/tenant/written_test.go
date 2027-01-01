@@ -284,7 +284,6 @@ func TestAnApplyThatTakesTwelveSecondsLands(t *testing.T) {
 	for _, c := range []struct{ namespace, path string }{
 		{"tenant-lands-binding", clusterRoleBindings + "lodia:cluster-admins"},
 		{"tenant-lands-addon", kubeSystemConfigMaps + "coredns"},
-		{"tenant-lands-pair", "/api/v1/namespaces/kube-system/secrets/" + clientSecret},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()

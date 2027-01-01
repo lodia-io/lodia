@@ -116,11 +116,7 @@ type dialFixture struct {
 
 func newDialFixture(t *testing.T, tunnel bool, addrs ...netip.Addr) *dialFixture {
 	t.Helper()
-	certDir := ""
-	if tunnel {
-		certDir = "c"
-	}
-	p, err := NewProxy("240.0.0.1:6443", tunnelHost+":443", certDir, "a", "s", discardLog())
+	p, err := NewProxy("240.0.0.1:6443", tunnelHost+":443", tunnel, "a", "s", discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,13 +127,9 @@ func newDialFixture(t *testing.T, tunnel bool, addrs ...netip.Addr) *dialFixture
 	p.ca = caSource(p.CADir, 0, p.Log)
 	p.ca.current.Store(roots(ca))
 	if tunnel {
-		pair := tlsPair(t, client(t, ca))
-		p.pair = pairSource(certDir, 0, p.Log)
-		p.pair.current.Store(&pair)
 		f.tls = &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{tlsPair(t, serving(t, ca))},
-			ClientAuth:   tls.RequireAnyClientCert,
 		}
 	}
 	return f
@@ -147,7 +139,7 @@ func (f *dialFixture) answeringAfter(wait time.Duration) func(ctx context.Contex
 	return f.net.serving(func(c net.Conn) {
 		defer func() { _ = c.Close() }()
 		time.Sleep(wait)
-		if !f.tunneled() {
+		if !f.Tunnel {
 			_, _ = c.Write([]byte("k"))
 			return
 		}
@@ -189,7 +181,7 @@ func (f *dialFixture) dial(t *testing.T) (time.Duration, error) {
 	if err != nil {
 		return took, err
 	}
-	if !f.tunneled() {
+	if !f.Tunnel {
 		_, _ = upstream.Read(make([]byte, 1))
 	}
 	return took, nil
@@ -202,7 +194,7 @@ func (f *dialFixture) answers(t *testing.T) bool {
 		return false
 	}
 	defer func() { _ = upstream.Close() }()
-	if f.tunneled() {
+	if f.Tunnel {
 		return true
 	}
 	n, _ := upstream.Read(make([]byte, 1))

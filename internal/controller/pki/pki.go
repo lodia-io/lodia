@@ -66,7 +66,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	if t.clusterQueue, err = r.readQueue(ctx, t, t.clusterRecord(), lodiav1alpha1.RotationCredentialClusterCA, objects); err != nil {
 		return nil, err
 	}
-	if t.internalQueue, err = r.readQueue(ctx, t, r.internalStates(t).names(), lodiav1alpha1.RotationCredentialInternalCAs, objects); err != nil {
+	if t.internalQueue, err = r.readQueue(ctx, t, t.internalStates().names(), lodiav1alpha1.RotationCredentialInternalCAs, objects); err != nil {
 		return nil, err
 	}
 	if t.clientQueue, err = r.readQueue(ctx, t, t.clientRecord(), lodiav1alpha1.RotationCredentialClientCA, objects); err != nil {
@@ -96,7 +96,7 @@ func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.Crede
 	}
 	answer := t.answer(t.certificatesReady())
 	answer.notAfter = t.notAfter()
-	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, r.internalStates(t))), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.signerQueue, r.signerStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, &t.encryptionQueue, t.encryptionStands()))
+	return answer, errors.Join(t.writeErr, r.reportQueue(ctx, t, &t.clusterQueue, r.clusterStands(t)), r.reportQueue(ctx, t, &t.internalQueue, r.internalStands(t, t.internalStates())), r.reportQueue(ctx, t, &t.clientQueue, r.clientStands(t)), r.reportQueue(ctx, t, &t.signerQueue, r.signerStands(t)), r.reportQueue(ctx, t, &t.requestQueue, r.requestStands(t)), r.reportQueue(ctx, t, &t.keyQueue, r.keyStands(t)), r.reportQueue(ctx, t, &t.encryptionQueue, t.encryptionStands()))
 }
 
 // Wait tells the rotations of a ControlPlane that is paused or being deleted, for which there is no answer.

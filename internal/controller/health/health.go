@@ -91,8 +91,6 @@ type Reconciler struct {
 type prober struct {
 	direct *http.Client
 	roots  *x509.CertPool
-	// client is for the tunnel, in gateway mode alone.
-	client *tls.Certificate
 }
 
 // renewal is when Health saw a version of a Lease first, by its own clock: whoever writes the Lease has another.
@@ -214,58 +212,34 @@ func (r *Reconciler) reachable(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, reason, answer), reason, nil
 }
 
+// certificates returns the condition of a pass that has to wait for the CA bundle.
 func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*prober, *metav1.Condition, error) {
-	var p *prober
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
-	waiting, err := r.accessSecret(ctx, cp, name, "waiting for the CA bundle, Secret "+name, func(secret *corev1.Secret) string {
+	read := func(from client.Reader) (*prober, string, error) {
+		secret := &corev1.Secret{}
+		if err := from.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, secret); err != nil {
+			return nil, "", err
+		}
 		if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
-			return ownership.ControlledBy("Secret "+name, ref)
+			return nil, ownership.ControlledBy("Secret "+name, ref), nil
 		}
-		if p = r.prober(secret.Data[lodiav1alpha1.CACertKey]); p == nil {
-			return "the CA bundle " + name + " holds no certificate"
+		if p := r.prober(secret.Data[lodiav1alpha1.CACertKey]); p != nil {
+			return p, "", nil
 		}
-		return ""
-	})
-	if waiting != nil || err != nil || cp.Spec.Endpoint.Gateway == (lodiav1alpha1.GatewayEndpoint{}) {
-		return p, waiting, err
+		return nil, "the CA bundle " + name + " holds no certificate", nil
 	}
-	pairName := lodiav1alpha1.TunnelClientSecret.Name(cp.Name)
-	waiting, err = r.accessSecret(ctx, cp, pairName, "waiting for the tunnel's client certificate, Secret "+pairName, func(secret *corev1.Secret) string {
-		if ref := ownership.ControlledElsewhere(secret, cp); ref != nil {
-			return ownership.ControlledBy("Secret "+pairName, ref)
-		}
-		pair, err := tls.X509KeyPair(secret.Data[lodiav1alpha1.TLSCertKey], secret.Data[lodiav1alpha1.TLSPrivateKeyKey])
-		if err != nil {
-			return "the tunnel's client certificate " + pairName + " holds no certificate and key"
-		}
-		p.client = &pair
-		return ""
-	})
-	return p, waiting, err
-}
-
-// accessSecret returns the condition of a pass that has to wait for the Secret.
-func (r *Reconciler) accessSecret(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name, missing string, unusable func(*corev1.Secret) string) (*metav1.Condition, error) {
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: name}
-	secret := &corev1.Secret{}
-	err := r.Secrets.Get(ctx, key, secret)
-	message := ""
-	if err == nil {
-		if message = unusable(secret); message != "" {
-			// A wait is never decided on a copy, which may be out of date.
-			secret = &corev1.Secret{}
-			if err = r.Reader.Get(ctx, key, secret); err == nil {
-				message = unusable(secret)
-			}
-		}
+	p, message, err := read(r.Secrets)
+	if message != "" {
+		// A wait is never decided on a copy, which may be out of date.
+		p, message, err = read(r.Reader)
 	}
 	if apierrors.IsNotFound(err) {
-		message, err = missing, nil
+		message, err = "waiting for the CA bundle, Secret "+name, nil
 	}
 	if message == "" || err != nil {
-		return nil, err
+		return p, nil, err
 	}
-	return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, message), nil
+	return nil, newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, message), nil
 }
 
 // probes returns the reason of a failure, empty without one, and the message of the condition.
@@ -782,12 +756,12 @@ func (r *Reconciler) probe(ctx context.Context, prober *http.Client, url string)
 	return resp.StatusCode, nil
 }
 
-// throughTunnel reaches the API server as a pod does through apiserver-proxy: TLS to the tunnel with the client certificate, and in it TLS to the host itself.
+// throughTunnel reaches the API server as a pod does through apiserver-proxy: TLS to the tunnel, and in it TLS to the host itself.
 // The dial and the inner handshake run on a context that net/http detaches from the request's
 // (https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go#L1591-L1596).
 // So each step needs Timeout here, or a stalled Gateway would keep a goroutine for every probe.
 func (r *Reconciler) throughTunnel(p *prober, tunnel lodiav1alpha1.HostPort) *http.Client {
-	outer := &tls.Config{ServerName: tunnel.Host, RootCAs: p.roots, Certificates: []tls.Certificate{*p.client}, MinVersion: tls.VersionTLS13}
+	outer := &tls.Config{ServerName: tunnel.Host, RootCAs: p.roots, MinVersion: tls.VersionTLS13}
 	return &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

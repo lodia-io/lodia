@@ -33,7 +33,6 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -72,7 +71,6 @@ type Reconciler struct {
 	clients *tenantclient.Clients
 	// One pass at a time uses the record of a tenant, so mu is for the map alone.
 	records map[types.NamespacedName]*record
-	logs    faillog.Logs
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -102,7 +100,7 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	c.Status.MemberRestore.CompletionTime = cp.Status.MemberRestore.CompletionTime.DeepCopy()
 	c.Status.Endpoint = cp.Status.Endpoint
 	if addons := cp.Status.Addons; addons != nil {
-		c.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: addons.Version}, Endpoint: addons.Endpoint, ClusterCATime: addons.ClusterCATime.DeepCopy(), TunnelClient: *addons.TunnelClient.DeepCopy()}
+		c.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: addons.Version}, Endpoint: addons.Endpoint, ClusterCATime: addons.ClusterCATime.DeepCopy()}
 	}
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
 		lodiav1alpha1.ConditionAPIServerReady:  wake.Status | wake.ObservedGeneration,
@@ -147,23 +145,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	var undelivered *failure
-	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		if undelivered, err = r.deliverTunnelClient(ctx, cp, stored); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
 	if !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAPIServerReady) {
 		access := waiting(cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation")
-		if err := r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, noAccess, access); err != nil {
-			return ctrl.Result{}, err
-		}
-		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-			return ctrl.Result{RequeueAfter: r.ApplyPeriod}, nil
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, noAccess, access)
 	}
-	bundle, kubeconfig, tunnelClient, unusable, err := r.credentials(ctx, cp)
+	bundle, kubeconfig, unusable, err := r.credentials(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -195,7 +181,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
 		err = r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, noAccess, nil)
 	case unanswered == nil:
-		result, err = r.addons(ctx, cp, stored, tenant, bundle, tunnelClient, undelivered)
+		result, err = r.addons(ctx, cp, stored, tenant, bundle)
 	}
 	if err := errors.Join(joined(refused), unanswered, err); err != nil {
 		return ctrl.Result{}, err
@@ -206,7 +192,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	return result, nil
 }
 
-func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, bundle, tunnelClient *corev1.Secret, undelivered *failure) (ctrl.Result, error) {
+func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, bundle *corev1.Secret) (ctrl.Result, error) {
 	applied, available := previous(cp, lodiav1alpha1.ConditionAddonsApplied), previous(cp, lodiav1alpha1.ConditionAddonsAvailable)
 	if reason, message := waitsFor(cp); message != "" {
 		return ctrl.Result{}, r.wait(ctx, cp, stored, reason, message, nil)
@@ -221,7 +207,7 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 	}
 	var objects []*unstructured.Unstructured
 	if outside == "" {
-		v.ExecImage, v.tunnelCert, v.tunnelKey = r.ExecImage, tunnelClient.Data[corev1.TLSCertKey], tunnelClient.Data[corev1.TLSPrivateKeyKey]
+		v.ExecImage = r.ExecImage
 		if objects, err = render(v); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -231,8 +217,7 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		refused := slices.DeleteFunc([]*failure{undelivered, unshared}, func(f *failure) bool { return f == nil })
-		return r.hold(ctx, cp, stored, tenant, objects, applied, available, refused)
+		return r.hold(ctx, cp, stored, tenant, objects, applied, available, unshared)
 	}
 
 	reported := ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{})
@@ -302,8 +287,8 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 // (docs/decisions/held-writes-by-dry-run.md).
 // One of these without an answer ends what the pass asks of the tenant, and not what it reports.
 // Where the running operator cannot render them, objects is nil.
-// refused are the refusals of the tunnel's pair and of cluster-info, which a held tenant gets, too.
-func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition, refused []*failure) (ctrl.Result, error) {
+// unshared is the refusal of cluster-info, which a held tenant gets, too.
+func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition, unshared *failure) (ctrl.Result, error) {
 	listed, missing, others, inventoried, err := heldInventory(ctx, tenant, objects)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -330,7 +315,10 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 			tried, cut = append(tried, f), nil
 		}
 	}
-	refused = append(refused, failures...)
+	refused := failures
+	if unshared != nil {
+		refused = append([]*failure{unshared}, failures...)
+	}
 	tried = slices.DeleteFunc(tried, func(f *failure) bool {
 		return slices.ContainsFunc(refused, func(met *failure) bool { return met.entry.id() == f.entry.id() })
 	})
@@ -502,47 +490,34 @@ func waiting(cp *lodiav1alpha1.ControlPlane, conditionType, reason, message stri
 	return new(newCondition(cp, conditionType, metav1.ConditionFalse, reason, message))
 }
 
-type secretRead struct {
-	secret lodiav1alpha1.Secret
-	obj    *corev1.Secret
-}
-
 // In place of the credentials the string says why a Secret cannot be used.
-func (r *Reconciler) credentials(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*corev1.Secret, []byte, *corev1.Secret, string, error) {
-	bundle, kubeconfig, tunnelClient := &corev1.Secret{}, &corev1.Secret{}, &corev1.Secret{}
-	reads := []secretRead{{lodiav1alpha1.CABundleSecret, bundle}, {lodiav1alpha1.LodiaKubeconfigSecret, kubeconfig}}
-	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		reads = append(reads, secretRead{lodiav1alpha1.TunnelClientSecret, tunnelClient})
-	}
-	unusable, err := r.readSecrets(ctx, cp, reads)
+func (r *Reconciler) credentials(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*corev1.Secret, []byte, string, error) {
+	bundle, unusable, err := r.readSecret(ctx, cp, lodiav1alpha1.CABundleSecret)
 	if err != nil || unusable != "" {
-		return nil, nil, nil, unusable, err
+		return nil, nil, unusable, err
 	}
-	return bundle, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], tunnelClient, "", nil
+	kubeconfig, unusable, err := r.readSecret(ctx, cp, lodiav1alpha1.LodiaKubeconfigSecret)
+	if err != nil || unusable != "" {
+		return nil, nil, unusable, err
+	}
+	return bundle, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], "", nil
 }
 
-// readSecrets stops at the first Secret that cannot be used, and returns why.
-func (r *Reconciler) readSecrets(ctx context.Context, cp *lodiav1alpha1.ControlPlane, reads []secretRead) (string, error) {
-	for _, read := range reads {
-		obj, name := read.obj, read.secret.Name(cp.Name)
-		key := client.ObjectKey{Namespace: cp.Namespace, Name: name}
-		err := r.Secrets.Get(ctx, key, obj)
-		if err == nil && keptApart(obj, cp) != "" {
-			// A wait is never decided on a copy, which may be out of date.
-			*obj = corev1.Secret{}
-			err = r.Reader.Get(ctx, key, obj)
-		}
-		if apierrors.IsNotFound(err) {
-			return fmt.Sprintf("Secret %s does not exist", name), nil
-		}
-		if err != nil {
-			return "", err
-		}
-		if message := keptApart(obj, cp); message != "" {
-			return message, nil
-		}
+func (r *Reconciler) readSecret(ctx context.Context, cp *lodiav1alpha1.ControlPlane, secret lodiav1alpha1.Secret) (*corev1.Secret, string, error) {
+	obj, key := &corev1.Secret{}, client.ObjectKey{Namespace: cp.Namespace, Name: secret.Name(cp.Name)}
+	err := r.Secrets.Get(ctx, key, obj)
+	if err == nil && keptApart(obj, cp) != "" {
+		// A wait is never decided on a copy, which may be out of date.
+		obj = &corev1.Secret{}
+		err = r.Reader.Get(ctx, key, obj)
 	}
-	return "", nil
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Sprintf("Secret %s does not exist", key.Name), nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return obj, keptApart(obj, cp), nil
 }
 
 func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
@@ -554,53 +529,6 @@ func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
 		return fmt.Sprintf("Secret %s is not controlled by this ControlPlane", obj.Name)
 	}
 	return ""
-}
-
-// deliverTunnelClient brings a renewed pair to the tenant before any condition is read, since none proves that the API server cannot take it.
-// An expired pair takes the API away from every pod.
-// It reports the pair that the nodes have from then on.
-// The failure is a refusal for hold to report, since a granted pass meets it again with its own apply.
-func (r *Reconciler) deliverTunnelClient(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane) (*failure, error) {
-	kubeconfig, pair := &corev1.Secret{}, &corev1.Secret{}
-	unusable, err := r.readSecrets(ctx, cp, []secretRead{{lodiav1alpha1.LodiaKubeconfigSecret, kubeconfig}, {lodiav1alpha1.TunnelClientSecret, pair}})
-	if unusable != "" {
-		return nil, nil
-	}
-	key := client.ObjectKeyFromObject(cp)
-	var held, stood bool
-	if err == nil {
-		held, stood, err = r.applyTunnelClient(ctx, key, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], pair)
-	}
-	log, now := r.logs.Of(key), r.Clock.Now()
-	if meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady) {
-		log.Error(ctx, now, "could not deliver the tunnel's client certificate", err)
-	} else {
-		log.Info(ctx, now, "the tunnel's client certificate is not delivered yet", err)
-	}
-	if f, ok := errors.AsType[*failure](err); ok && f.verdict != "" {
-		return f, nil
-	}
-	hash := contract.TunnelClientHash(pair.Data)
-	if !held || stood && cp.Status.Addons != nil && cp.Status.Addons.TunnelClient.Hash == hash {
-		return nil, nil
-	}
-	return nil, r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{TunnelClient: lodiav1alpha1.TunnelClientStatus{Hash: hash, Since: metav1.NewTime(now)}})
-}
-
-// applyTunnelClient says whether the tenant's Secret holds pair, and whether it held it before.
-func (r *Reconciler) applyTunnelClient(ctx context.Context, key types.NamespacedName, kubeconfig []byte, pair *corev1.Secret) (held, stood bool, err error) {
-	tenant, err := r.reach(key, kubeconfig)
-	if err != nil {
-		return false, false, err
-	}
-	secret := apiserverProxyClient(pair.Data[corev1.TLSCertKey], pair.Data[corev1.TLSPrivateKeyKey])
-	existing, err := tenant.look(ctx, entryOf(secret), secret.Object)
-	// A first write has to come after the inventory's, and another owner's Secret stays.
-	if err != nil || existing == nil || !existing.applied {
-		return false, false, err
-	}
-	err = tenant.apply(ctx, secret, true)
-	return err == nil, existing.stands, err
 }
 
 func (r *Reconciler) reach(key types.NamespacedName, kubeconfig []byte) (tenantAPI, error) {
@@ -624,7 +552,6 @@ func (r *Reconciler) options() tenantclient.Options {
 func (r *Reconciler) forget(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.logs.Forget(key)
 	if r.clients != nil {
 		r.clients.Forget(key)
 		delete(r.records, key)
@@ -713,9 +640,6 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.
 		}
 		if addons.ClusterCATime != nil {
 			next.Status.Addons.ClusterCATime = addons.ClusterCATime
-		}
-		if addons.TunnelClient != (lodiav1alpha1.TunnelClientStatus{}) {
-			next.Status.Addons.TunnelClient = addons.TunnelClient
 		}
 	})
 	if err != nil {

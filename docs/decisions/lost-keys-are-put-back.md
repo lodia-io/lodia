@@ -25,8 +25,8 @@ A file that is there but [lacks a key that a Secret needs](no-encryption-key-eve
 - Only the owner can know that no copy will come, and without one [every node has to be replaced](the-cluster-ca-waits-for-no-node.md).
 - A new request CA cuts off nobody: the bundle keeps the old one until all that it signed has expired.
   To wait for a person would lock people out for one deleted Secret.
-- The CAs of the front proxy and the tunnel would mend by themselves.
-  They wait, too, so that the loss of all CAs is seen, and put back from one copy.
+- The CA of the front proxy would mend by itself.
+  It waits, too, so that the loss of all CAs is seen, and put back from one copy.
 
 ## Consequences
 

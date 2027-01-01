@@ -7,6 +7,7 @@ package etcddruid
 
 import (
 	"context"
+	"net"
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
@@ -28,6 +29,8 @@ type Engine struct {
 	Version string
 	// Poll is how often a request that etcd-druid has not served yet is looked at again, since its Deployment brings no event.
 	Poll time.Duration
+	// DialContext is for tests: nothing outside a cluster resolves a tenant's names.
+	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 func AddToScheme(scheme *runtime.Scheme) error {

@@ -283,17 +283,15 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 	}
 	rows := []struct {
 		name, key, bundle string
-		gateway           bool
 		kept              []string
 	}{
-		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", false, []string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}},
-		{"client", "dev-cakey-client", "dev-client-ca", false,
+		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", []string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server", "dev-tunnel-serving"}},
+		{"client", "dev-cakey-client", "dev-client-ca",
 			append([]string{"dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
-		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", false, []string{"dev-front-proxy-client"}},
-		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
-		{"tunnel", "dev-cakey-tunnel", "dev-tunnel-ca", true, []string{"dev-tunnel-client"}},
-		{"dev-sa-keys", "dev-sa-keys", "", false, nil},
-		{"dev-encryption-config", "dev-encryption-config", "", false, nil},
+		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", []string{"dev-front-proxy-client"}},
+		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", append([]string{"dev-apiserver-etcd-client"}, generations...)},
+		{"dev-sa-keys", "dev-sa-keys", "", nil},
+		{"dev-encryption-config", "dev-encryption-config", "", nil},
 	}
 	for _, restore := range []bool{false, true} {
 		for i, row := range rows {
@@ -307,7 +305,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 				now := clocktesting.NewFakePassiveClock(start)
 				r := newReconciler(time.Hour)
 				r.Clock = now
-				cp := lostCATenant(t, fmt.Sprintf("pki-lost-%t-%d", restore, i), row.gateway, restore, r)
+				cp := lostCATenant(t, fmt.Sprintf("pki-lost-%t-%d", restore, i), restore, r)
 				etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 				now.SetTime(start.Add(41 * time.Minute))
 				for range 3 {
@@ -403,10 +401,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 						t.Errorf("%s, which the %s signs, was written while it is lost", name, row.name)
 					}
 				}
-				leaves := append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server", "dev-front-proxy-client", "dev-apiserver-etcd-client"}, kubeconfigs...)
-				if row.gateway {
-					leaves = append(leaves, "dev-tunnel-serving")
-				}
+				leaves := append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server", "dev-tunnel-serving", "dev-front-proxy-client", "dev-apiserver-etcd-client"}, kubeconfigs...)
 				for _, name := range leaves {
 					if !slices.Contains(row.kept, name) && leafOf(t, later[name]).Cert.Equal(leafOf(t, prior[name]).Cert) {
 						t.Errorf("%s was not renewed while %s is lost", name, row.key)
@@ -422,20 +417,14 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 	}
 }
 
-func lostCATenant(t *testing.T, namespace string, gateway, restore bool, r *pki.Part) *lodiav1alpha1.ControlPlane {
+func lostCATenant(t *testing.T, namespace string, restore bool, r *pki.Part) *lodiav1alpha1.ControlPlane {
 	t.Helper()
 	var change []func(*lodiav1alpha1.ControlPlaneSpec)
 	if restore {
 		change = append(change, restoring)
 	}
-	var cp *lodiav1alpha1.ControlPlane
-	if gateway {
-		cp = controlPlaneAt(t, namespace, gatewayEndpoint(), change...)
-		publishGatewayEndpoint(t, cp)
-	} else {
-		cp = controlPlane(t, namespace, change...)
-		publishEndpoint(t, cp)
-	}
+	cp := controlPlaneAt(t, namespace, gatewayEndpoint(), change...)
+	publishGatewayEndpoint(t, cp)
 	if !restore {
 		reconcile(t, r, cp)
 		return cp
@@ -488,10 +477,10 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	etcdRuns(t, cp, contract.EtcdMembers{})
 	reconcileOnce(t, r, cp)
 	noSigner := "; dev-kubelet-signer holds no usable signer, and dev-client-ca is gone or holds no certificate: restore dev-client-ca, see https://docs.lodia.io/runbooks/ca-key/"
-	all := "missing or unreadable CA key: cluster, client, etcd, tunnel, front-proxy, kubelet-signer; nothing it signs is written" +
+	all := "missing or unreadable CA key: cluster, client, etcd, front-proxy, kubelet-signer; nothing it signs is written" +
 		replaceClusterCA + "at once, since dev-apiserver-serving is lost or has ended, too" + seeRunbook +
 		"; put the newest copy of dev-cakey-client back, or have a CredentialRotation of the client CA with ifLost Replace" +
-		replaceInternalCAs("dev-cakey-etcd", "dev-cakey-tunnel", "dev-cakey-front-proxy") + noSigner
+		replaceInternalCAs("dev-cakey-etcd", "dev-cakey-front-proxy") + noSigner
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore dev-encryption-config: Lodia makes no other key in its place" +
 		"; " + serviceAccountKeyLost
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != all+keys {
@@ -503,7 +492,7 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"dev-encryption-config", "dev-sa-keys", "dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-tunnel", "dev-cakey-kubeconfig-requests"} {
+	for _, name := range []string{"dev-encryption-config", "dev-sa-keys", "dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-kubeconfig-requests"} {
 		putBack(t, cp, copies[name])
 	}
 	before, _ := resourceVersions(t, cp)
