@@ -24,7 +24,6 @@ paths:
   A refusal that the pass meets itself, of a creation or of another owner's object, keeps its own reason and comes first.
 - `internal/objectwrite` keeps the last verdict on each object, by the write or the dry run, until the object is answered otherwise or rendered no more (`Pass.Refusals`).
   A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition, or until the count turns the status.
-  A pass that could not look for the credentials of a class leaves theirs, too.
   `Found.Untold` names the reasons that stand so.
   A held pass's own write of other content says nothing of the grant's.
   The request to etcd-druid has a verdict of its own (`Object.Apart`), which goes once none is due or it has to wait for etcd-druid's Deployment.
