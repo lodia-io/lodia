@@ -47,7 +47,6 @@ type Profile struct {
 	DNSNames      []string
 	IPAddresses   []net.IP
 	Usages        []x509.ExtKeyUsage
-	CA            bool
 }
 
 func NewCA(commonName string, now time.Time, lifetime time.Duration) (*Certificate, error) {
@@ -55,7 +54,9 @@ func NewCA(commonName string, now time.Time, lifetime time.Duration) (*Certifica
 	if err != nil {
 		return nil, err
 	}
-	tmpl := template(Profile{CommonName: commonName, CA: true}, now, lifetime)
+	tmpl := template(Profile{CommonName: commonName}, now, lifetime)
+	tmpl.IsCA = true
+	tmpl.KeyUsage |= x509.KeyUsageCertSign | x509.KeyUsageCRLSign
 	cert, err := create(tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		return nil, err
@@ -105,7 +106,7 @@ func (c *Certificate) Certify(other *x509.Certificate) (*x509.Certificate, error
 }
 
 func template(p Profile, now time.Time, lifetime time.Duration) *x509.Certificate {
-	tmpl := &x509.Certificate{
+	return &x509.Certificate{
 		Subject:               pkix.Name{CommonName: p.CommonName, Organization: p.Organizations},
 		DNSNames:              p.DNSNames,
 		IPAddresses:           p.IPAddresses,
@@ -114,12 +115,7 @@ func template(p Profile, now time.Time, lifetime time.Duration) *x509.Certificat
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           p.Usages,
 		BasicConstraintsValid: true,
-		IsCA:                  p.CA,
 	}
-	if p.CA {
-		tmpl.KeyUsage |= x509.KeyUsageCertSign | x509.KeyUsageCRLSign
-	}
-	return tmpl
 }
 
 func create(tmpl, parent *x509.Certificate, public crypto.PublicKey, signer *ecdsa.PrivateKey) (*x509.Certificate, error) {
@@ -135,8 +131,7 @@ func Matches(c *x509.Certificate, p Profile) bool {
 		slices.Equal(c.Subject.Organization, p.Organizations) &&
 		sameSet(c.DNSNames, p.DNSNames) &&
 		sameSet(ipStrings(c.IPAddresses), ipStrings(p.IPAddresses)) &&
-		slices.Equal(c.ExtKeyUsage, p.Usages) &&
-		c.IsCA == p.CA
+		slices.Equal(c.ExtKeyUsage, p.Usages)
 }
 
 func sameSet(a, b []string) bool {
