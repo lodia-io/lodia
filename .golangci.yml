@@ -105,6 +105,10 @@ linters:
         - pattern: ^clientcmd\.(RESTConfigFromKubeConfig|NewClientConfigFromBytes)$
           pkg: ^k8s\.io/client-go/tools/clientcmd$
           msg: it opens the files that a kubeconfig names, use tenantclient.Config()
+        # etcd-members
+        - pattern: \.(MemberAdd|MemberAddAsLearner|MemberPromote|MemberRemove|MoveLeader|AlarmDisarm|Defragment)$
+          pkg: ^go\.etcd\.io/etcd/(client/v3|api/v3/etcdserverpb)$
+          msg: only internal/etcd/members tells the members of an etcd what to do
     gocritic:
       enabled-tags: [diagnostic, performance]
       disabled-checks: [hugeParam, rangeValCopy]
@@ -133,6 +137,13 @@ linters:
     rules:
       - path: _test\.go
         linters: [bodyclose, errchkjson, fatcontext, forbidigo, gosec, noctx, perfsprint]
+      - path: ^internal/etcd/members/
+        linters: [forbidigo]
+        text: only internal/etcd/members tells
+      # The care of a tenant's space under etcd-druid.
+      - path: ^internal/controller/datastore/space\.go$
+        linters: [forbidigo]
+        text: \.(AlarmDisarm|Defragment)\b.*only internal/etcd/members tells
 
 formatters:
   enable:

@@ -121,6 +121,10 @@ func (h *Helper) look(ctx context.Context) *launch {
 		h.say(page)
 		return nil
 	}
+	if h.made(v.data) && !slices.Contains(v.words, h.seen.id) {
+		// The notes name the word, and by then its file can have another.
+		v.words = append(v.words, h.seen.id)
+	}
 	list, none := h.ask(ctx)
 	switch {
 	case ctx.Err() != nil:
