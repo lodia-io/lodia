@@ -213,6 +213,37 @@ func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 	expectClusterCATime(t, cp, "once cluster-info and the kube-root-ca.crt of kube-system of a held tenant hold the bundle", next)
 }
 
+func TestAHeldPassLeavesClusterInfoLeadingWhereItDoes(t *testing.T) {
+	const moved = "[https://203.0.113.77:31443]"
+	cp, admin, r := boundTenant(t, "tenant-held-moved")
+	first, stamp := clusterBundle(t, cp)
+	publishRootCA(t, admin, first)
+	reportControllerManagerRolledFor(t, cp, stamp)
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
+	refuseConfigMapIn(t, admin, metav1.NamespaceSystem, "kube-proxy")
+	moveEndpoint(t, cp)
+	if err := passWith(t, r, cp); !apistatus.Refused(err) {
+		t.Fatalf("a pass whose kube-proxy is refused returned %v", err)
+	}
+	setTarget(t, cp, version, previous)
+	held := func(when string, bundle []byte) {
+		t.Helper()
+		if err := passWith(t, r, cp); !apistatus.Refused(err) {
+			t.Fatalf("%s a held pass whose kube-proxy would be refused returned %v", when, err)
+		}
+		if at := serverOf(t, admin, metav1.NamespacePublic, "cluster-info", "kubeconfig"); at != moved || !bytes.Equal(joinsWith(t, admin), bundle) {
+			t.Errorf("%s cluster-info leads to %s, and has the bundle: %t, want %s and it", when, at, bytes.Equal(joinsWith(t, admin), bundle), moved)
+		}
+	}
+	held("with the endpoint moved before the hold", first)
+	second, next := addAClusterCA(t, cp, "cluster-ca@1")
+	publishRootCA(t, admin, second)
+	reportControllerManagerRolledFor(t, cp, next)
+	held("with a new cluster CA, too,", second)
+}
+
 func TestAHeldTenantThatRefusesTheNewClusterCASaysSo(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca-refused")
 	refuseConfigMapIn(t, admin, metav1.NamespacePublic, "cluster-info")
