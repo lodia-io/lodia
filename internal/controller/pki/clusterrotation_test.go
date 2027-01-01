@@ -4,6 +4,7 @@
 package pki_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -18,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/clientcmd"
 	clocktesting "k8s.io/utils/clock/testing"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -893,9 +895,44 @@ func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
 	if s := readClusterCAs(t, cp); len(s.replaced) != 0 || len(s.bundle) != 1 {
 		t.Errorf("the record still names %v, and the bundle holds %v", subjects(s.replaced), subjects(s.bundle))
 	}
+	expectKubeconfigsTrustTheBundle(t, cp, "once the old cluster CA has left")
 	const want = "the old cluster CA has left dev-ca-bundle, and the rotation ends once the tenant has that" + tenantBehind
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
 		t.Errorf("Completing says %q, want %q", message, want)
+	}
+}
+
+func TestTheComponentsFollowTheClusterCAWhileTheKeysOfBothAreLost(t *testing.T) {
+	cp, r, clock := clusterTenant(t, "cluster-and-client-lost")
+	deleteSecrets(t, cp, "dev-cakey-client", "dev-cakey-cluster", "dev-scheduler-kubeconfig")
+	clusterBegun(t, r, clock, cp, newRotation(t, cp, "rotate", 3600, ofClusterCA, replacing))
+	expectKubeconfigsTrustTheBundle(t, cp, "with a new cluster CA beside the lost one")
+	if s := secretsOf(t, cp)["dev-scheduler-kubeconfig"]; s != nil {
+		t.Error("without the client CA's key the scheduler gets a kubeconfig")
+	}
+}
+
+func expectKubeconfigsTrustTheBundle(t *testing.T, cp *lodiav1alpha1.ControlPlane, when string) {
+	t.Helper()
+	secrets := secretsOf(t, cp)
+	bundle := secrets["dev-ca-bundle"].Data[lodiav1alpha1.CACertKey]
+	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
+		if secrets[name] == nil {
+			continue
+		}
+		kubeconfig, err := clientcmd.Load(secrets[name].Data[lodiav1alpha1.KubeconfigKey])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cluster := range kubeconfig.Clusters {
+			trusts := secrets[name].Data[lodiav1alpha1.CACertKey]
+			if cluster.CertificateAuthority == "" {
+				trusts = cluster.CertificateAuthorityData
+			}
+			if !bytes.Equal(trusts, bundle) {
+				t.Errorf("%s %s trusts other cluster CAs than dev-ca-bundle holds", when, name)
+			}
+		}
 	}
 }
 
