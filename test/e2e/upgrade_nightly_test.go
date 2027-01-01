@@ -34,12 +34,10 @@ import (
 
 const highAvailabilityClass = "e2e-upgrade-ha"
 
-const nodeImage135 = "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
-
 func TestMinorUpgradeChain(t *testing.T) {
 	const (
-		from  = "v1.35.8"
-		to    = "v1.37.1"
+		from  = "v1.36.4"
+		to    = upgradeTo
 		class = "e2e-upgrade-chain"
 	)
 	var (
@@ -48,16 +46,16 @@ func TestMinorUpgradeChain(t *testing.T) {
 		upgrade *watchedUpgrade
 	)
 	key := client.ObjectKey{Namespace: "team-upgrade-chain", Name: controlPlane}
-	through, ok := versions.Latest("1.36")
+	through, ok := versions.Latest("1.37")
 	if !ok {
-		t.Fatal("the table has no latest of 1.36")
+		t.Fatal("the table has no latest of 1.37")
 	}
 	f := features.New("nightly on kind: a chain of two minors through the table's latest, a Backup before each").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			plainStore.start(ctx, t, k8s)
 			createStoreTenant(ctx, t, k8s, key, class, from)
-			nodeImage = nodeImage135
+			nodeImage = nodeImage136
 			return ctx
 		}).
 		Assess("the tenant is Ready at the first minor and a node of that minor joins", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -72,9 +70,9 @@ func TestMinorUpgradeChain(t *testing.T) {
 			upgrade = watchUpgrade(ctx, t, k8s, key)
 			return ctx
 		}).
-		Assess("the first minor step ends at the table's latest of 1.36, through its own Backup", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the first minor step ends at the table's latest of 1.37, through its own Backup", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setVersionTo(ctx, t, k8s, key, to)
-			expectBackupCompleted(ctx, t, k8s, key, "1.36", from, through, upgrade)
+			expectBackupCompleted(ctx, t, k8s, key, "1.37", from, through, upgrade)
 			until(ctx, t, 10*time.Minute, "every part reports "+through, func(ctx context.Context) error {
 				cp := &lodiav1alpha1.ControlPlane{}
 				if err := k8s.Get(ctx, key, cp); err != nil {
@@ -87,21 +85,21 @@ func TestMinorUpgradeChain(t *testing.T) {
 				}
 				return nil
 			})
-			nodeImage = nodeImage136
+			nodeImage = nodeImage137
 			addNode(ctx, t, cfg, k8s, key, access, 2)
 			return ctx
 		}).
 		Assess("the second minor step ends at spec.version, through its own Backup, and a node of the last minor joins", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			expectBackupCompleted(ctx, t, k8s, key, "1.37", through, to, upgrade)
+			expectBackupCompleted(ctx, t, k8s, key, "1.38", through, to, upgrade)
 			until(ctx, t, 10*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {
 				return upgradeEnded(ctx, k8s, key, to)
 			})
-			nodeImage = nodeImage137
+			nodeImage = newestNode
 			addNode(ctx, t, cfg, k8s, key, access, 3)
 			upgrade.check(t)
 			for name, want := range map[string]string{
 				fmt.Sprintf("%s-tenant-node-1", clusterName(t, cfg)): from,
-				fmt.Sprintf("%s-tenant-node-2", clusterName(t, cfg)): "v1.36.4",
+				fmt.Sprintf("%s-tenant-node-2", clusterName(t, cfg)): upgradeFrom,
 			} {
 				node := &corev1.Node{}
 				if err := access.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {

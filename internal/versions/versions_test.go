@@ -12,30 +12,30 @@ import (
 )
 
 func TestImagesOfASupportedVersion(t *testing.T) {
-	images, ok := versions.For("v1.35.8")
+	images, ok := versions.For("v1.36.8")
 	if !ok {
-		t.Fatal("v1.35.8 is not supported")
+		t.Fatal("v1.36.8 is not supported")
 	}
 	_, konnectivity, _ := strings.Cut(images.KonnectivityServer, ":")
-	if !strings.HasPrefix(konnectivity, "v0.35.") {
-		t.Errorf("konnectivity %s does not serve Kubernetes 1.35", konnectivity)
+	if !strings.HasPrefix(konnectivity, "v0.36.") {
+		t.Errorf("konnectivity %s does not serve Kubernetes 1.36", konnectivity)
 	}
 	want := versions.Images{
-		APIServer:          "registry.k8s.io/kube-apiserver:v1.35.8",
-		ControllerManager:  "registry.k8s.io/kube-controller-manager:v1.35.8",
-		Scheduler:          "registry.k8s.io/kube-scheduler:v1.35.8",
-		KubeProxy:          "registry.k8s.io/kube-proxy:v1.35.8",
-		CoreDNS:            "registry.k8s.io/coredns/coredns:v1.13.1",
+		APIServer:          "registry.k8s.io/kube-apiserver:v1.36.8",
+		ControllerManager:  "registry.k8s.io/kube-controller-manager:v1.36.8",
+		Scheduler:          "registry.k8s.io/kube-scheduler:v1.36.8",
+		KubeProxy:          "registry.k8s.io/kube-proxy:v1.36.8",
+		CoreDNS:            "registry.k8s.io/coredns/coredns:v1.14.2",
 		KonnectivityServer: "registry.k8s.io/kas-network-proxy/proxy-server:" + konnectivity,
 		KonnectivityAgent:  "registry.k8s.io/kas-network-proxy/proxy-agent:" + konnectivity,
 	}
 	if images != want {
-		t.Errorf("images of v1.35.8:\n got %+v\nwant %+v", images, want)
+		t.Errorf("images of v1.36.8:\n got %+v\nwant %+v", images, want)
 	}
 }
 
 func TestUnsupportedVersions(t *testing.T) {
-	for _, version := range []string{"v1.34.2", "v1.39.0", "v1.35", ""} {
+	for _, version := range []string{"v1.35.8", "v1.39.0", "v1.36", ""} {
 		if _, ok := versions.For(version); ok {
 			t.Errorf("%q is supported", version)
 		}
@@ -43,7 +43,7 @@ func TestUnsupportedVersions(t *testing.T) {
 }
 
 func TestMinors(t *testing.T) {
-	if got, want := versions.Minors(), []string{"1.35", "1.36", "1.37", "1.38"}; !slices.Equal(got, want) {
+	if got, want := versions.Minors(), []string{"1.36", "1.37", "1.38"}; !slices.Equal(got, want) {
 		t.Errorf("minors are %v, want %v", got, want)
 	}
 }
@@ -61,14 +61,14 @@ func TestLatestIsAPatchOfItsMinor(t *testing.T) {
 			t.Errorf("%s, the latest of %s, has no images", latest, minor)
 		}
 	}
-	if latest, ok := versions.Latest("1.34"); ok {
-		t.Errorf("1.34 has a latest, %s, and Lodia does not run it", latest)
+	if latest, ok := versions.Latest("1.35"); ok {
+		t.Errorf("1.35 has a latest, %s, and Lodia does not run it", latest)
 	}
 }
 
 func TestAMinorThatLodiaDoesNotRunHasNoEndOfSupport(t *testing.T) {
-	if day, ok := versions.EndOfSupport("1.34"); ok {
-		t.Errorf("1.34 ends its support on %s, and Lodia does not run it", day)
+	if day, ok := versions.EndOfSupport("1.35"); ok {
+		t.Errorf("1.35 ends its support on %s, and Lodia does not run it", day)
 	}
 }
 
@@ -77,12 +77,11 @@ func TestNext(t *testing.T) {
 		minor, want string
 		ok          bool
 	}{
-		{"1.35", "1.36", true},
 		{"1.36", "1.37", true},
 		{"1.37", "1.38", true},
 		{"1.38", "1.39", false},
-		{"1.34", "1.35", true},
-		{"1.33", "1.34", false},
+		{"1.35", "1.36", true},
+		{"1.34", "1.35", false},
 		{"nonsense", "", false},
 	} {
 		if got, ok := versions.Next(c.minor); got != c.want || ok != c.ok {
@@ -92,14 +91,14 @@ func TestNext(t *testing.T) {
 }
 
 func TestStep(t *testing.T) {
-	latest136, _ := versions.Latest("1.36")
+	latest137, _ := versions.Latest("1.37")
 	for _, c := range []struct {
 		spec, target, version, minor string
 		inTable                      bool
 	}{
 		{"v1.37.1", "v1.36.4", "v1.37.1", "1.37", true},
 		{"v1.37.0", "v1.36.6", "v1.37.0", "1.37", true},
-		{"v1.37.1", "v1.35.8", latest136, "1.36", true},
+		{"v1.38.0", "v1.36.8", latest137, "1.37", true},
 		{"v1.39.0", "v1.38.0", "", "1.39", false},
 	} {
 		version, minor, inTable := versions.Step(c.spec, c.target)
@@ -145,7 +144,7 @@ func TestOldest(t *testing.T) {
 		{"numbers, not text", []string{"v1.9.0", "v1.10.0"}, "v1.9.0", true},
 		{"none", nil, "", false},
 		{"one of them empty", []string{"v1.36.2", "", "v1.36.3"}, "", false},
-		{"one without a patch", []string{"v1.36.2", "v1.35", "v1.36.3"}, "", false},
+		{"one without a patch", []string{"v1.36.2", "v1.36", "v1.36.3"}, "", false},
 		{"one that is not a version", []string{"v1.36.2", "latest"}, "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

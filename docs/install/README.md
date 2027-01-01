@@ -8,7 +8,7 @@ To try Lodia on one machine, [start on kind](../getting-started.md) instead.
 
 ## What the management cluster needs
 
-- **Kubernetes 1.35 or newer**, with its default feature gates, and nothing in it but [what serves your clusters](../concepts/security.md#what-you-have-to-do).
+- **Kubernetes 1.36 or newer**, with its default feature gates, and nothing in it but [what serves your clusters](../concepts/security.md#what-you-have-to-do).
   Lodia can read [every Secret](../concepts/security.md) there.
   One Lodia looks after the whole cluster.
   From 1.37 on, a change of etcd restarts no member that serves while another one is away, and [may then not end by itself](../operate/troubleshooting.md#etcds-first-member-is-made-again-and-again).

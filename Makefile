@@ -5,7 +5,7 @@
 # their dependency graphs would move the operator's own dependencies.
 
 ENVTEST_K8S_VERSION ?= 1.38.0
-ENVTEST_OLDEST_K8S_VERSION ?= 1.35.0
+ENVTEST_OLDEST_K8S_VERSION ?= 1.36.0
 VERIFY_SKIP ?=
 E2E_CLUSTER ?= lodia-e2e-local
 E2E_DIR ?= $(CURDIR)/work/e2e/$(E2E_CLUSTER)

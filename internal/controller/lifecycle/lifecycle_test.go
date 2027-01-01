@@ -131,7 +131,7 @@ func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonUnsupported)
 	})
-	if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Message != "spec.version v1.99.0 is not of a minor Lodia runs: 1.35, 1.36, 1.37, 1.38" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Message != "spec.version v1.99.0 is not of a minor Lodia runs: 1.36, 1.37, 1.38" {
 		t.Errorf("Progressing says %q", c.Message)
 	}
 }

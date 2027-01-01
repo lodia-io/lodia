@@ -30,7 +30,7 @@ func TestTheEndOfSupportIsNotedFromSixtyDaysBefore(t *testing.T) {
 		{"a second before the date", "v1.37.1", endOf137.Add(-time.Second), reaches},
 		{"0 days before", "v1.37.1", endOf137, reached},
 		{"after it", "v1.37.1", endOf137.AddDate(1, 0, 0), reached},
-		{"another minor's date", "v1.35.8", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), "Kubernetes 1.35 reaches its end of support on 2027-02-28"},
+		{"another minor's date", "v1.36.8", time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC), "Kubernetes 1.36 reaches its end of support on 2027-06-28"},
 		{"a minor without a date", "v1.34.9", endOf137, ""},
 		{"no version reported", "", endOf137, ""},
 	} {

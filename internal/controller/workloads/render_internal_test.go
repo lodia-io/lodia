@@ -434,7 +434,6 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	const flag = "--enable-tls-certificate-reload=true"
 	reloads := map[string]map[string]bool{
-		"1.35": {"": false, "v0.37.2": false, "v0.37.3": true},
 		"1.36": {"": false, "v0.37.2": false, "v0.37.3": true},
 		"1.37": {"": true, "v0.34.0": false, "v0.37.2": false, "v0.37.3": true},
 		"1.38": {"": true, "v0.34.0": false, "v0.37.2": false, "v0.37.3": true},
