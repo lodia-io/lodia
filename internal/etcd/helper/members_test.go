@@ -6,6 +6,8 @@ package helper
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"log/slog"
 	"maps"
 	"net"
@@ -23,6 +25,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/etcdpage"
 )
 
@@ -47,15 +50,20 @@ func (s standIn) MemberList(ctx context.Context, asked *etcdserverpb.MemberListR
 
 func (all *tenant) answer(t *testing.T, ordinal int, with answers) *grpc.Server {
 	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", strings.TrimPrefix(all.clients[ordinal], "https://"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	config, err := all.tls.Client()
 	if err != nil {
 		t.Fatal(err)
 	}
 	config.ClientAuth, config.ClientCAs = tls.RequireAndVerifyClientCert, config.RootCAs
+	return all.answerAs(t, ordinal, config, with)
+}
+
+func (all *tenant) answerAs(t *testing.T, ordinal int, config *tls.Config, with answers) *grpc.Server {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", strings.TrimPrefix(all.clients[ordinal], "https://"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(config)))
 	etcdserverpb.RegisterClusterServer(server, standIn{answers: with})
 	go func() { _ = server.Serve(l) }()
@@ -367,6 +375,66 @@ func TestTheFirstAnswerCountsWhateverTheOthersDo(t *testing.T) {
 				t.Errorf("after %s the page says %+v, want DataLost by the answer that came", took, page)
 			}
 		})
+	}
+}
+
+func TestAnAnswerOfWhoeverIsNotTheMemberIsNone(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		trusted bool
+		of      certs.Profile
+	}{
+		{"a certificate of a CA that is not the tenant's", false, certs.Profile{IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}},
+		{"a certificate that does not name the member", true, certs.Profile{DNSNames: []string{"cp-etcd-9.cp-etcd.tenant.svc"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			all := newTenant(t, "127.0.0.1")
+			m := all.member(t, 0, sleeps, "")
+			m.times.list = 300 * time.Millisecond
+			m.log(oneEntry)
+			m.say(join("0000000000000008"))
+			ca, err := certs.NewCA("etcd-ca", time.Now(), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.trusted {
+				all.trusts(t, ca)
+			}
+			c.of.Usages = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+			leaf, err := ca.Issue(c.of, time.Now(), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all.answerAs(t, 1, &tls.Config{
+				Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.Cert.Raw}, PrivateKey: leaf.Key}}, MinVersion: tls.VersionTLS12,
+			}, lists(inLog, all.listed(0, another, "", true)))
+
+			h, before := m.helper(), sums(t, m.claim)
+			for range patience {
+				if l, page := h.look(soon(t)), h.current(); l != nil || page.State != "" {
+					t.Errorf("etcd is to start with %+v, and the page says %+v, want no decision by a stranger's list", l, page)
+				}
+			}
+			m.unchanged(before)
+		})
+	}
+}
+
+func (all *tenant) trusts(t *testing.T, ca *certs.Certificate) {
+	t.Helper()
+	pem, err := certs.CertPEM(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(all.tls.CACert, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Write(pem)
+	if err := errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
 	}
 }
 
