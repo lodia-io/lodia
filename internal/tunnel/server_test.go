@@ -317,7 +317,7 @@ func TestASessionClosesWithoutWaitingForRoomForItsLastAlert(t *testing.T) {
 	cluster := newCA(t, "cluster")
 	sessions := make(chan *session, 1)
 	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-		s := newSession(c, &tls.Config{Certificates: []tls.Certificate{tlsPair(t, serving(t, cluster))}, MinVersion: tls.VersionTLS13})
+		s := newSession(c, &tls.Config{Certificates: []tls.Certificate{tlsPair(t, serving(t, cluster))}, MinVersion: tls.VersionTLS13}, waitFor)
 		if err := s.Handshake(); err != nil {
 			t.Error(err)
 		}
@@ -362,7 +362,7 @@ func TestAnHonestHandshakeHasRoomUnderItsLimit(t *testing.T) {
 	}
 	sent := make(chan int, 1)
 	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-		s := newSession(c, serve)
+		s := newSession(c, serve, waitFor)
 		if err := s.Handshake(); err != nil {
 			t.Error(err)
 		}

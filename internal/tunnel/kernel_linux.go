@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -135,21 +134,6 @@ func linkNames(listLinks func() ([]netlink.Link, error)) (map[int]string, error)
 		names[l.Attrs().Index] = l.Attrs().Name
 	}
 	return names, nil
-}
-
-// endUnread has the kernel end c once its peer has taken nothing for that long while something waits for it, also behind a closed window
-// (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_timer.c#L400-L417).
-// Else a Gateway keeps the connection of a client that has left with requests on the way, which serve no longer reads, and nobody ends it.
-func endUnread(c *net.TCPConn, after time.Duration) error {
-	raw, err := c.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var optErr error
-	err = raw.Control(func(fd uintptr) {
-		optErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT, int(after.Milliseconds()))
-	})
-	return errors.Join(err, optErr)
 }
 
 // drained says that the kernel holds nothing of c that the peer has not taken.

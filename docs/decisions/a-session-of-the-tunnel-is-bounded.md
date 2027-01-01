@@ -10,7 +10,8 @@ Anybody who reaches the Gateway can open a session of the [tunnel](apiserver-pro
   The buffers of its sockets have a fixed size.
 - **The API server's pod sets `net.ipv4.tcp_wmem`**, by which no socket keeps more than some 512 KiB of what its client does not read.
   It does so behind a Gateway alone.
-- **A session ends once its client takes nothing for a minute** while something waits for it: `serve` sets `TCP_USER_TIMEOUT` on its socket to the client.
+- **A session ends once its client takes nothing for a minute** while an answer waits for it: `serve` gives each write to its client that long.
+  Its place is free 30 seconds later.
 
 ## Why
 
@@ -26,12 +27,15 @@ Anybody who reaches the Gateway can open a session of the [tunnel](apiserver-pro
   Envoy then [flushes them](https://github.com/envoyproxy/envoy/blob/v1.39.5/source/common/tcp_proxy/upstream.cc#L130-L137) and reads no answer, `serve` cannot pass them on, and the API server cannot answer: each waits for the next.
   Without the minute Envoy counts that connection among its 1,024 until its [idle timeout](https://github.com/envoyproxy/envoy/blob/v1.40.2/api/envoy/extensions/filters/network/tcp_proxy/v3/tcp_proxy.proto#L276-L284), an hour by default.
   405 seconds after 1,100 such clients had vanished, a new one was still refused.
-- A quiet session, such as a watch, is not meant: nothing waits for its client, so [the time does not run](https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_timer.c#L387-L417).
+- A quiet session, such as a watch, is not meant: `serve` writes nothing to it, so no time runs.
 
 ## Rejected
 
 - **A network's segment, announced on `serve`'s dial:** it makes the API server's socket smaller and bounds nothing, and 1.7 MiB stayed in one.
 - **`net.ipv4.tcp_notsent_lowat` in the pod:** a session left as much as without it, and Pod Security [allows it](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/pod-security-admission/policy/check_sysctls.go#L112-L115) only from Kubernetes 1.37 on.
+
+- **`TCP_USER_TIMEOUT` on the socket to the client:** it ends clients that read on.
+  The kernel notes when a window closes, and forgets it only once [all of the next segment fits](https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L3424-L3446), which a slow client's Envoy never has room for.
 
 ## Consequences
 

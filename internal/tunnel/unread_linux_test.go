@@ -7,12 +7,34 @@ package tunnel
 
 import (
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+func dialWithASmallWindow(t *testing.T, addr string, cfg *tls.Config) *tls.Conn {
+	t.Helper()
+	dialer := &net.Dialer{Timeout: waitFor, Control: func(_, _ string, c syscall.RawConn) error {
+		var err error
+		ctlErr := c.Control(func(fd uintptr) {
+			err = errors.Join(unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, 1460),
+				unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, leftClientBuffer))
+		})
+		return errors.Join(ctlErr, err)
+	}}
+	raw, err := dialer.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	return tls.Client(raw, cfg)
+}
 
 func TestASessionEndsOnceItsClientTakesNothingForAWhile(t *testing.T) {
 	const unread = 2 * time.Second
@@ -33,9 +55,10 @@ func TestASessionEndsOnceItsClientTakesNothingForAWhile(t *testing.T) {
 		"it asks without end and reads nothing": {answers, func(_ *testing.T, c *tls.Conn) { go fill(c) }, true},
 		"it reads more slowly than it is sent": {answers, func(t *testing.T, c *tls.Conn) {
 			t.Helper()
+			start := time.Now()
 			for range 4 * unread / (500 * time.Millisecond) {
-				if _, err := io.CopyN(io.Discard, c, 256<<10); err != nil {
-					t.Fatalf("the client that reads on is cut off: %v", err)
+				if _, err := io.CopyN(io.Discard, c, 32<<10); err != nil {
+					t.Fatalf("the client that reads on is cut off after %s: %v", time.Since(start), err)
 				}
 				time.Sleep(500 * time.Millisecond)
 			}
@@ -54,11 +77,8 @@ func TestASessionEndsOnceItsClientTakesNothingForAWhile(t *testing.T) {
 				defer close(ended)
 				tc.upstream(c)
 			})
-			f := startServer(t, func(s *Server) { s.Upstream, s.UnreadTimeout = upstream.addr, unread })
-			client, err := dialTLS(t, f.Listen, f.config())
-			if err != nil {
-				t.Fatal(err)
-			}
+			f := startServer(t, func(s *Server) { s.Upstream, s.UnreadTimeout, s.DrainTimeout = upstream.addr, unread, unread })
+			client := dialWithASmallWindow(t, f.Listen, f.config())
 			if err := client.SetDeadline(time.Now().Add(time.Minute)); err != nil {
 				t.Fatal(err)
 			}
@@ -77,8 +97,8 @@ func TestASessionEndsOnceItsClientTakesNothingForAWhile(t *testing.T) {
 				t.Fatal("the upstream still sends to a client that takes nothing")
 			}
 			eventually(t, "the place to be free", func() bool { return f.sessions.Load() == 0 })
-			if log := f.logs.String(); strings.Count(log, "session failed") != 1 || !strings.Contains(log, client.LocalAddr().String()) || !strings.Contains(log, "connection timed out") {
-				t.Errorf("serve logs %q, want one line that names the client and says that the connection timed out", log)
+			if log := f.logs.String(); strings.Count(log, "session failed") != 1 || !strings.Contains(log, client.LocalAddr().String()) || !strings.Contains(log, "i/o timeout") {
+				t.Errorf("serve logs %q, want one line that names the client and says that the write timed out", log)
 			}
 		})
 	}

@@ -165,7 +165,7 @@ func (s *Server) admit(ctx context.Context) func(net.Conn) {
 }
 
 // drain keeps an ended session's place until the client's kernel has taken what serve wrote: the kernel here holds the rest as memory of the container.
-// For a client that reads nothing that may last as long as UnreadTimeout after a close, and a reset drops it
+// For a client that reads nothing it does so for minutes after a close, and a reset drops it
 // (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp.c#L3141-L3152).
 func (s *Server) drain(ctx context.Context, raw *net.TCPConn) {
 	defer func() { _ = raw.Close() }()
@@ -202,7 +202,8 @@ func (s *Server) tlsConfig() *tls.Config {
 // crypto/tls takes up to 256 KiB for one message of its own, also after the handshake and with no deadline (go1.27.5 src/crypto/tls/conn.go#L1093-L1120).
 type session struct {
 	*tls.Conn
-	raw *counted
+	raw    *counted
+	unread time.Duration
 }
 
 type counted struct {
@@ -212,9 +213,9 @@ type counted struct {
 
 var errWithoutData = errors.New("the client sends too much with no data in it")
 
-func newSession(raw *net.TCPConn, cfg *tls.Config) *session {
+func newSession(raw *net.TCPConn, cfg *tls.Config, unread time.Duration) *session {
 	c := &counted{TCPConn: raw, left: maxHandshake}
-	return &session{Conn: tls.Server(c, cfg), raw: c}
+	return &session{Conn: tls.Server(c, cfg), raw: c, unread: unread}
 }
 
 func (c *counted) Read(p []byte) (int, error) {
@@ -239,6 +240,17 @@ func (s *session) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Write ends a session whose client takes nothing for unread while every buffer on the way is full.
+// Else a Gateway keeps the connection of a client that has left with requests on the way, which serve no longer reads, and nobody ends it.
+// TCP_USER_TIMEOUT also ends a client that reads on: its time stops only at a window that is open for the whole segment that waits
+// (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L3424-L3446).
+func (s *session) Write(p []byte) (int, error) {
+	if err := s.SetWriteDeadline(time.Now().Add(s.unread)); err != nil {
+		return 0, err
+	}
+	return s.Conn.Write(p)
+}
+
 // Close gives the last alert a moment, since splice closes the upstream after it: crypto/tls waits five seconds for room in a full buffer
 // (go1.27.5 src/crypto/tls/conn.go#L1470-L1483).
 func (s *session) Close() error {
@@ -247,10 +259,10 @@ func (s *session) Close() error {
 }
 
 func (s *Server) handle(ctx context.Context, raw *net.TCPConn, cfg *tls.Config) {
-	session := newSession(raw, cfg)
+	session := newSession(raw, cfg, s.UnreadTimeout)
 	defer func() { _ = session.Close() }()
 
-	if err := errors.Join(boundBuffers(raw, requestBuffer, answerBuffer), endUnread(raw, s.UnreadTimeout)); err != nil {
+	if err := boundBuffers(raw, requestBuffer, answerBuffer); err != nil {
 		s.refuseLog.Do(func() {
 			s.Log.WarnContext(ctx, "socket not bounded", "client", session.RemoteAddr().String(), "error", err)
 		})
