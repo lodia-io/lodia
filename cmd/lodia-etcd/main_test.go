@@ -143,6 +143,9 @@ func TestACommandLineThatIsNotUnderstoodEndsWith64(t *testing.T) {
 		{"the members", append(slices.Clone(plain), "--initial-cluster=a=http://a:2380"), "--initial-cluster "},
 		{"the members' state", append(slices.Clone(plain), "--initial-cluster-state", "new"), "--initial-cluster-state"},
 		{"the token", append(slices.Clone(plain), "-initial-cluster-token=x"), "--initial-cluster-token"},
+		{"a directory of its own for the log", append(slices.Clone(plain), "--wal-dir", f.dir), "--wal-dir"},
+		{"a file of flags", append(slices.Clone(plain), "--config-file="+f.dir), "--config-file"},
+		{"a new cluster of the old data", append(slices.Clone(plain), "--force-new-cluster"), "--force-new-cluster"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := lodiaEtcd(t, c.args...)

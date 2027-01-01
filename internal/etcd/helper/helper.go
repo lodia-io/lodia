@@ -131,8 +131,14 @@ func etcdFlags(etcd []string) (map[string]string, error) {
 		if !strings.HasPrefix(etcd[i], "-") {
 			continue
 		}
-		if name == "initial-cluster" || name == "initial-cluster-state" || name == "initial-cluster-token" {
+		switch name {
+		case "initial-cluster", "initial-cluster-state", "initial-cluster-token":
 			return nil, fmt.Errorf("etcd's --%s is the helper's to give", name)
+		case "wal-dir", "config-file", "force-new-cluster":
+			// The first two put the log or the flags where the helper does not look, and the third begins a new cluster on old data
+			// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdmain/config.go#L111,
+			// https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/config.go#L768).
+			return nil, fmt.Errorf("the helper starts no etcd with --%s", name)
 		}
 		before, ours := read[name]
 		if !ours {
