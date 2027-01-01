@@ -128,6 +128,14 @@ func TestWhatIsLostIsReplacedOnlyOnceTheObjectSaysReplace(t *testing.T) {
 			deleteSecrets(t, w.cp, w.secret)
 			return w.object(t)
 		},
+		"under-way": func(t *testing.T, w *losing) *lodiav1alpha1.CredentialRotation {
+			t.Helper()
+			o := w.object(t)
+			pass(t, w.r, w.clock, w.cp)
+			w.expectRotated(t, o)
+			deleteSecrets(t, w.cp, w.secret)
+			return o
+		},
 	} {
 		for _, l := range losses {
 			t.Run(name+"/"+l.name, func(t *testing.T) {
@@ -217,22 +225,6 @@ func TestWhatIsLostIsReplacedOnceWhateverHappensMeanwhile(t *testing.T) {
 				w.r.Client = controller
 				pass(t, w.r, w.clock, w.cp)
 				w.expectRotated(t, o)
-			},
-			"restored": func(t *testing.T, w *losing, _ *corev1.Secret) {
-				t.Helper()
-				o := w.object(t, replacing)
-				restored := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: o.Name, Namespace: o.Namespace, Annotations: map[string]string{lodiav1alpha1.DecidedUIDAnnotation: string(o.UID)}}, Spec: o.Spec}
-				if err := k8s.Delete(t.Context(), o); err != nil {
-					t.Fatal(err)
-				}
-				if err := k8s.Create(t.Context(), restored); err != nil {
-					t.Fatal(err)
-				}
-				pass(t, w.r, w.clock, w.cp)
-				expectRotation(t, restored, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
-				if secretsOf(t, w.cp)[w.secret] != nil {
-					t.Errorf("%s is replaced for the copy of an object that Lodia has acted on", w.secret)
-				}
 			},
 		} {
 			if name == "stopped-after" && l.second == "" {

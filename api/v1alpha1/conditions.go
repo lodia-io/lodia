@@ -169,13 +169,12 @@ const (
 	ReasonPolicyNotEnforced = "PolicyNotEnforced"
 )
 
-// A CredentialRotation's Ready: Preparing, Prepared and Completing are the stages, False, and Completed, True, is the end; Paused, WaitingForCertificates, ControlPlaneNotFound and PolicyNotEnforced as above; RotationInProgress is an object that waits for the end of another rotation of its credential, and RecordLost one that Lodia has acted on or refused and that no Secret names.
+// A CredentialRotation's Ready: Preparing, Prepared and Completing are the stages, False, and Completed, True, is the end; Paused, WaitingForCertificates, ControlPlaneNotFound and PolicyNotEnforced as above; RotationInProgress is an object that waits for the end of another rotation of its credential.
 const (
 	ReasonPreparing          = "Preparing"
 	ReasonPrepared           = "Prepared"
 	ReasonCompleting         = "Completing"
 	ReasonRotationInProgress = "RotationInProgress"
-	ReasonRecordLost         = "RecordLost"
 )
 
 // ControllerManagerHeld.
@@ -281,5 +280,4 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonInternalProbeFailed:         WarningLoss,
 	ReasonCAMissing:                   WarningLoss,
 	ReasonSecretUnreadable:            WarningLoss,
-	ReasonRecordLost:                  WarningLoss,
 }

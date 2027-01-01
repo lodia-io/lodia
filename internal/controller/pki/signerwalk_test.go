@@ -160,6 +160,17 @@ func (s signerWalk) open() bool {
 	return s.Driver.There && s.Drives > 0 && s.Secret.For == s.Drives && !s.outdated()
 }
 
+func (s signerWalk) asks() walkedRotation {
+	asks := s.Waiting
+	if driver := s.Driver; driver.There && !s.open() {
+		if !asks.There || driver.Grace < asks.Grace {
+			asks.Grace = driver.Grace
+		}
+		asks.There, asks.Word = true, asks.Word || driver.Word
+	}
+	return asks
+}
+
 func (s signerWalk) bare() bool { return s.Bundle == 0 && s.Secret.Own == 0 }
 
 func before(first int8) caNumbers { return (caNumbers(1)<<first - 1) &^ 1 }
@@ -180,9 +191,10 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 	if s.open() {
 		lowest = s.Driver.Grace.seconds()
 	}
-	if s.Waiting.There {
-		asked = &wish{uids: []types.UID{types.UID(strconv.Itoa(int(s.Made + 1)))}, grace: s.Waiting.Grace.seconds(), replace: s.Waiting.Word}
-		if s.Waiting.Grace == zeroSeconds {
+	asks := s.asks()
+	if asks.There {
+		asked = &wish{uids: []types.UID{types.UID(strconv.Itoa(int(s.Made + 1)))}, grace: asks.Grace.seconds(), replace: asks.Word}
+		if asks.Grace == zeroSeconds {
 			lowest = asked.grace
 		}
 	}
@@ -214,7 +226,7 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 		case out.Own > s.Made:
 			t.Made, t.Due = s.Made+1, false
 			if out.For > 0 {
-				t.Driver, t.Waiting, t.Drives, t.Told = s.Waiting, walkedRotation{}, out.Own, [2]int8{}
+				t.Driver, t.Waiting, t.Drives, t.Told = asks, walkedRotation{}, out.Own, [2]int8{}
 				t.Middle, t.Aged = [2]numberedSigner{out}, false
 				if out.Grace == zeroSeconds {
 					t.Barred |= before(out.Own)
@@ -308,7 +320,9 @@ func (w *signerWalker) events(s signerWalk, kinds string) []signerStep {
 		if strings.Contains(kinds, kind) {
 			t := s
 			t.Left--
-			change(&t)
+			if change(&t); !t.Driver.There && t.Secret.For != t.Drives {
+				t.Barred &= t.Past
+			}
 			out = append(out, signerStep{"* " + what, t})
 		}
 	}
@@ -322,6 +336,9 @@ func (w *signerWalker) events(s signerWalk, kinds string) []signerStep {
 	}
 	if s.Waiting.There && !s.Waiting.Word {
 		add("w", "THE ONE THAT WAITS SAYS REPLACE", func(t *signerWalk) { t.Waiting.Word = true })
+	}
+	if s.Driver.There && !s.Driver.Word && !s.open() {
+		add("w", "THE ONE THAT WAITS AGAIN SAYS REPLACE", func(t *signerWalk) { t.Driver.Word = true })
 	}
 	if s.open() && s.Driver.Grace == leftOut {
 		add("l", "ITS GRACE IS LOWERED to an hour", func(t *signerWalk) { t.Driver.Grace = anHour })
@@ -344,10 +361,8 @@ func (w *signerWalker) events(s signerWalk, kinds string) []signerStep {
 		add("u", "THE NODE OF API SERVER 1 is cut off from the management cluster", func(t *signerWalk) { t.Away = true })
 	}
 	if s.Secret != (numberedSigner{}) {
-		add("s", "THE SECRET is lost, and the object under way says RecordLost", func(t *signerWalk) {
-			if t.Secret, t.Unsigned, t.Due = (numberedSigner{}), true, false; s.Drives > 0 {
-				t.Barred = 0
-			}
+		add("s", "THE SECRET is lost, and the object under way waits again", func(t *signerWalk) {
+			t.Secret, t.Unsigned, t.Due = numberedSigner{}, true, false
 		})
 	}
 	for _, stored := range [...]numberedSigner{{Own: 1, Pair: 1, Grace: leftOut, Since: true}, s.Middle[0], s.Middle[1]} {
@@ -355,9 +370,6 @@ func (w *signerWalker) events(s signerWalk, kinds string) []signerStep {
 			add("c", fmt.Sprintf("A COPY, %+v, takes the place of the Secret, and of an older one within its grace", stored), func(t *signerWalk) {
 				if t.Secret, t.Copied, t.Unsigned, t.Due, t.Phase = stored, true, true, false, 0; stored.Since && s.Aged {
 					t.Phase = 2
-				}
-				if stored.For != s.Drives {
-					t.Barred = 0
 				}
 			})
 		}
@@ -413,7 +425,7 @@ func (w *signerWalker) rest(s signerWalk, blind bool) string {
 			return "at rest, " + why
 		}
 	}
-	if !s.bare() && (s.Waiting.There || s.Bundle == 0 || s.Secret.Own == 0 || s.Secret.Pair != s.Secret.Own || s.Secret.Replaced != 0 || s.open()) {
+	if !s.bare() && (s.Waiting.There || s.Driver.There || s.Bundle == 0 || s.Secret.Own == 0 || s.Secret.Pair != s.Secret.Own || s.Secret.Replaced != 0) {
 		return fmt.Sprintf("stuck: %+v", s)
 	}
 	return ""

@@ -81,7 +81,6 @@ Leave these alone, and do not copy them to another object:
 |---|---|
 | a `ControlPlane` | the finalizer `lodia.io/datastore` |
 | a `Backup` | the finalizer `lodia.io/restore-source`; `lodia.io/restores`, `lodia.io/sealed-uid` |
-| a `CredentialRotation` | `lodia.io/decided-uid` |
 | a `ComponentCredential` | the finalizer `lodia.io/component-credential` |
 | the Pod that rehearses an upgrade | `lodia.io/rehearsal-version`, `lodia.io/rehearsal-generation` |
 | the Job that rehearses a restore, `backup-<UID>` of a `Backup` and `<cluster>-rehearsal-<minute>` of a cluster | the label `lodia.io/rehearsal`, also on its pods; `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words`, `lodia.io/rehearsal-resumed`, and of a cluster's also `lodia.io/rehearsal-place`, `lodia.io/rehearsal-template`, `lodia.io/rehearsal-marked`, `lodia.io/rehearsal-revision`, `lodia.io/rehearsal-credentials` |

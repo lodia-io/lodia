@@ -67,3 +67,4 @@ Lodia knows its objects by their UIDs, and after a restore with new ones it acce
 
 After a restore [put back](../runbooks/ca-key.md#put-a-secret-back) your newest copy of `kubelet-signer`.
 Otherwise the nodes whose certificates a later one has signed stay cut off.
+Before Lodia starts there, delete each `CredentialRotation` that has been `Completed` since the snapshot: it would rotate again.

@@ -19,13 +19,11 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
-	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 // final says whether o drives no rotation any more: it is Completed, not checked by the admission policy, or older than its ControlPlane.
-// RecordLost is not final, since the Secret may come back.
 // The creation times tell an older one, also where its status is lost, and PKI still writes ControlPlaneNotFound to it.
 func final(o *lodiav1alpha1.CredentialRotation, cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
@@ -35,13 +33,6 @@ func final(o *lodiav1alpha1.CredentialRotation, cp *lodiav1alpha1.ControlPlane) 
 // predates says whether o asked about an earlier ControlPlane of the name.
 func predates(o *lodiav1alpha1.CredentialRotation, cp *lodiav1alpha1.ControlPlane) bool {
 	return cp != nil && o.CreationTimestamp.Before(&cp.CreationTimestamp)
-}
-
-// marked takes a mark of any UID: a copy of a decided object, as a restore makes it, starts nothing either
-// (docs/decisions/rotations-run-from-secrets.md).
-func marked(o *lodiav1alpha1.CredentialRotation) bool {
-	_, ok := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]
-	return ok
 }
 
 func rotationsIn(ctx context.Context, reader client.Reader, namespace, name string) ([]lodiav1alpha1.CredentialRotation, error) {
@@ -93,22 +84,6 @@ func waiting(reason, message string) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: message}
 }
 
-// mark leaves o as its write left it, which the cache may not show yet when the status is written next.
-func (r *Part) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) error {
-	if marked(o) {
-		return nil
-	}
-	read := o.DeepCopy()
-	if o.Annotations == nil {
-		o.Annotations = map[string]string{}
-	}
-	o.Annotations[lodiav1alpha1.DecidedUIDAnnotation] = string(o.UID)
-	if err := r.Patch(ctx, o, client.MergeFromWithOptions(read, client.MergeFromWithOptimisticLock{}), client.FieldOwner(contract.BuilderFieldManager)); err != nil {
-		return fmt.Errorf("mark CredentialRotation %s: %w", o.Name, consistency.Locked(err))
-	}
-	return nil
-}
-
 // absentGrace is what gracePeriodSeconds counts as where an object that may have one names none.
 // Of the cluster CA it is clusterGrace, and of the kubelet signer signerGrace.
 const absentGrace = int64((certs.KubeconfigRequestLifetime + time.Hour) / time.Second)
@@ -130,7 +105,7 @@ type queue struct {
 func (r *Part) readQueue(ctx context.Context, t *tenant, rec record, credential lodiav1alpha1.RotationCredential, objects []lodiav1alpha1.CredentialRotation) (queue, error) {
 	q := queue{objects: of(objects, credential), unenforced: map[types.UID]string{}}
 	waits := func(o lodiav1alpha1.CredentialRotation) bool {
-		return !final(&o, t.cp) && !marked(&o) && !rec.names(o)
+		return !final(&o, t.cp) && !rec.names(o)
 	}
 	if slices.ContainsFunc(q.objects, waits) {
 		// Listed live, since a rotation that has started cannot be undone.
@@ -203,11 +178,6 @@ func (t *tenant) replaces(o *lodiav1alpha1.CredentialRotation) bool {
 	return t.seen.NoEtcdYet || o.Spec.IfLost == lodiav1alpha1.IfLostReplace
 }
 
-func says(o *lodiav1alpha1.CredentialRotation, reason string) bool {
-	ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
-	return ready != nil && ready.Reason == reason
-}
-
 // checkedAt is the generation of o that a run with the admission policy in place has answered, and 0 without one.
 func checkedAt(o *lodiav1alpha1.CredentialRotation) int64 {
 	if ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
@@ -244,59 +214,39 @@ type standing struct {
 	// waits is what an object that the record names waits for, and stalled why one that it does not name has not started, empty where the next run starts it.
 	waits   func() rotationStatus
 	stalled func(o *lodiav1alpha1.CredentialRotation) (reason, message string)
-	// irreplaceable is what an object says whose record is lost, where no other object replaces that.
-	irreplaceable string
 }
 
 func (r *Part) reportQueue(ctx context.Context, t *tenant, q queue, s standing) error {
 	var errs []error
 	for i := range q.objects {
 		o := &q.objects[i]
-		status, mark := q.verdict(t.cp, s, o)
-		if status == nil {
-			continue
+		if status := q.verdict(t.cp, s, o); status != nil {
+			status.ready.ObservedGeneration = o.Generation
+			errs = append(errs, r.applyRotation(ctx, o, *status))
 		}
-		// First, since an object without the mark would ask again once its status is lost
-		// (docs/decisions/rotations-run-from-secrets.md).
-		if mark {
-			if err := r.mark(ctx, o); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-		}
-		status.ready.ObservedGeneration = o.Generation
-		errs = append(errs, r.applyRotation(ctx, o, *status))
 	}
 	return errors.Join(errs...)
 }
 
 // verdict is what o says from now on, and nil where that stays.
-// mark says that Lodia has acted on it, or refuses to, so that it asks for nothing again.
-func (q queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1alpha1.CredentialRotation) (status *rotationStatus, mark bool) {
+func (q queue) verdict(cp *lodiav1alpha1.ControlPlane, s standing, o *lodiav1alpha1.CredentialRotation) *rotationStatus {
 	answer := func(reason, message string) *rotationStatus { return &rotationStatus{ready: waiting(reason, message)} }
-	switch copied := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]; {
+	switch {
 	case final(o, nil):
-		return nil, false
+		return nil
 	case predates(o, cp):
-		return answer(lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" was created at "+rfc3339(cp.CreationTimestamp.Time)+", after this object, so this object rotates nothing: create another if a credential of this ControlPlane has to be rotated"), true
+		return answer(lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" was created at "+rfc3339(cp.CreationTimestamp.Time)+", after this object, so this object rotates nothing: create another if a credential of this ControlPlane has to be rotated")
 	case s.left.names(*o):
 		waits := s.waits()
-		return &waits, true
+		return &waits
 	case q.unenforced[o.UID] != "":
-		return answer(lodiav1alpha1.ReasonPolicyNotEnforced, "Lodia cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+q.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place"), true
-	case marked(o) && copied != string(o.UID):
-		// Mostly the copy of a finished rotation, as a restore of the management cluster makes it.
-		return answer(lodiav1alpha1.ReasonRecordLost, "this object is a copy of one that Lodia has acted on already (UID "+copied+"), so it rotates nothing: create another only if the credential still has to be rotated"), false
-	case marked(o) && s.irreplaceable != "":
-		return answer(lodiav1alpha1.ReasonWaitingForCertificates, s.irreplaceable), false
-	case marked(o):
-		return answer(lodiav1alpha1.ReasonRecordLost, "Lodia has already acted on this object or refused it, and no Secret records a rotation for it, so it rotates nothing more: create another if the credential still has to be rotated"), false
+		return answer(lodiav1alpha1.ReasonPolicyNotEnforced, "Lodia cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+q.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place")
 	}
 	reason, message := s.stalled(o)
 	if reason == "" {
-		return nil, false
+		return nil
 	}
-	return answer(reason, message), false
+	return answer(reason, message)
 }
 
 // turn is what an object says that waits for the end of the rotation under way.
@@ -388,8 +338,7 @@ func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRot
 func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []lodiav1alpha1.CredentialRotation, reason, message string) error {
 	var errs []error
 	for i := range objects {
-		// One that says RecordLost rotates nothing after the pause either.
-		if o := &objects[i]; !final(o, cp) && (reason == lodiav1alpha1.ReasonControlPlaneNotFound || !says(o, lodiav1alpha1.ReasonRecordLost)) {
+		if o := &objects[i]; !final(o, cp) {
 			ready := waiting(reason, message)
 			ready.ObservedGeneration = checkedAt(o)
 			errs = append(errs, r.applyRotation(ctx, o, rotationStatus{ready: ready, graceEnd: o.Status.GraceEndTime}))
@@ -402,7 +351,8 @@ func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 func (r *Part) Untold(ctx context.Context, key client.ObjectKey) ([]lodiav1alpha1.CredentialRotation, error) {
 	objects, err := rotationsIn(ctx, r.Client, key.Namespace, key.Name)
 	return slices.DeleteFunc(objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		return final(&o, nil) || says(&o, lodiav1alpha1.ReasonControlPlaneNotFound)
+		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
+		return final(&o, nil) || ready != nil && ready.Reason == lodiav1alpha1.ReasonControlPlaneNotFound
 	}), err
 }
 

@@ -179,6 +179,17 @@ func (s clientWalk) next() clientWalk {
 	return s
 }
 
+func (s clientWalk) asks(lost bool) clientWalk {
+	switch {
+	case !lost || s.Old == 0:
+		return s
+	case s.Deleted:
+		return s.next()
+	}
+	s.AskWord, s.Wait, s.WaitWord, s.Old = s.AskWord || s.WaitWord, false, false, 0
+	return s
+}
+
 func (w *walkCertificates) counted(s clientWalk) record {
 	return w.record(s.CA).beside(w.roots(s.Bundle))
 }
@@ -194,17 +205,17 @@ func (w *walkCertificates) run(s clientWalk) *clientStep {
 
 func (w *walkCertificates) write(s clientWalk) *clientStep {
 	told, rec := w.roots(s.Bundle), w.record(s.CA)
+	lost := w.counted(s).own == nil
 	var q *wish
-	if s.Asked && s.Old == 0 {
-		q = &wish{replace: s.AskWord}
-	} else if s.Wait {
-		q = &wish{replace: s.WaitWord}
+	if asks := s.asks(lost); asks.Asked && asks.Old == 0 {
+		q = &wish{replace: asks.AskWord}
+	} else if asks.Wait {
+		q = &wish{replace: asks.WaitWord}
 	}
 	if s.Bare {
 		q = nil
 	}
-	lost := w.counted(s).own == nil
-	next, err := rec.clientStep(told, q, clientFacts{open: s.Asked && s.Old != 0 && !s.Deleted, shown: s.shown() && !s.ClockBehind}, func(there set) (*certs.Certificate, error) {
+	next, err := rec.clientStep(told, q, clientFacts{open: s.Asked && s.Old != 0 && !s.Deleted && !lost, shown: s.shown() && !s.ClockBehind}, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[s.CAs+1].Cert) || there.has(w.cas[s.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", s.CAs+1)
 		}
@@ -222,7 +233,9 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 		var before caNumbers
 		if s.Old != 0 {
 			before = s.Old
-			t = t.next()
+			if t = s.asks(lost); !lost {
+				t = s.next()
+			}
 		}
 		t.Astray = s.Astray || lost && s.Bundle == 0
 		t.CAs++
@@ -306,11 +319,12 @@ func (w *walkCertificates) events(s clientWalk, kinds string) []clientStep {
 			out = append(out, clientStep{"* " + what, t})
 		}
 	}
+	lost := w.counted(s).own == nil
 	switch {
 	case !s.Asked:
 		add("k", "A ROTATION", func(t *clientWalk) { t.Asked = true })
-	case s.Old != 0 && w.counted(s).own == nil:
-		add("n", "ANOTHER OBJECT, that says Replace", func(t *clientWalk) { t.Wait, t.WaitWord = true, true; *t = t.next() })
+	case s.Old != 0 && lost && !s.Wait:
+		add("n", "ANOTHER OBJECT, that says Replace", func(t *clientWalk) { t.Wait, t.WaitWord = true, true })
 	case s.Old != 0:
 		if !s.Wait {
 			add("n", "ANOTHER OBJECT", func(t *clientWalk) { t.Wait = true })
@@ -320,7 +334,7 @@ func (w *walkCertificates) events(s clientWalk, kinds string) []clientStep {
 		}
 	}
 	switch {
-	case s.Asked && s.Old == 0 && !s.AskWord:
+	case s.Asked && (s.Old == 0 || lost && !s.Deleted) && !s.AskWord:
 		add("w", "THE OBJECT SAYS REPLACE", func(t *clientWalk) { t.AskWord = true })
 	case s.Wait && !s.WaitWord:
 		add("w", "THE ONE THAT WAITS SAYS REPLACE", func(t *clientWalk) { t.WaitWord = true })
@@ -331,7 +345,7 @@ func (w *walkCertificates) events(s clientWalk, kinds string) []clientStep {
 	if s.CA.Own != 0 {
 		add("c", "THE CA'S SECRET is lost", func(t *clientWalk) { t.CA = numberedCA{} })
 	} else {
-		add("o", "THE FIRST COPY of the CA's Secret comes back", func(t *clientWalk) { *t = t.next(); t.CA = numberedCA{Own: 1} })
+		add("o", "THE FIRST COPY of the CA's Secret comes back", func(t *clientWalk) { *t = t.asks(true); t.CA = numberedCA{Own: 1} })
 		if s.Middle.Own != 0 {
 			add("m", "THE COPY FROM THE MIDDLE of the last rotation comes back", func(t *clientWalk) { t.CA = s.Middle })
 		}
@@ -392,10 +406,9 @@ func (w *walkCertificates) rest(s clientWalk, blind bool) string {
 			return "at rest, " + why
 		}
 	}
-	lost, says := w.counted(s).own == nil, s.WaitWord
-	if s.Old == 0 {
-		says = s.AskWord
-	}
+	lost := w.counted(s).own == nil
+	asks := s.asks(lost)
+	says := asks.WaitWord || asks.Old == 0 && asks.AskWord
 	switch {
 	case s.Bare && s.Bundle == 0:
 		return ""
@@ -436,7 +449,9 @@ func TestNoOrderOfEventsHasTheClientCARefuseWhoIsToBeLetIn(t *testing.T) {
 				events: func(s clientWalk) []clientStep { return w.events(s, c.kinds) },
 				broken: func(s clientWalk) string { return w.broken(s, blind) },
 				rest:   func(s clientWalk) string { return w.rest(s, blind) },
-				cut:    func(s clientWalk) bool { return s.CAs >= walkCAs-1 && (s.Asked && s.Old == 0 || s.Wait) },
+				cut: func(s clientWalk) bool {
+					return s.CAs >= walkCAs-1 && (s.Asked && (s.Old == 0 || s.CA.Own == 0) || s.Wait)
+				},
 			})
 		})
 	}

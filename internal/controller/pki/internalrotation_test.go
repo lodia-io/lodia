@@ -356,6 +356,12 @@ func TestARotationReplacesAnInternalCAWhateverOfItIsLost(t *testing.T) {
 	lose := func(names ...string) func(world, map[string]*corev1.Secret) {
 		return func(w world, _ map[string]*corev1.Secret) { deleteSecrets(w.t, w.cp, names...) }
 	}
+	putBackOld := func(name string) func(world, map[string]*corev1.Secret) {
+		return func(w world, before map[string]*corev1.Secret) {
+			deleteSecrets(w.t, w.cp, name)
+			putBack(w.t, w.cp, before[name])
+		}
+	}
 	loseGenerations := func(names ...string) func(world, map[string]*corev1.Secret) {
 		return func(w world, secrets map[string]*corev1.Secret) {
 			for name := range secrets {
@@ -383,6 +389,10 @@ func TestARotationReplacesAnInternalCAWhateverOfItIsLost(t *testing.T) {
 		{"all that etcd has", etcdPair, loseGenerations("dev-cakey-etcd", "dev-etcd-ca", "dev-apiserver-etcd-client"), nil, []string{lodiaApart, apiServersApart, membersApart}},
 		{"etcd's key, bundle and one certificate", etcdPair, lose("dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"), nil, []string{lodiaApart, apiServersApart, membersApart}},
 		{"the front proxy's key and bundle", frontProxyPair, lose("dev-cakey-front-proxy", "dev-front-proxy-ca"), nil, []string{extensionsApart}},
+		{"etcd's key in the middle", etcdPair, nil, map[int]func(world, map[string]*corev1.Secret){3: lose("dev-cakey-etcd")}, nil},
+		{"the front proxy's key in the middle", frontProxyPair, nil, map[int]func(world, map[string]*corev1.Secret){2: lose("dev-cakey-front-proxy")}, nil},
+		{"an old copy of etcd's in the middle", etcdPair, nil, map[int]func(world, map[string]*corev1.Secret){3: putBackOld("dev-cakey-etcd")}, nil},
+		{"an old copy of the front proxy's in the middle", frontProxyPair, nil, map[int]func(world, map[string]*corev1.Secret){2: putBackOld("dev-cakey-front-proxy")}, nil},
 		{"etcd's certificates are due in the middle", etcdPair, nil, map[int]func(world, map[string]*corev1.Secret){2: due}, nil},
 		{"etcd's key is lost, and its certificates are due in the middle", etcdPair, lose("dev-cakey-etcd"), map[int]func(world, map[string]*corev1.Secret){2: due}, nil},
 	} {

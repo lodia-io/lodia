@@ -34,8 +34,8 @@ const (
 )
 
 type queuedObject struct {
-	There, Marked, Served, Word bool
-	Reason                      string
+	There, Served, Word bool
+	Reason              string
 }
 
 type queuedRecord struct {
@@ -147,9 +147,6 @@ func (w *queueWalker) objects(s queueWalk, credential lodiav1alpha1.RotationCred
 		if o.Word {
 			object.Spec.IfLost = lodiav1alpha1.IfLostReplace
 		}
-		if o.Marked {
-			object.Annotations = map[string]string{lodiav1alpha1.DecidedUIDAnnotation: uid}
-		}
 		if o.Reason != "" {
 			object.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: o.Reason}}
 		}
@@ -158,7 +155,7 @@ func (w *queueWalker) objects(s queueWalk, credential lodiav1alpha1.RotationCred
 	return out
 }
 
-func (w *queueWalker) pass(s queueWalk, ends, follows bool, written int) queueWalk {
+func (w *queueWalker) pass(s queueWalk, ends, follows, written bool) queueWalk {
 	w.t.Helper()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}}
 	if follows {
@@ -217,14 +214,10 @@ func (w *queueWalker) pass(s queueWalk, ends, follows bool, written int) queueWa
 	tn.clientQueue = q
 	stands := r.clientStands(tn)
 	for i := range q.objects {
-		status, mark := q.verdict(cp, stands, &q.objects[i])
+		status := q.verdict(cp, stands, &q.objects[i])
 		n, _ := strconv.Atoi(string(q.objects[i].UID))
 		o := &s.Objects[n]
-		if status == nil || written == 0 {
-			continue
-		}
-		o.Marked = o.Marked || mark
-		if written == 1 {
+		if status == nil || !written {
 			continue
 		}
 		o.Reason = status.ready.Reason
@@ -245,10 +238,10 @@ func (w *queueWalker) steps(s queueWalk) []queueStep {
 	var out []queueStep
 	for _, ends := range []bool{true, false} {
 		for _, follows := range []bool{true, false} {
-			for written := range 3 {
+			for _, written := range []bool{true, false} {
 				next := w.pass(s, ends, follows, written)
 				if next != s && !slices.ContainsFunc(out, func(o queueStep) bool { return o.to == next }) {
-					out = append(out, queueStep{what: fmt.Sprintf("a pass, over %t, followed %t, of the objects %d of 2 written: %v", ends, follows, written, next), to: next})
+					out = append(out, queueStep{what: fmt.Sprintf("a pass, over %t, followed %t, the objects written %t: %v", ends, follows, written, next), to: next})
 				}
 			}
 		}
@@ -321,8 +314,7 @@ func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T
 				rest: func(s queueWalk) string {
 					lost := s.Record.Phase == queueLost || s.Record.Phase == queueOldCopy
 					for i, o := range s.Objects {
-						recordLost := o.Marked && o.Reason == lodiav1alpha1.ReasonRecordLost && s.Record.Names&(1<<i) == 0 && strings.Contains(c.kinds, "l")
-						if o.There && !recordLost && (!lost || o.Word || o.Reason != lodiav1alpha1.ReasonWaitingForCertificates) {
+						if o.There && (!lost || o.Word || o.Reason != lodiav1alpha1.ReasonWaitingForCertificates) {
 							return fmt.Sprintf("object %d never ends: %+v", i, s)
 						}
 					}

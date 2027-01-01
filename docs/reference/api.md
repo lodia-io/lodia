@@ -1180,7 +1180,7 @@ Lodia keeps what was asked in its own Secrets, so a replacement that has started
 ### CredentialRotationSpec
 
 CredentialRotationSpec is which credential of which ControlPlane is replaced, who asked, and how long the old credential stays trusted.
-After creation gracePeriodSeconds can only be lowered and ifLost only become Replace; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced or RecordLost.
+After creation gracePeriodSeconds can only be lowered and ifLost only become Replace; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound or PolicyNotEnforced.
 
 | Field | Type | |
 | --- | --- | --- |

@@ -592,9 +592,9 @@ func TestOnlyTheObjectUnderWayLowersTheGraceOfALostClusterCAUntilItIsGone(t *tes
 	expectClusterLeaves(t, cp, "at the grace of 0", s.ca, allClusterLeaves...)
 }
 
-func TestAnObjectWithoutIfLostGetsARotationOfItsOwnAfterTheOneThatReplacesALostClusterCA(t *testing.T) {
+func TestObjectsWithoutIfLostGetARotationOfTheirOwnAfterTheOneThatReplacesALostClusterCA(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-if-lost")
-	newRotation(t, cp, "under-way", 0, ofClusterCA)
+	underWay := newRotation(t, cp, "under-way", 0, ofClusterCA)
 	pass(t, r, clock, cp)
 	waits := newRotation(t, cp, "waits", 0, ofClusterCA)
 	pass(t, r, clock, cp)
@@ -613,8 +613,8 @@ func TestAnObjectWithoutIfLostGetsARotationOfItsOwnAfterTheOneThatReplacesALostC
 	expectRotation(t, replaces, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	reconcileOnce(t, r, cp)
-	if s := readClusterCAs(t, cp); !slices.Equal(uidsOn(s.key), []types.UID{waits.UID}) || len(s.links) != 1 {
-		t.Errorf("after that dev-cakey-cluster names %v and holds %d links, want the object without ifLost, and one link", uidsOn(s.key), len(s.links))
+	if s := readClusterCAs(t, cp); !slices.Equal(uidsOn(s.key), []types.UID{underWay.UID, waits.UID}) || len(s.links) != 1 {
+		t.Errorf("after that dev-cakey-cluster names %v and holds %d links, want the two objects without ifLost, and one link", uidsOn(s.key), len(s.links))
 	}
 }
 
@@ -729,8 +729,9 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 			if s := readClusterCAs(t, cp); !s.ca.Equal(first.ca) || !containsCert(s.bundle, between) {
 				t.Errorf("dev-cakey-cluster holds %s beside %v, want the CA of the copy beside the one that who joined meanwhile trusts", s.ca.Subject.CommonName, subjects(s.replaced))
 			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != recordLost {
-				t.Errorf("RecordLost says %q, want %q", message, recordLost)
+			want := "a rotation of the cluster CA is under way, which no CredentialRotation asks for; the rotation for this object starts by itself after that"
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
+				t.Errorf("the object says %q, want %q", message, want)
 			}
 			clock.SetTime(time.Now().Add(clusterDrain))
 			reconcileOnce(t, r, cp)
@@ -738,8 +739,8 @@ func TestTheKeyOfTheOldClusterCAPutBackInTheMiddleHealsIt(t *testing.T) {
 				t.Errorf("the cluster CA between them stays in the bundle: %v", subjects(s.bundle))
 			}
 			reportClusterCATaken(t, cp)
-			if s := clusterEnded(t, r, clock, cp, newRotation(t, cp, "again", 0, ofClusterCA)); len(s.links) != 1 {
-				t.Errorf("the next rotation has %d links, want one", len(s.links))
+			if s := clusterEnded(t, r, clock, cp, o); len(s.links) != 1 {
+				t.Errorf("the rotation for the object has %d links, want one", len(s.links))
 			}
 			expectAccepted(t, cp, clock, "after the next rotation", first.ca)
 		})

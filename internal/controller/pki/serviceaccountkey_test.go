@@ -412,7 +412,7 @@ func TestOnlyAnObjectThatSaysReplaceReplacesALostServiceAccountKeyAndServesAllTh
 	if c := certificatesReady(t, k.cp); c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != "missing or unreadable: dev-sa-keys; "+serviceAccountKeyLost+wayBack(k.cp) {
 		t.Errorf("CertificatesReady is %s: %q, want both ways to a key", c.Reason, c.Message)
 	}
-	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 
 	replaces := newRotation(t, k.cp, "replaces", 90000, ofServiceAccountKey, replacing)
 	k.refusedPass(t)
@@ -421,7 +421,7 @@ func TestOnlyAnObjectThatSaysReplaceReplacesALostServiceAccountKeyAndServesAllTh
 	if s.signing == was.signing || s.signing == was.next || s.stamp != stampOf(k.clock.Now()) {
 		t.Errorf("dev-sa-keys signs with %s, for a restart at %s, want a key of its own and a restart at %s", s.signing, s.stamp, stampOf(k.clock.Now()))
 	}
-	for _, o := range []*lodiav1alpha1.CredentialRotation{waits, replaces} {
+	for _, o := range []*lodiav1alpha1.CredentialRotation{first, waits, replaces} {
 		k.says(t, o, lodiav1alpha1.ReasonCompleting, "the old ServiceAccount key has left Secret dev-sa-keys"+podsRefused+apiServersRestart, k.clock.Now().Truncate(time.Second))
 	}
 }
@@ -438,7 +438,7 @@ func TestACopyOfTheServiceAccountKeysThatIsPutBackGoesOnFromWhereItWas(t *testin
 
 	deleteSecrets(t, k.cp, "dev-sa-keys")
 	k.pass(t)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 	putBack(t, k.cp, added.secret)
 	k.pass(t)
 	k.holds(t, first.signing, added.next, added.next)

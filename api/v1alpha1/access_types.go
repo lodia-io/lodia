@@ -318,7 +318,7 @@ type StoreSecretFields struct {
 // Lodia keeps what was asked in its own Secrets, so a replacement that has started runs to its end whatever becomes of the object.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost'])))",message="spec can no longer change, and Ready says why; another rotation needs a new CredentialRotation",fieldPath=".spec"
+// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced'])))",message="spec can no longer change, and Ready says why; another rotation needs a new CredentialRotation",fieldPath=".spec"
 // +kubebuilder:printcolumn:name="ControlPlane",type=string,JSONPath=".spec.controlPlaneRef.name"
 // +kubebuilder:printcolumn:name="Credential",type=string,JSONPath=".spec.credential"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
@@ -349,7 +349,7 @@ type CredentialRotationList struct {
 }
 
 // CredentialRotationSpec is which credential of which ControlPlane is replaced, who asked, and how long the old credential stays trusted.
-// After creation gracePeriodSeconds can only be lowered and ifLost only become Replace; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced or RecordLost.
+// After creation gracePeriodSeconds can only be lowered and ifLost only become Replace; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound or PolicyNotEnforced.
 // +kubebuilder:validation:XValidation:rule="!has(self.gracePeriodSeconds) || self.credential in ['ClusterCA', 'KubeletSigner', 'KubeconfigRequestCA', 'ServiceAccountKey', 'EncryptionKey']",message="gracePeriodSeconds is set only with ClusterCA, KubeletSigner, KubeconfigRequestCA, ServiceAccountKey or EncryptionKey"
 // +kubebuilder:validation:XValidation:rule="!has(self.ifLost) || self.credential in ['ClusterCA', 'KubeletSigner', 'ClientCA', 'EtcdCA', 'FrontProxyCA', 'ServiceAccountKey']",message="ifLost is set only with ClusterCA, KubeletSigner, ClientCA, EtcdCA, FrontProxyCA or ServiceAccountKey"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.ifLost) || oldSelf.ifLost != 'Replace' || has(self.ifLost) && self.ifLost == 'Replace'",message="ifLost stays Replace once it is"

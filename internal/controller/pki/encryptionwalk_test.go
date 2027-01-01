@@ -36,9 +36,8 @@ const (
 	graceDay  int8 = 2
 
 	asks      int8 = 1
-	acted     int8 = 2
-	completed int8 = 3
-	deleted   int8 = 4
+	completed int8 = 2
+	deleted   int8 = 3
 )
 
 func walkedProvider(key int8) int8 {
@@ -231,12 +230,12 @@ func (w *encryptionWalker) walked(rec encryptionRecord, added int8) walkedEncryp
 func (s encryptionWalk) names(i int) bool { return s.Secret.UIDs&(1<<i) != 0 }
 
 func (s encryptionWalk) there(i int) bool {
-	return s.Objects[i].State == asks || s.Objects[i].State == acted
+	return s.Objects[i].State == asks
 }
 
 func (s encryptionWalk) zero() bool {
 	return slices.ContainsFunc([]int{0, 1}, func(i int) bool {
-		return s.there(i) && s.Objects[i].Zero && (s.names(i) || s.Objects[i].State == asks)
+		return s.there(i) && s.Objects[i].Zero
 	})
 }
 
@@ -294,16 +293,10 @@ func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
 		if ask.Zero {
 			o.Spec.GracePeriodSeconds = new(int64(0))
 		}
-		if ask.State == acted {
-			o.Annotations = map[string]string{lodiav1alpha1.DecidedUIDAnnotation: string(o.UID)}
-		}
-		switch {
-		case s.names(i):
+		if s.names(i) {
 			t.encryptionQueue.open = true
-		case ask.State == asks:
+		} else {
 			waiting = append(waiting, o)
-		default:
-			continue
 		}
 		t.encryptionQueue.lowest = shorter(t.encryptionQueue.lowest, graceOf(o))
 	}
@@ -319,7 +312,7 @@ func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
 		if !s.there(i) {
 			continue
 		}
-		if status, _ := t.encryptionQueue.verdict(cp, t.encryptionStands(), &objects[i]); status != nil {
+		if status := t.encryptionQueue.verdict(cp, t.encryptionStands(), &objects[i]); status != nil {
 			out.reasons[i] = status.ready.Reason
 		}
 	}
@@ -482,9 +475,6 @@ func (w *encryptionWalker) steps(s encryptionWalk) []encryptionStep {
 	}
 	for i, reason := range pass.reasons {
 		switch to := s; {
-		case s.names(i) && s.Objects[i].State == asks:
-			to.Objects[i].State = acted
-			add(fmt.Sprintf("object %d is marked", i), to)
 		case reason == lodiav1alpha1.ReasonCompleted:
 			to.Objects[i].State = completed
 			for _, k := range []int8{s.Value, s.Servers[0].Flying, s.Servers[1].Flying, s.Servers[0].Loaded.First, s.Servers[1].Loaded.First} {
@@ -630,7 +620,7 @@ func (w *encryptionWalker) broken(s encryptionWalk) string {
 func (w *encryptionWalker) rest(s encryptionWalk) string {
 	over := !s.Secret.lost() && s.Loaded && s.Missing == 0 && walkedProvider(s.Secret.First) == s.Want && (s.Stuck || s.Rewritten && s.Value == s.Secret.First)
 	for i, o := range s.Objects {
-		over = over && o.State != asks && (o.State != acted || s.Stuck || !s.names(i))
+		over = over && (o.State != asks || s.Stuck && s.names(i))
 	}
 	if !over {
 		return fmt.Sprintf("stuck: %+v", s)

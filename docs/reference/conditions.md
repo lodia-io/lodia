@@ -222,5 +222,4 @@ So does a release, under `BackupFailed` of a single etcd.
 | `Prepared` | Both work until `status.graceEndTime`, and with `ClusterCA` until the message's date where that is earlier. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), [bring new tokens](../guides/rotate-serviceaccount-key.md) (`ServiceAccountKey`), copy the key (`EncryptionKey`), or do what the message says (`ClusterCA`, `KubeletSigner`). A lower `gracePeriodSeconds` ends it sooner. |
 | `Completing` | The new one is taking the place of the old, and the message says what that waits for. |
 | `RotationInProgress` | Another is running, and this one starts by itself after it. |
-| `RecordLost` | Lodia has acted on it before or refused it, or has acted on its original. Create another only if the credential still has to go. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |

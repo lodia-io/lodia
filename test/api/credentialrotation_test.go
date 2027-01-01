@@ -313,8 +313,7 @@ func TestCredentialRotationSpecIsFrozenOnceReadyOrEnded(t *testing.T) {
 		{"Completing", []any{readyCondition("False", lodiav1alpha1.ReasonCompleting)}, frozen},
 		{"ControlPlaneNotFound", []any{readyCondition("False", lodiav1alpha1.ReasonControlPlaneNotFound)}, frozen},
 		{"PolicyNotEnforced", []any{readyCondition("False", lodiav1alpha1.ReasonPolicyNotEnforced)}, frozen},
-		{"RecordLost", []any{readyCondition("False", lodiav1alpha1.ReasonRecordLost)}, frozen},
-		{"RecordLost beside another condition", []any{other, readyCondition("False", lodiav1alpha1.ReasonRecordLost)}, frozen},
+		{"PolicyNotEnforced beside another condition", []any{other, readyCondition("False", lodiav1alpha1.ReasonPolicyNotEnforced)}, frozen},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -341,7 +340,7 @@ func TestAFrozenCredentialRotationTakesWhatChangesNoSpec(t *testing.T) {
 		expect(t, k8s.Update(ctx, obj), "")
 	})
 	t.Run("an annotation", func(t *testing.T) {
-		obj.SetAnnotations(map[string]string{lodiav1alpha1.DecidedUIDAnnotation: string(obj.GetUID())})
+		obj.SetAnnotations(map[string]string{"example.com/note": "a"})
 		expect(t, k8s.Update(ctx, obj), "")
 	})
 	t.Run("a status", func(t *testing.T) {

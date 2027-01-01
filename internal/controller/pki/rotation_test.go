@@ -16,10 +16,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -255,48 +253,25 @@ func ended(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *
 	return s
 }
 
-func refusingMarks(server client.WithWatch) client.Client {
-	return interceptor.NewClient(server, interceptor.Funcs{
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
-				return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("injected: the object changed"))
-			}
-			return c.Patch(ctx, obj, patch, opts...)
-		},
-	})
-}
-
 func TestAPassWhoseWriteOfARotationConflictsComesBackWithoutAnError(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-overtaken")
 	o := newRotation(t, cp, "overtaken", 0)
 	server := k8s.(client.WithWatch)
-	for _, c := range []struct {
-		overtaken string
-		client    client.Client
-	}{
-		{"mark", refusingMarks(server)},
-		{"status", interceptor.NewClient(server, interceptor.Funcs{
-			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-				if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
-					c = testenv.Overtaken(server)
-				}
-				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
-			},
-		})},
-	} {
-		r.Client = c.client
-		clock.SetTime(time.Now())
-		if result, err := attempt(t, r, cp); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
-			t.Errorf("a pass whose write of a rotation's %s conflicts returned %+v, %v, want a requeue after %s and no error", c.overtaken, result, err, consistency.Stale)
-		}
+	r.Client = interceptor.NewClient(server, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
+				c = testenv.Overtaken(server)
+			}
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	clock.SetTime(time.Now())
+	if result, err := attempt(t, r, cp); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose write of a rotation's status conflicts returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 	}
 	r.Client = server
 	pass(t, r, clock, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	r.Client = refusingMarks(server)
-	if result, err := attempt(t, r, cp); err != nil || result.RequeueAfter == consistency.Stale {
-		t.Errorf("a pass over a marked object returned %+v, %v, want no second mark", result, err)
-	}
 }
 
 type writeLog struct {
@@ -723,8 +698,9 @@ func TestAnOldCopyOfTheClientCA(t *testing.T) {
 		if s := readClientCAs(t, cp); !s.ca.Equal(first.ca) || len(s.replaced) != 1 || !s.replaced[0].Equal(b.ca) || len(uidsOn(s.key)) != 0 {
 			t.Fatalf("dev-cakey-client holds %s beside %v for %v, want the client CA of the copy beside the newer one, for nobody", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 		}
-		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != recordLost {
-			t.Errorf("RecordLost says %q, want %q", message, recordLost)
+		want := "a rotation of the client CA is under way, which no CredentialRotation asks for; the rotation for this object starts by itself after that"
+		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
+			t.Errorf("the object says %q, want %q", message, want)
 		}
 		backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
 		pass(t, r, clock, cp)

@@ -53,22 +53,6 @@ func enforceRotations(t *testing.T) {
 	}
 }
 
-func marked(t *testing.T, o *lodiav1alpha1.CredentialRotation) bool {
-	t.Helper()
-	got, ok := freshRotation(t, o).Annotations[lodiav1alpha1.DecidedUIDAnnotation]
-	if ok && got != string(o.UID) {
-		t.Errorf("%s is marked %q, want its own UID %s", o.Name, got, o.UID)
-	}
-	return ok
-}
-
-func expectMarked(t *testing.T, o *lodiav1alpha1.CredentialRotation) {
-	t.Helper()
-	if !marked(t, o) {
-		t.Errorf("%s is not marked", o.Name)
-	}
-}
-
 func TestOneFirstWriteServesEveryObjectThatWaits(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "queue-one-write")
 	all := []*lodiav1alpha1.CredentialRotation{newRotation(t, cp, "week", 604800, ofSigner), newRotation(t, cp, "slow", 7200, ofSigner), newRotation(t, cp, "soon", 600, ofSigner)}
@@ -89,7 +73,6 @@ func TestOneFirstWriteServesEveryObjectThatWaits(t *testing.T) {
 			t.Errorf("the first write names %v, without %s", uidsOn(key), o.Name)
 		}
 		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
-		expectMarked(t, o)
 	}
 }
 
@@ -104,9 +87,6 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 		t.Helper()
 		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want+then {
 			t.Errorf("%s says %q, want %q", o.Name, message, want+then)
-		}
-		if marked(t, o) {
-			t.Errorf("%s waits and is marked", o.Name)
 		}
 	}
 	expectWaits(second, "CredentialRotation first is rotating the kubelet signer")
@@ -147,7 +127,6 @@ func TestAnObjectWaitsForTheRotationUnderWayAndStartsByItself(t *testing.T) {
 		t.Fatalf("dev-kubelet-signer names %v, want another signer for second and third", uids)
 	}
 	expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
-	expectMarked(t, second)
 }
 
 func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
@@ -259,17 +238,17 @@ func TestOnlyAnObjectThatSaysReplaceReplacesALostClientCAAndServesAllThatWait(t 
 	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
 	deleteSecrets(t, cp, "dev-cakey-client")
 	pass(t, r, clock, cp)
-	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 	if err := r.Wait(t.Context(), paused); err != nil {
 		t.Fatal(err)
 	}
-	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
 	expectRotation(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
 	replaces := newRotation(t, cp, "replaces", 0, replacing)
 	pass(t, r, clock, cp)
 	s := readClientCAs(t, cp)
-	if uids := uidsOn(s.key); s.ca.Equal(b.ca) || len(s.replaced) != 2 || !slices.Contains(uids, replaces.UID) || !slices.Contains(uids, waits.UID) || slices.Contains(uids, first.UID) {
-		t.Errorf("dev-cakey-client holds %s beside %v for %v, want a new client CA beside both of before, for the two that wait", s.ca.Subject.CommonName, subjects(s.replaced), uids)
+	if uids := uidsOn(s.key); s.ca.Equal(b.ca) || len(s.replaced) != 2 || !slices.Equal(uids, []types.UID{first.UID, replaces.UID, waits.UID}) {
+		t.Errorf("dev-cakey-client holds %s beside %v for %v, want a new client CA beside both of before, for all three", s.ca.Subject.CommonName, subjects(s.replaced), uids)
 	}
 }
 
@@ -321,72 +300,6 @@ func TestARotationLeavesTheSecretsOfAnotherControlPlaneInItsNamespaceAlone(t *te
 	begun(t, r, clock, cp, o)
 }
 
-type refusedOnce struct {
-	client.Client
-	refused *bool
-	match   func(client.Object) bool
-}
-
-func (c refusedOnce) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	if !*c.refused && c.match(obj) {
-		*c.refused = true
-		return errors.New("the API server refused the patch")
-	}
-	return c.Client.Patch(ctx, obj, patch, opts...)
-}
-
-func TestTheMarkFollowsTheSecretThatNamesTheObject(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "driver-mark")
-	first := readClientCAs(t, cp)
-	o := newRotation(t, cp, "rotate", 0)
-	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
-	reconcileFails(t, r, cp)
-	if marked(t, o) {
-		t.Fatal("the object was marked before a Secret named it")
-	}
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	refused := false
-	r.Client = refusedOnce{Client: controller, refused: &refused, match: func(obj client.Object) bool {
-		_, ok := obj.(*lodiav1alpha1.CredentialRotation)
-		return ok
-	}}
-	reconcileFails(t, r, cp)
-	b := readClientCAs(t, cp)
-	if b.ca.Equal(first.ca) || !slices.Equal(uidsOn(b.key), []types.UID{o.UID}) || marked(t, o) {
-		t.Fatal("a refused mark left no new client CA for the object, or a mark")
-	}
-	r.Client = controller
-	pass(t, r, clock, cp)
-	expectMarked(t, o)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	if !readClientCAs(t, cp).ca.Equal(b.ca) {
-		t.Error("the run after a refused mark started another rotation")
-	}
-}
-
-func TestWhatEndsAnObjectForGoodIsWrittenOnlyOnceItsMarkIs(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "driver-refusal-mark")
-	o := newRotation(t, cp, "rotate", 0)
-	refused := false
-	r.Reader = withoutPolicy{Reader: apiReader}
-	r.Client = refusedOnce{Client: controller, refused: &refused, match: func(obj client.Object) bool { return obj.GetName() == o.Name }}
-	reconcileFails(t, r, cp)
-	r.Client = controller
-	if ready := meta.FindStatusCondition(freshRotation(t, o).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
-		t.Errorf("the object reads %s after its mark was refused, want no Ready until it is marked", ready.Reason)
-	}
-	pass(t, r, clock, cp)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
-	expectMarked(t, o)
-	r.Reader = apiReader
-	copied := restoredCopy(t, o)
-	pass(t, r, clock, cp)
-	expectRecordLostOfACopy(t, copied, o)
-	if uids := uidsOn(secretOf(t, cp, "dev-cakey-client")); len(uids) != 0 {
-		t.Errorf("a refused object restored through the API started a rotation for %v", uids)
-	}
-}
-
 func TestACompletedObjectIsLeftAsItIsAndNotNamedByTheNextRotation(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-completed")
 	first := newRotation(t, cp, "first", 0)
@@ -401,48 +314,6 @@ func TestACompletedObjectIsLeftAsItIsAndNotNamedByTheNextRotation(t *testing.T) 
 	if got := freshRotation(t, first).ResourceVersion; got != done {
 		t.Errorf("the Completed object was written again, from version %s to %s", done, got)
 	}
-}
-
-func TestAnObjectRestoredWithAnotherUIDOrAWipedStatusStartsNothing(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "driver-restored")
-	o := newRotation(t, cp, "rotate", 0)
-	ca := ended(t, r, clock, cp, o).ca
-	fresh := freshRotation(t, o)
-	fresh.Status = lodiav1alpha1.CredentialRotationStatus{}
-	if err := k8s.Status().Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	copied := restoredCopy(t, o)
-	reconcileOnce(t, r, cp)
-	expectRecordLostOfACopy(t, copied, o)
-	if !readClientCAs(t, cp).ca.Equal(ca) {
-		t.Error("a copy or a wiped status started a rotation")
-	}
-}
-
-const recordLost = "Lodia has already acted on this object or refused it, and no Secret records a rotation for it, so it rotates nothing more: create another if the credential still has to be rotated"
-
-func expectRecordLostOfACopy(t *testing.T, copied, decided *lodiav1alpha1.CredentialRotation) {
-	t.Helper()
-	want := "this object is a copy of one that Lodia has acted on already (UID " + string(decided.UID) + "), so it rotates nothing: create another only if the credential still has to be rotated"
-	if message := readyMessage(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != want {
-		t.Errorf("RecordLost of the copy says %q, want %q", message, want)
-	}
-}
-
-func restoredCopy(t *testing.T, o *lodiav1alpha1.CredentialRotation) *lodiav1alpha1.CredentialRotation {
-	t.Helper()
-	stored := freshRotation(t, o)
-	if err := k8s.Delete(t.Context(), stored); err != nil {
-		t.Fatal(err)
-	}
-	copied := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: stored.Name + "-restored", Namespace: stored.Namespace, Annotations: stored.Annotations}, Spec: stored.Spec}
-	if err := k8s.Create(t.Context(), copied); err != nil {
-		t.Fatal(err)
-	}
-	return copied
 }
 
 type withoutPolicy struct {
@@ -486,7 +357,6 @@ func TestPolicyNotEnforcedRefusesNoObjectThatHasBeenToldItsTurnUnlessItsSpecChan
 	if message := readyMessage(t, changed, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced); !strings.Contains(message, "the ValidatingAdmissionPolicy does not exist") {
 		t.Errorf("PolicyNotEnforced says %q", message)
 	}
-	expectMarked(t, changed)
 }
 
 func TestAnObjectThatWasCheckedIsNotCheckedAgainAfterAPauseNorBesideALostKey(t *testing.T) {
@@ -551,7 +421,6 @@ func TestACandidateThatWaitedAcrossAPolicyCreatedAgainIsOnePKICannotTellWasCheck
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced); message != want {
 		t.Errorf("PolicyNotEnforced says %q, want %q", message, want)
 	}
-	expectMarked(t, o)
 	pass(t, r, clock, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
 }
@@ -566,7 +435,6 @@ func (c staleList) List(ctx context.Context, list client.ObjectList, opts ...cli
 	}
 	if rotations, ok := list.(*lodiav1alpha1.CredentialRotationList); ok {
 		for i := range rotations.Items {
-			rotations.Items[i].Annotations = nil
 			rotations.Items[i].Status = lodiav1alpha1.CredentialRotationStatus{}
 		}
 	}
@@ -581,7 +449,7 @@ func TestAStartIsDecidedOnTheObjectsAsTheAPIServerHoldsThem(t *testing.T) {
 	r.Client = staleList{Client: controller}
 	reconcileOnce(t, r, cp)
 	if !readClientCAs(t, cp).ca.Equal(ca) {
-		t.Fatal("an object the cache shows unmarked and without its final condition started a rotation")
+		t.Fatal("an object the cache shows without its final condition started a rotation")
 	}
 }
 
@@ -634,19 +502,10 @@ func TestAnObjectOlderThanItsControlPlaneIsControlPlaneNotFoundForGood(t *testin
 	publishEndpoint(t, cp)
 	r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
 	r.Clock, r.SignerPropagation = clock, propagation
-	r.Client = refusingMarks(k8s.(client.WithWatch))
-	if _, err := attempt(t, r, cp); err != nil {
-		t.Fatal(err)
-	}
-	if marked(t, o) {
-		t.Fatal("the first run marked the object")
-	}
-	r.Client = controller
 	pass(t, r, clock, cp)
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound); !strings.HasSuffix(message, ", after this object, so this object rotates nothing: create another if a credential of this ControlPlane has to be rotated") {
 		t.Errorf("the object older than its ControlPlane says %q, want when to create another", message)
 	}
-	expectMarked(t, o)
 	pass(t, r, clock, cp)
 	if len(uidsOn(secretOf(t, cp, "dev-cakey-client"))) != 0 {
 		t.Fatal("an object older than its ControlPlane started a rotation")

@@ -115,11 +115,22 @@ func (s clusterWalk) over() bool {
 }
 
 func (s clusterWalk) full() bool {
-	return s.CAs >= walkCAs-1 && (s.Asked && s.Old == 0 || s.Wait)
+	return s.CAs >= walkCAs-1 && (s.Asked && (s.Old == 0 || s.CA.Own == 0) || s.Wait)
 }
 
 func (s clusterWalk) next() clusterWalk {
 	s.Asked, s.Word, s.Wait, s.WaitWord, s.Deleted, s.Old = s.Wait, s.WaitWord, false, false, false, 0
+	return s
+}
+
+func (s clusterWalk) asks(lost bool) clusterWalk {
+	switch {
+	case !lost || s.Old == 0:
+		return s
+	case s.Deleted:
+		return s.next()
+	}
+	s.Word, s.Wait, s.WaitWord, s.Old = s.Word || s.WaitWord, false, false, 0
 	return s
 }
 
@@ -136,7 +147,7 @@ func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 	told, now, lost := w.told(s), w.now(s), w.lost(s)
 	facts := clusterFacts{open: !lost && s.Asked && s.Old != 0 && !s.Deleted, taken: s.Bundle != 0 && s.Info == s.Bundle, shown: s.shown()}
 	var q *wish
-	if s.Asked && s.Old == 0 && (!lost || s.Word) || s.Wait && (!lost || s.WaitWord) {
+	if asks := s.asks(lost); asks.Asked && asks.Old == 0 && (!lost || asks.Word) || asks.Wait && (!lost || asks.WaitWord) {
 		q = &wish{}
 	}
 	next, err := w.record(s).clusterStep(told, q, facts, now, func(there set) (*certs.Certificate, error) {
@@ -154,8 +165,8 @@ func (w *clusterWalker) write(s clusterWalk) *clusterStep {
 	case ca.Own == 0:
 		return nil
 	case ca.Own == s.CAs+1:
-		if s.Old != 0 {
-			t = t.next()
+		if t = s.asks(lost); s.Old != 0 && !lost {
+			t = s.next()
 		}
 		t.CAs++
 		t.CA, t.Healed, t.Since, t.Quarter, t.Grace = ca, [2]bool{}, false, false, false
@@ -284,7 +295,7 @@ func (w *clusterWalker) events(s clusterWalk, kinds string) []clusterStep {
 		}
 	}
 	switch {
-	case s.Asked && s.Old == 0 && !s.Word:
+	case s.Asked && (s.Old == 0 || w.lost(s) && !s.Deleted) && !s.Word:
 		add("w", "THE OBJECT SAYS REPLACE", func(t *clusterWalk) { t.Word = true })
 	case s.Wait && !s.WaitWord:
 		add("w", "THE ONE THAT WAITS SAYS REPLACE", func(t *clusterWalk) { t.WaitWord = true })
@@ -310,7 +321,7 @@ func (w *clusterWalker) events(s clusterWalk, kinds string) []clusterStep {
 		})
 	} else {
 		add("o", "THE FIRST COPY of the CA's Secret comes back", func(t *clusterWalk) {
-			*t = t.next()
+			*t = t.asks(true)
 			t.CA = numberedCA{Own: 1}
 			for n, trust := range t.Nodes {
 				t.Healed[n] = trust.has(1) && t.Bundle.has(1)
@@ -378,8 +389,9 @@ func (w *clusterWalker) broken(s clusterWalk) string {
 
 func (w *clusterWalker) rest(s clusterWalk) string {
 	lost := w.lost(s)
+	asks := s.asks(lost)
 	switch {
-	case lost && (s.WaitWord || s.Old == 0 && s.Word):
+	case lost && (asks.WaitWord || asks.Old == 0 && asks.Word):
 		return "at rest, though an object says Replace"
 	case s.CA.Own == 0:
 	case lost && s.CA.Own == s.CAs:

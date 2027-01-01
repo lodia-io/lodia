@@ -220,11 +220,6 @@ func TestCredentialRotationPolicy(t *testing.T) {
 			outcome(t, clients["dave"].Apply(ctx, client.ApplyConfigurationFromUnstructured(request("applied", "dave", "prod-eu")), client.FieldOwner("dave"), client.DryRunAll), "dave may not create controlplanes/credentialrotation for prod-eu")
 			outcome(t, clients["alice"].Apply(ctx, client.ApplyConfigurationFromUnstructured(request("applied", "bob", "prod-eu")), client.FieldOwner("alice"), client.DryRunAll), "spec.requestedBy must be the requester, alice")
 		})
-		t.Run("an object that arrives with its mark, as a restore through the API brings it", func(t *testing.T) {
-			obj := request("restored", "alice", "prod-eu")
-			obj.SetAnnotations(map[string]string{lodiav1alpha1.DecidedUIDAnnotation: "5f1c0a1e-0000-4000-8000-000000000000"})
-			outcome(t, clients["alice"].Create(ctx, obj, client.DryRunAll), "")
-		})
 	})
 
 	t.Run("a change of spec", func(t *testing.T) {
@@ -301,62 +296,6 @@ func TestCredentialRotationPolicy(t *testing.T) {
 			set(t, lowered, int64(3600), "spec", "gracePeriodSeconds")
 			outcome(t, apply("dave", lowered), "dave may not update controlplanes/credentialrotation for prod-eu, so spec cannot change")
 			outcome(t, apply("alice", lowered), "")
-		})
-	})
-
-	t.Run("the mark", func(t *testing.T) {
-		const mark = `"lodia.io/decided-uid"`
-		t.Run("its first write", func(t *testing.T) {
-			stored(t, "first")
-			outcome(t, patch("pki", "first", `{"metadata":{"annotations":{`+mark+`:"a"}}}`), "")
-		})
-		t.Run("the same value written again", func(t *testing.T) {
-			stored(t, "again")
-			outcome(t, patch("pki", "again", `{"metadata":{"annotations":{`+mark+`:"a"}}}`), "")
-			outcome(t, patch("pki", "again", `{"metadata":{"annotations":{`+mark+`:"a"}}}`), "")
-		})
-		for _, as := range []string{"pki", "alice"} {
-			t.Run("changed by "+as, func(t *testing.T) {
-				stored(t, "changed-"+as)
-				outcome(t, patch("pki", "changed-"+as, `{"metadata":{"annotations":{`+mark+`:"a"}}}`), "")
-				outcome(t, patch(as, "changed-"+as, `{"metadata":{"annotations":{`+mark+`:"b"}}}`), "lodia.io/decided-uid is set and cannot change or be removed")
-			})
-			t.Run("removed by "+as, func(t *testing.T) {
-				stored(t, "removed-"+as)
-				outcome(t, patch("pki", "removed-"+as, `{"metadata":{"annotations":{`+mark+`:"a"}}}`), "")
-				outcome(t, patch(as, "removed-"+as, `{"metadata":{"annotations":{`+mark+`:null}}}`), "lodia.io/decided-uid is set and cannot change or be removed")
-			})
-		}
-		t.Run("changed beside a change of spec", func(t *testing.T) {
-			stored(t, "beside")
-			outcome(t, patch("pki", "beside", `{"metadata":{"annotations":{`+mark+`:"a"}}}`), "")
-			outcome(t, patch("alice", "beside", `{"metadata":{"annotations":{`+mark+`:"b"}},"spec":{"gracePeriodSeconds":3600}}`), "lodia.io/decided-uid is set and cannot change or be removed")
-		})
-		t.Run("another annotation, a label and the spec of a marked object", func(t *testing.T) {
-			stored(t, "marked")
-			outcome(t, patch("pki", "marked", `{"metadata":{"annotations":{`+mark+`:"a"}}}`), "")
-			outcome(t, patch("dave", "marked", `{"metadata":{"annotations":{"example.com/other":"x"},"labels":{"owner":"team-a"}}}`), "")
-			outcome(t, patch("alice", "marked", `{"spec":{"gracePeriodSeconds":3600}}`), "")
-			outcome(t, patch("dave", "marked", `{"spec":{"gracePeriodSeconds":60}}`), "dave may not update controlplanes/credentialrotation for prod-eu, so spec cannot change")
-		})
-		t.Run("an apply that leaves the mark out", func(t *testing.T) {
-			stored(t, "applied")
-			with := request("applied", "alice", "prod-eu")
-			with.SetAnnotations(map[string]string{lodiav1alpha1.DecidedUIDAnnotation: "a"})
-			outcome(t, apply("pki", with), "")
-			without := request("applied", "alice", "prod-eu")
-			outcome(t, apply("pki", without), "lodia.io/decided-uid is set and cannot change or be removed")
-		})
-		t.Run("a delete of a marked object", func(t *testing.T) {
-			stored(t, "deleted")
-			outcome(t, patch("pki", "deleted", `{"metadata":{"annotations":{`+mark+`:"a"}}}`), "")
-			obj := &unstructured.Unstructured{}
-			obj.SetGroupVersionKind(lodiav1alpha1.GroupVersion.WithKind("CredentialRotation"))
-			obj.SetNamespace("team-a")
-			obj.SetName("deleted")
-			if err := k8s.Delete(ctx, obj); err != nil {
-				t.Fatal(err)
-			}
 		})
 	})
 }

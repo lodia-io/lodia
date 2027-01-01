@@ -98,8 +98,9 @@ func TestAClientCALostDuringItsRotationGoesOnFromItsNewestCopy(t *testing.T) {
 			for range 2 {
 				reconcileOnce(t, r, cp)
 				expectCAMissing(t, cp, clientCALost)
-				if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != recordLost {
-					t.Errorf("RecordLost says %q, want %q", message, recordLost)
+				want := "Secret dev-cakey-client is lost: put its newest copy back, or set ifLost to Replace, which costs no more than the rotation itself" + seeRunbook
+				if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != want {
+					t.Errorf("the object says %q, want %q", message, want)
 				}
 			}
 			deleteSecrets(t, cp, "dev-cakey-client")
@@ -160,25 +161,23 @@ func TestLodiaKeepsItsKubeconfigsWhileNoBundleCanTellOfTheNewClientCA(t *testing
 	}
 }
 
-func TestASignerLostInTheGraceTakesItsRotationAlongAndCutsNobodyOff(t *testing.T) {
+func TestASignerLostInTheGraceIsMadeAgainForItsObjectAndCutsNobodyOff(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-lost-signer-grace")
 	first := readClientCAs(t, cp)
 	o := newRotation(t, cp, "rotate", 7200, ofSigner)
-	since := signerPrepared(t, r, clock, cp, o)
+	signerPrepared(t, r, clock, cp, o)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	copied := secretOf(t, cp, "dev-kubelet-signer")
 	deleteSecrets(t, cp, "dev-kubelet-signer")
-	reconcileOnce(t, r, cp)
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != recordLost {
-		t.Errorf("RecordLost says %q, want %q", message, recordLost)
-	}
-	taken(t, r, clock, cp)
-	clock.SetTime(since.Add(3 * time.Hour))
+	pass(t, r, clock, cp)
+	handedOver(t, r, clock, cp)
+	clock.SetTime(sinceOn(t, secretOf(t, cp, "dev-kubelet-signer")).Add(2*time.Hour - time.Second))
 	reconcileOnce(t, r, cp)
 	s := readClientCAs(t, cp)
 	if !containsCert(s.bundle, first.signer) || !containsCert(s.bundle, parseTLS(t, copied).Cert) || s.signer == nil || s.signer.Equal(first.signer) {
 		t.Errorf("without its record the bundle holds %v, want every signer that a node can have a certificate of", subjects(s.bundle))
 	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	newRotation(t, cp, "again", 0, ofSigner)
 	reconcileOnce(t, r, cp)
 	if s := readClientCAs(t, cp); containsCert(s.bundle, first.signer) || containsCert(s.bundle, parseTLS(t, copied).Cert) {
@@ -198,32 +197,31 @@ func TestWithoutTheSignerAndTheBundleOnlyARotationWithZeroThatSaysReplaceGoesOn(
 	wait := func() {
 		t.Helper()
 		pass(t, r, clock, cp)
-		if message := readyMessage(t, graced, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != signerGone {
-			t.Errorf("the object says %q, want %q", message, signerGone)
+		for _, o := range []*lodiav1alpha1.CredentialRotation{under, graced} {
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); message != signerGone {
+				t.Errorf("%s says %q, want %q", o.Name, message, signerGone)
+			}
 		}
 		if secrets := secretsOf(t, cp); secrets["dev-kubelet-signer"] != nil || secrets["dev-client-ca"] != nil {
 			t.Fatal("a rotation went on without the signer and the bundle")
 		}
 	}
 	wait()
-	if message := readyMessage(t, under, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != recordLost {
-		t.Errorf("under-way says %q, want %q", message, recordLost)
-	}
 	saysReplace(t, graced)
 	wait()
 
 	atOnce := newRotation(t, cp, "at-once", 0, ofSigner, replacing)
 	pass(t, r, clock, cp)
 	s := readClientCAs(t, cp)
-	if uids := uidsOn(secretOf(t, cp, "dev-kubelet-signer")); !slices.Equal(uids, []types.UID{atOnce.UID, graced.UID}) || s.signer != nil || s.next == nil || !containsCert(s.bundle, s.next) || containsCert(s.bundle, first.signer) || !s.ca.Equal(first.ca) {
-		t.Fatalf("dev-kubelet-signer is for %v and the bundle holds %v, want another signer for the two that wait, beside the same client CA", uids, subjects(s.bundle))
+	if uids := uidsOn(secretOf(t, cp, "dev-kubelet-signer")); !slices.Equal(uids, []types.UID{atOnce.UID, graced.UID, under.UID}) || s.signer != nil || s.next == nil || !containsCert(s.bundle, s.next) || containsCert(s.bundle, first.signer) || !s.ca.Equal(first.ca) {
+		t.Fatalf("dev-kubelet-signer is for %v and the bundle holds %v, want another signer for the three that wait, beside the same client CA", uids, subjects(s.bundle))
 	}
 	expectRotation(t, atOnce, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	handedOver(t, r, clock, cp)
 	reportTrustLost(t, cp)
 	clock.SetTime(clock.Now().Add(propagation + 2*time.Second))
 	reconcileOnce(t, r, cp)
-	for _, o := range []*lodiav1alpha1.CredentialRotation{atOnce, graced} {
+	for _, o := range []*lodiav1alpha1.CredentialRotation{atOnce, graced, under} {
 		expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	}
 }

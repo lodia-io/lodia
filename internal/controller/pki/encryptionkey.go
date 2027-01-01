@@ -252,25 +252,23 @@ func (t *tenant) encryptionStands() standing {
 	if at > 0 {
 		left.grace = shorter(left.grace, t.encryptionQueue.lowest)
 	}
-	s := standing{left: left.record, waits: func() rotationStatus { return t.encryptionWaits(left, at) }}
-	switch {
-	case slices.Contains(t.unreadable, name):
-		s.irreplaceable = "Secret " + name + " is lost or cannot be read: put its newest copy back"
-	case t.lackedKey != "":
-		s.irreplaceable = t.keyLacked()
+	return standing{
+		left:  left.record,
+		waits: func() rotationStatus { return t.encryptionWaits(left, at) },
+		stalled: func(*lodiav1alpha1.CredentialRotation) (string, string) {
+			switch {
+			case slices.Contains(t.unreadable, name):
+				return lodiav1alpha1.ReasonWaitingForCertificates, "Secret " + name + " is lost or cannot be read: put its newest copy back"
+			case t.lackedKey != "":
+				return lodiav1alpha1.ReasonWaitingForCertificates, t.keyLacked()
+			case t.encryptionQueue.open || at > 0:
+				return lodiav1alpha1.ReasonRotationInProgress, t.encryptionTurn(left.record, at)
+			case left.file != nil && t.writeErr == nil:
+				return "", ""
+			}
+			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
+		},
 	}
-	s.stalled = func(*lodiav1alpha1.CredentialRotation) (string, string) {
-		switch {
-		case s.irreplaceable != "":
-			return lodiav1alpha1.ReasonWaitingForCertificates, s.irreplaceable
-		case t.encryptionQueue.open || at > 0:
-			return lodiav1alpha1.ReasonRotationInProgress, t.encryptionTurn(left.record, at)
-		case left.file != nil && t.writeErr == nil:
-			return "", ""
-		}
-		return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
-	}
-	return s
 }
 
 // encryptionTurn names no object that is over, since one of those does not ask for a change of the provider.

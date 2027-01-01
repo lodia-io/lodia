@@ -196,7 +196,6 @@ func TestAnObjectOfTheRecordIsOpenUntilItIsCompletedOrRefused(t *testing.T) {
 		{"nothing yet", metav1.Condition{}, time.Minute, true},
 		{"Completing", waiting(lodiav1alpha1.ReasonCompleting, ""), time.Minute, true},
 		{"Paused", waiting(lodiav1alpha1.ReasonPaused, ""), time.Minute, true},
-		{"RecordLost, and its record is back", waiting(lodiav1alpha1.ReasonRecordLost, ""), time.Minute, true},
 		{"Completed", metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted}, time.Minute, false},
 		{"PolicyNotEnforced", waiting(lodiav1alpha1.ReasonPolicyNotEnforced, ""), time.Minute, false},
 		{"that it is older than its ControlPlane", waiting(lodiav1alpha1.ReasonControlPlaneNotFound, ""), 2 * time.Hour, false},

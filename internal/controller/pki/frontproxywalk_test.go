@@ -48,6 +48,17 @@ func (s frontProxyWalk) next() frontProxyWalk {
 	return s
 }
 
+func (s frontProxyWalk) asks(lost bool) frontProxyWalk {
+	switch {
+	case !lost || s.Old == 0:
+		return s
+	case s.Deleted:
+		return s.next()
+	}
+	s.AskWord, s.Wait, s.WaitWord, s.Old = s.AskWord || s.WaitWord, false, false, 0
+	return s
+}
+
 func (s frontProxyWalk) over() bool {
 	return s.Asked && s.Old != 0 && s.CA.Own != 0 && s.CA.Replaced == 0 && s.Bundle == s.CA.trusted() && !s.stale() && s.Followed
 }
@@ -68,13 +79,13 @@ func (w *frontProxyWalker) run(s frontProxyWalk) *frontProxyStep {
 func (w *frontProxyWalker) write(s frontProxyWalk) *frontProxyStep {
 	t := s
 	told, rec := w.roots(s.Bundle), w.record(s.CA)
-	var q *wish
-	if s.Asked && s.Old == 0 {
-		q = &wish{replace: s.AskWord}
-	} else if s.Wait {
-		q = &wish{replace: s.WaitWord}
-	}
 	lost := w.counted(s).own == nil
+	var q *wish
+	if asks := s.asks(lost); asks.Asked && asks.Old == 0 {
+		q = &wish{replace: asks.AskWord}
+	} else if asks.Wait {
+		q = &wish{replace: asks.WaitWord}
+	}
 	shown := s.Pair[0] != 0 && s.Pair[0] == s.CA.Own && !s.ClockBehind
 	next, err := rec.internalStep(told, q, internalFacts{open: s.Asked && s.Old != 0 && !s.Deleted && !lost, gone: shown}, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[s.CAs+1].Cert) || there.has(w.cas[s.CAs+1].Cert) {
@@ -93,7 +104,9 @@ func (w *frontProxyWalker) write(s frontProxyWalk) *frontProxyStep {
 		var before caNumbers
 		if s.Old != 0 {
 			before = s.Old
-			t = t.next()
+			if t = s.asks(lost); !lost {
+				t = s.next()
+			}
 		}
 		t.CA, t.Middle, t.Old = ca, ca, before|ca.Replaced|1
 		t.CAs++
@@ -176,18 +189,19 @@ func (w *frontProxyWalker) events(s frontProxyWalk, kinds string) []frontProxySt
 			out = append(out, frontProxyStep{"* " + what, t})
 		}
 	}
+	lost := w.counted(s).own == nil
 	switch {
 	case !s.Asked:
 		add("k", "A ROTATION", func(t *frontProxyWalk) { t.Asked = true })
-	case s.Old != 0 && w.counted(s).own == nil:
-		add("n", "ANOTHER OBJECT, that says Replace", func(t *frontProxyWalk) { t.Wait, t.WaitWord = true, true; *t = t.next() })
+	case s.Old != 0 && lost && !s.Wait:
+		add("n", "ANOTHER OBJECT, that says Replace", func(t *frontProxyWalk) { t.Wait, t.WaitWord = true, true })
 	case s.Old != 0 && !s.Wait:
 		add("n", "ANOTHER OBJECT", func(t *frontProxyWalk) { t.Wait = true })
 	}
 	switch {
-	case s.Asked && s.Old != 0 && !s.Deleted:
+	case s.Asked && s.Old != 0 && !s.Deleted && !lost:
 		add("e", "THE OBJECT UNDER WAY IS DELETED", func(t *frontProxyWalk) { t.Deleted = true })
-	case s.Asked && s.Old == 0 && !s.AskWord:
+	case s.Asked && (s.Old == 0 || lost && !s.Deleted) && !s.AskWord:
 		add("w", "THE OBJECT SAYS REPLACE", func(t *frontProxyWalk) { t.AskWord = true })
 	}
 	if s.Wait && !s.WaitWord {
@@ -199,7 +213,7 @@ func (w *frontProxyWalker) events(s frontProxyWalk, kinds string) []frontProxySt
 	if s.CA.Own != 0 {
 		add("c", "THE CA'S SECRET is lost", func(t *frontProxyWalk) { t.CA = numberedCA{} })
 	} else {
-		add("o", "THE FIRST COPY of the CA's Secret comes back", func(t *frontProxyWalk) { *t = t.next(); t.CA = numberedCA{Own: 1} })
+		add("o", "THE FIRST COPY of the CA's Secret comes back", func(t *frontProxyWalk) { *t = t.asks(true); t.CA = numberedCA{Own: 1} })
 		if s.Middle.Own != 0 {
 			add("m", "THE COPY FROM THE MIDDLE of the last rotation comes back", func(t *frontProxyWalk) { t.CA = s.Middle })
 		}
@@ -241,10 +255,9 @@ func (w *frontProxyWalker) broken(s frontProxyWalk, blind bool) string {
 }
 
 func (w *frontProxyWalker) rest(s frontProxyWalk) string {
-	lost, says := w.counted(s).own == nil, s.WaitWord
-	if s.Old == 0 {
-		says = s.AskWord
-	}
+	lost := w.counted(s).own == nil
+	asks := s.asks(lost)
+	says := asks.WaitWord || asks.Old == 0 && asks.AskWord
 	switch {
 	case lost && says:
 		return "at rest, though an object says Replace"
@@ -281,7 +294,9 @@ func TestNoOrderOfEventsHasAnExtensionAPIServerRefuseAnAPIServer(t *testing.T) {
 				events: func(s frontProxyWalk) []frontProxyStep { return w.events(s, c.kinds) },
 				broken: func(s frontProxyWalk) string { return w.broken(s, strings.Contains(c.kinds, "b")) },
 				rest:   w.rest,
-				cut:    func(s frontProxyWalk) bool { return s.CAs >= walkCAs-1 && (s.Asked && s.Old == 0 || s.Wait) },
+				cut: func(s frontProxyWalk) bool {
+					return s.CAs >= walkCAs-1 && (s.Asked && (s.Old == 0 || s.CA.Own == 0) || s.Wait)
+				},
 			})
 		})
 	}

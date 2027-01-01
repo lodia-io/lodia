@@ -367,10 +367,13 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 			b := requestsBegun(t, r, clock, cp, o.UID)
 			accepted := askedFor(t, cp, clock)
 			var next *lodiav1alpha1.CredentialRotation
-			var uids []types.UID
+			uids, under := []types.UID{o.UID}, lodiav1alpha1.ReasonPreparing
 			if c.waits != nil {
 				next = newRotation(t, cp, "next", *c.waits, ofRequestCA)
-				uids = []types.UID{next.UID}
+				uids = []types.UID{next.UID, o.UID}
+				if *c.waits == 0 {
+					under = lodiav1alpha1.ReasonCompleting
+				}
 			}
 			c.lose(t, cp, b.key)
 			kr := kubeconfigRequest(t, cp, p256(t))
@@ -391,9 +394,7 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 			if s.ca.Equal(b.ca) || !slices.Equal(uidsOn(s.key), uids) || len(s.replaced) != 2 || !containsCert(s.replaced, old) || !containsCert(s.replaced, b.ca) || !accepted(s.bundle) {
 				t.Fatalf("the Secret holds %s beside %v for %v and the bundle %v, want a new request CA beside the two before", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key), subjects(s.bundle))
 			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != recordLost {
-				t.Errorf("RecordLost says %q, want %q", message, recordLost)
-			}
+			expectRotation(t, o, metav1.ConditionFalse, under)
 
 			taken := appliedAt(t, secretOf(t, cp, "dev-client-ca")).Add(propagation + time.Second)
 			at := clocktesting.NewFakePassiveClock(taken.Add(-time.Second))
@@ -454,7 +455,7 @@ func TestAnOldCopyOfTheRequestCA(t *testing.T) {
 		enforce(t)
 		cp, r, clock := rotatingTenant(t, "request-rotation-copy-middle")
 		copied := readRequestCAs(t, cp)
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
+		o := newRotation(t, cp, "rotate", 90000, ofRequestCA)
 		b := requestsBegun(t, r, clock, cp, o.UID)
 		accepted := askedFor(t, cp, clock)
 		deleteSecrets(t, cp, copied.key.Name)
@@ -471,8 +472,9 @@ func TestAnOldCopyOfTheRequestCA(t *testing.T) {
 		if !s.ca.Equal(copied.ca) || len(s.replaced) != 1 || !s.replaced[0].Equal(b.ca) || len(uidsOn(s.key)) != 0 || !accepted(s.bundle) {
 			t.Fatalf("the Secret holds %s beside %v for %v, want the request CA of the copy beside the newer one, for nobody", s.ca.Subject.CommonName, subjects(s.replaced), uidsOn(s.key))
 		}
-		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); message != recordLost {
-			t.Errorf("RecordLost says %q, want %q", message, recordLost)
+		want := "a rotation of the request CA is under way, which no CredentialRotation asks for, with a grace until " + stampOf(sinceOn(t, s.key).Add(25*time.Hour)) + "; the rotation for this object starts by itself after that"
+		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress); message != want {
+			t.Errorf("the object says %q, want %q", message, want)
 		}
 		clock.SetTime(sinceOn(t, s.key).Add(25*time.Hour - time.Second))
 		reconcileOnce(t, r, cp)
