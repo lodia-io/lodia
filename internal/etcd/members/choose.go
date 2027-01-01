@@ -80,7 +80,7 @@ func (r *reading) madeBy(start *etcd.Seeding, cluster etcdpage.ID) string {
 	return start.Words[i]
 }
 
-// noted says that the member's notes hold the word of the cluster, since its page names the cluster only then.
+// noted says that the helper has written its notes beside the data of the cluster, since its page names the cluster only then.
 func (r *reading) noted(cluster etcdpage.ID) bool {
 	return r.says(etcdpage.StateRuns) && r.page.Cluster != nil && *r.page.Cluster == cluster
 }

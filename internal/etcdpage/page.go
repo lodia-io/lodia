@@ -42,7 +42,7 @@ type Page struct {
 	Tried  *Trial `json:"tried,omitzero"`
 	Failed string `json:"failed,omitzero"`
 	Waits  string `json:"waits,omitzero"`
-	// Cluster is the one whose data lies on the volume, and while etcd runs it stands here only once the helper has noted the word.
+	// Cluster is the one whose data lies on the volume, and while etcd runs it stands here only once the helper has written its notes.
 	Cluster     *ID    `json:"cluster,omitzero"`
 	Understands int    `json:"understands"`
 	Ended       *Ended `json:"ended,omitzero"`
