@@ -266,7 +266,7 @@ func (r *Part) verdict(t *tenant, c rotatable, o *lodiav1alpha1.CredentialRotati
 	case busy:
 		return answer(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+c.what+" that no CredentialRotation drives is under way"+t.until(left)+"; the rotation for this object starts by itself after that")
 	case t.certificatesReady().Status == metav1.ConditionTrue:
-		return answer(lodiav1alpha1.ReasonWaitingForCertificates, "the rotation for this object starts by itself once the control plane runs with "+c.what+" that is there now")
+		return answer(lodiav1alpha1.ReasonWaitingForCertificates, "the rotation for this object starts by itself, at the latest once the control plane runs with "+c.what+" that is there now")
 	}
 	return answer(lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay())
 }

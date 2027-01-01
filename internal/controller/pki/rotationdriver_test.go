@@ -498,7 +498,7 @@ func TestTheFirstCredentialIsForNobodyAndAnObjectFromBeforeItGetsAnotherAfterIt(
 			if uids := uidsOn(secretOf(t, cp, c.secret)); len(uids) != 0 {
 				t.Fatalf("the first %s names %v, want nobody", c.secret, uids)
 			}
-			says("once there is a first one", "the rotation for this object starts by itself once the control plane runs with "+c.what+" that is there now")
+			says("once there is a first one", "the rotation for this object starts by itself, at the latest once the control plane runs with "+c.what+" that is there now")
 			clock.SetTime(clock.Now().Add(time.Minute))
 			withoutEtcd()
 			if begun := len(uidsOn(secretOf(t, cp, c.secret))) > 0; begun != c.withoutEtcd {
