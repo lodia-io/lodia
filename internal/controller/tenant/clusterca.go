@@ -57,7 +57,7 @@ func (r *Reconciler) shareClusterCA(ctx context.Context, cp, stored *lodiav1alph
 	if err != nil || !signed {
 		return nil, err
 	}
-	shared, err := tenant.replaceClusterCA(ctx, bundle.Data[lodiav1alpha1.CACertKey])
+	shared, err := tenant.replaceClusterCA(ctx, cp, bundle.Data[lodiav1alpha1.CACertKey])
 	if f, ok := errors.AsType[*failure](err); ok && f.verdict != "" {
 		return f, nil
 	}
@@ -67,16 +67,13 @@ func (r *Reconciler) shareClusterCA(ctx context.Context, cp, stored *lodiav1alph
 	return nil, r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{ClusterCATime: stamp})
 }
 
-// clusterInfoOf returns the kubeconfig of a stored cluster-info and the server that it leads to.
-// Each pass goes by that server, never by status.addons.endpoint, which also waits for every other add-on.
-func clusterInfoOf(body []byte) (file, server string) {
+// clusterInfoOf returns the kubeconfig of a stored cluster-info and whether it leads to server.
+func clusterInfoOf(body []byte, server string) (file string, leads bool) {
 	stored, err := tenantclient.Decode(body, nil, fileOf(clusterInfoKey))
 	if err != nil {
-		return "", ""
+		return "", false
 	}
-	_, server, _ = strings.Cut(*stored, "server: ")
-	server, _, _ = strings.Cut(server, "\n")
-	return *stored, server
+	return *stored, strings.Contains(*stored, "server: "+server+"\n")
 }
 
 // keepClusterInfo has info repeat the kubeconfig that the tenant has, if that leads to server.
@@ -88,15 +85,17 @@ func (a tenantAPI) keepClusterInfo(ctx context.Context, info *unstructured.Unstr
 	if body == nil {
 		return nil
 	}
-	if file, leads := clusterInfoOf(body); leads == server {
+	if file, leads := clusterInfoOf(body, server); leads {
 		return unstructured.SetNestedField(info.Object, file, "data", clusterInfoKey)
 	}
 	return nil
 }
 
 // replaceClusterCA changes the CA of cluster-info alone, since a moved endpoint waits for the grant, and says whether the tenant has it.
+// One that does not lead to status.endpoint gets status.addons.endpoint, which follows a move once every add-on has it.
+// Its own server is never written back, since a person may have edited it.
 // One that is missing the rest of the held pass makes again, and one of another owner stays.
-func (a tenantAPI) replaceClusterCA(ctx context.Context, clusterCA []byte) (bool, error) {
+func (a tenantAPI) replaceClusterCA(ctx context.Context, cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (bool, error) {
 	e := entry{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespacePublic, Name: "cluster-info"}
 	body, err := a.read(ctx, e)
 	if err != nil {
@@ -105,8 +104,12 @@ func (a tenantAPI) replaceClusterCA(ctx context.Context, clusterCA []byte) (bool
 	if body == nil {
 		return false, nil
 	}
-	file, server := clusterInfoOf(body)
-	info, err := clusterInfo(server, clusterCA)
+	endpoint := cp.Status.Endpoint
+	file, leads := clusterInfoOf(body, serverOf(endpoint))
+	if addons := cp.Status.Addons; !leads && addons != nil && addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		endpoint = addons.Endpoint
+	}
+	info, err := clusterInfo(serverOf(endpoint), clusterCA)
 	if err != nil {
 		return false, err
 	}

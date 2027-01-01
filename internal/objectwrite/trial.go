@@ -21,18 +21,20 @@ import (
 
 // Tries says whether Try would ask about o.
 // A held pass asks unless its condition on record is True and names no refusal: one that is not True may hide a refusal under a reason of its own.
-// Any other asks under a refusal alone, and only about what it looked at, so that the creation of a tenant costs no dry run.
+// Any other asks only about what it looked at, while a refusal is on record or stands against o, so that creating a tenant costs no dry run.
 func (p *Pass) Tries(o Object) bool {
-	c := meta.FindStatusCondition(p.controlPlane.Status.Conditions, o.Condition)
-	if c != nil && slices.Contains(contract.Refusals(), c.Reason) {
-		return p.held || p.looked[objectOf(o.Render)]
+	c, id := meta.FindStatusCondition(p.controlPlane.Status.Conditions, o.Condition), objectOf(o.Render)
+	refusal := c != nil && slices.Contains(contract.Refusals(), c.Reason)
+	if !p.held {
+		return p.looked[id] && (refusal || p.stopped(id))
 	}
-	return p.held && (o.Condition == "" || c == nil || c.Status != metav1.ConditionTrue)
+	return refusal || o.Condition == "" || c == nil || c.Status != metav1.ConditionTrue
 }
 
 // Try sends by dry run what the next write would send, but for what the pass has just created or could not write
 // (docs/decisions/held-writes-by-dry-run.md).
 // It comes after the last write of the pass: a webhook that hangs takes its time again on every one, since no dry run is remembered.
+// Only a held pass keeps RefusedBeforeHold, since no other waits for a grant.
 // Its error holds the refusals and the dry runs that got no answer.
 func (p *Pass) Try(ctx context.Context, objects ...Object) error {
 	var errs []error
@@ -46,7 +48,7 @@ func (p *Pass) Try(ctx context.Context, objects ...Object) error {
 		}
 		v, err := p.try(ctx, o, granted)
 		errs = append(errs, err)
-		if v == nil {
+		if v == nil || !p.held && v.reason == lodiav1alpha1.ReasonRefusedBeforeHold {
 			continue
 		}
 		p.remember(o, *v)

@@ -244,6 +244,41 @@ func TestAHeldPassLeavesClusterInfoLeadingWhereItDoes(t *testing.T) {
 	held("with a new cluster CA, too,", second)
 }
 
+func TestAHeldPassWritesNoServerThatItReadInClusterInfo(t *testing.T) {
+	cp, admin, r := boundTenant(t, "tenant-held-edited")
+	stored := func() *corev1.ConfigMap {
+		return get(t, admin, &corev1.ConfigMap{}, metav1.NamespacePublic, "cluster-info")
+	}
+	old := stored().Data["kubeconfig"]
+	moveEndpoint(t, cp)
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
+	setTarget(t, cp, version, previous)
+	moved := stored().Data["kubeconfig"]
+	for name, edited := range map[string]string{
+		"with its server in quotes": strings.Replace(moved, "https://203.0.113.77:31443", `"https://203.0.113.77:31443"`, 1),
+		"without a kubeconfig":      "",
+		"of a server that is gone":  old,
+	} {
+		info := stored()
+		if info.Data["kubeconfig"] = edited; edited == moved {
+			t.Fatalf("a cluster-info %s is no other than Lodia's own:\n%s", name, moved)
+		}
+		if err := admin.Update(t.Context(), info); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := passWith(t, r, cp); err != nil {
+				t.Fatal(err)
+			}
+			if after := stored().Data["kubeconfig"]; after != moved {
+				t.Errorf("a held pass over a cluster-info %s leaves\n%s\nwant\n%s", name, after, moved)
+			}
+		}
+	}
+}
+
 func TestAHeldTenantThatRefusesTheNewClusterCASaysSo(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca-refused")
 	refuseConfigMapIn(t, admin, metav1.NamespacePublic, "cluster-info")

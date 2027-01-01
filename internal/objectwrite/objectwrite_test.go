@@ -1394,6 +1394,54 @@ func TestAPassTriesWhatItOnlyLookedAtWhileARefusalIsOnRecord(t *testing.T) {
 	}
 }
 
+func TestAPassTriesWhatARefusalStandsAgainstUnderAnyReason(t *testing.T) {
+	const condition = lodiav1alpha1.ConditionAPIServerReady
+	cp, c := controlPlane(t), started()
+	for _, row := range []struct {
+		reason string
+		answer error
+		sends  []string
+	}{
+		{lodiav1alpha1.ReasonRefused, denied, []string{"dry run of ConfigMap a", "dry run of ConfigMap b"}},
+		{lodiav1alpha1.ReasonUnavailable, nil, []string{"dry run of ConfigMap a"}},
+		{lodiav1alpha1.ReasonUnavailable, denied, nil},
+	} {
+		c.on["dry run of ConfigMap a"] = func() error { return row.answer }
+		cp.Status.Conditions = []metav1.Condition{{Type: condition, Status: metav1.ConditionFalse, Reason: row.reason}}
+		ctx, pass := c.pass(t, cp, false)
+		objects := judged(condition, file(cp, "a", "1"), file(cp, "b", "1"))
+		pass.Look(ctx, objects...)
+		if err := pass.Try(ctx, objects...); len(row.sends) > 0 && !errors.Is(err, row.answer) {
+			t.Errorf("under %s the trial returned %v, want %v", row.reason, err, row.answer)
+		}
+		expect(t, "under "+row.reason+" the pass sends", c.sent, row.sends)
+	}
+}
+
+func TestOnlyAHeldPassSaysThatAWriteCannotBeTried(t *testing.T) {
+	const (
+		condition = lodiav1alpha1.ConditionAPIServerReady
+		untried   = `RefusedBeforeHold: the next write of ConfigMap a cannot be tried: admission webhook "probe.lodia.io" does not support dry run`
+	)
+	cp := controlPlane(t)
+	cp.Status.Conditions = []metav1.Condition{{Type: condition, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused}}
+	for held, leaves := range map[bool][]string{false: {"complete: false"}, true: {"complete: true", untried}} {
+		c := started()
+		c.on["dry run of ConfigMap a"] = func() error {
+			return apierrors.NewBadRequest(`admission webhook "probe.lodia.io" does not support dry run`)
+		}
+		ctx, pass := c.pass(t, cp, held)
+		objects := judged(condition, file(cp, "a", "1"))
+		pass.Look(ctx, objects...)
+		pass.Whole(condition)
+		if err := pass.Try(ctx, objects...); err != nil {
+			t.Error(err)
+		}
+		expect(t, fmt.Sprintf("a pass that is held, %t, sends", held), c.sent, []string{"dry run of ConfigMap a"})
+		expect(t, fmt.Sprintf("a pass that is held, %t, leaves", held), standing(pass, condition), leaves)
+	}
+}
+
 func TestAHeldPassJudgesOnlyWhatItSendsOrTries(t *testing.T) {
 	const condition = lodiav1alpha1.ConditionAPIServerReady
 	cp := controlPlane(t)
