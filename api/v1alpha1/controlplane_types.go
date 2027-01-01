@@ -13,7 +13,7 @@ import (
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=cp
-// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="the name must be at most 32 lowercase letters, digits and dashes, begin with a letter and not end in a dash"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 32 && !self.metadata.name.contains('.')",message="the name must have at most 32 characters and no dot"
 // +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.target) || !has(self.status.target.version) || int(self.spec.version.split('.')[1]) >= int(self.status.target.version.split('.')[1])",message="the minor version cannot go below that of status.target.version, which the cluster runs or is being upgraded to",fieldPath=".spec.version"
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=".spec.version"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"

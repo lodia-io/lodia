@@ -54,7 +54,7 @@ func templateIssuers(d *appsv1.Deployment) []string {
 }
 
 // rolledOutWhole also waits for the last pod of an older template to be gone, one that terminates included.
-// A missing count is none: the gate that gives it, DeploymentReplicaSetTerminatingReplicas, is on by default from 1.35, the oldest minor that the chart installs on.
+// A missing count is none: the gate that gives it, DeploymentReplicaSetTerminatingReplicas, is on by default in every minor that the chart installs on.
 func rolledOutWhole(d *appsv1.Deployment) bool {
 	return complete(d) && ptr.Deref(d.Status.TerminatingReplicas, 0) == 0
 }

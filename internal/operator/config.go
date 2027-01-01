@@ -283,27 +283,11 @@ func validateNetwork(n egress.Network) error {
 					return fmt.Errorf("%s.cidr is %s, which admits every address: name the prefixes that the rule must reach, or leave the peer out and name ports", field, peer.IPBlock.CIDR)
 				case len(peer.IPBlock.Except) > 0:
 					return fmt.Errorf("%s.except is set, and an older AWS network policy agent closes that range on every port, DNS too: name the prefixes that the rule must reach instead", field)
-				case strictForm(prefix) != "":
-					return fmt.Errorf("%s.cidr is %s, %s", field, peer.IPBlock.CIDR, strictForm(prefix))
 				}
 			}
 		}
 	}
 	return nil
-}
-
-// strictForm says why a management API server of 1.36 or later, where StrictIPCIDRValidation is on, refuses prefix in a NetworkPolicy.
-// The third such form, a leading zero, netip refuses as it parses.
-// @todo Drop once every minor Lodia supports for the management cluster has
-// StrictIPCIDRValidation locked on: the start's dry run then refuses these forms itself.
-func strictForm(prefix netip.Prefix) string {
-	switch {
-	case prefix.Addr().Is4In6():
-		return "an IPv4-mapped IPv6 address, which a management API server of 1.36 or later refuses in a NetworkPolicy"
-	case prefix != prefix.Masked():
-		return fmt.Sprintf("with bits set beyond its prefix length, which a management API server of 1.36 or later refuses in a NetworkPolicy: write %s", prefix.Masked())
-	}
-	return ""
 }
 
 func (c ControllersConfig) validate() error {

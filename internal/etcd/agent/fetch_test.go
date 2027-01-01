@@ -86,7 +86,7 @@ func TestADownloadLeavesAFileOnlyWhereItIsWholeAndTheOneThatWasMeant(t *testing.
 	if err := syscall.Statfs(t.TempDir(), &disk); err != nil {
 		t.Fatal(err)
 	}
-	free := int64(disk.Bavail) * int64(disk.Bsize)
+	free := int64(disk.Bavail * uint64(disk.Bsize))
 	unsized, err := zstd.NewWriter(nil)
 	if err != nil {
 		t.Fatal(err)

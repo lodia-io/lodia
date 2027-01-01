@@ -1,4 +1,4 @@
-# What kubeadm join reads beside cluster-info, and the permissions that it uses, as kubeadm v1.35.0 writes them
+# What kubeadm join reads beside cluster-info, and the permissions that it uses, as kubeadm v1.36.0 writes them
 # (cmd/kubeadm/app/phases/bootstraptoken, phases/uploadconfig, phases/kubelet; Apache-2.0).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

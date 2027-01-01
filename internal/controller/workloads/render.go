@@ -119,10 +119,6 @@ func restartsFor(images versions.Images) map[string][]lodiav1alpha1.Secret {
 	if !images.KonnectivityReloads() {
 		out[apiServer] = append(out[apiServer], lodiav1alpha1.KonnectivityServerSecret)
 	}
-	// @todo: goes with Kubernetes 1.35 (todo.md).
-	if !images.SchedulerRereadsCA() {
-		out[scheduler] = []lodiav1alpha1.Secret{lodiav1alpha1.APIServerServingSecret}
-	}
 	return out
 }
 
