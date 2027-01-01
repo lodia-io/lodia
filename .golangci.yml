@@ -44,6 +44,45 @@ linters:
           deny:
             - pkg: github.com/gardener/etcd-druid
               desc: only internal/etcddruid names etcd-druid in production code
+        etcd-page:
+          list-mode: strict
+          files:
+            - "!$test"
+            - "${config-path}/internal/etcdpage/**"
+          allow:
+            - $gostd
+        etcd-pod:
+          list-mode: lax
+          files:
+            - "!$test"
+            - "${config-path}/cmd/lodia-etcd*/**"
+            - "${config-path}/internal/etcd/helper/**"
+            - "${config-path}/internal/etcd/agent/**"
+            - "${config-path}/internal/etcdpage/**"
+          deny:
+            - pkg: k8s.io/
+              desc: the programs of an etcd pod link no library of Kubernetes
+            - pkg: sigs.k8s.io/controller-runtime
+              desc: the programs of an etcd pod link no library of Kubernetes
+            - pkg: go.lodia.io/lodia/api
+              desc: what an etcd pod shares with the operator is in internal/etcdpage
+            - pkg: go.lodia.io/lodia/internal/contract
+              desc: what an etcd pod shares with the operator is in internal/etcdpage
+            - pkg: go.lodia.io/lodia/internal/controller
+              desc: what an etcd pod shares with the operator is in internal/etcdpage
+        etcd-server:
+          list-mode: lax
+          files:
+            - "!${config-path}/internal/etcd/helper/**"
+          deny:
+            - pkg: go.etcd.io/etcd/server/v3
+              desc: only internal/etcd/helper links etcd's server, and a test starts etcd's release binary
+            - pkg: go.etcd.io/raft/v3
+              desc: only internal/etcd/helper links etcd's server, and a test starts etcd's release binary
+            - pkg: go.etcd.io/bbolt
+              desc: only internal/etcd/helper links etcd's server, and a test starts etcd's release binary
+            - pkg: go.etcd.io/etcd/etcdutl/v3
+              desc: only internal/etcd/helper links etcd's server, and a test starts etcd's release binary
         object-store:
           list-mode: lax
           files:
