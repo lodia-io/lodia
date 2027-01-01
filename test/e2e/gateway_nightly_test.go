@@ -49,7 +49,7 @@ const (
 	unreadTimeout  = time.Minute
 	drainTimeout   = 30 * time.Second
 	floodInSockets = 100 << 20
-	floodBesideAPI = 1 << 30
+	fullestSocket  = 1 << 20
 )
 
 type g6Path struct {
@@ -260,7 +260,7 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			access = renewed
 			return ctx
 		}).
-		Assess("clients without a credential that ask through the tunnel, read nothing and dial again leave serve running under its memory limit and the API server with little in its sockets, and a pod's requests go through once they are gone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("clients without a credential that ask through the tunnel, read nothing and dial again leave serve running under its memory limit and no socket of the API server with more than its bound, and a pod's requests go through once they are gone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
@@ -268,15 +268,15 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			pod := apiServerPod(ctx, t, k8s, key)
 			serve, apiServer := containerNamed(t, pod, "tunnel"), containerNamed(t, pod, "kube-apiserver")
 			leave := flood(ctx, t, cp.Status.Endpoint.Tunnel, cp.Status.Endpoint.APIServer, trusting(t, access.cfg.CAData))
-			inServe, besideIt := mostInSockets(ctx, t, pod.Spec.NodeName, serve.ContainerID, apiServer.ContainerID)
+			inServe, besideIt, fullest := mostInSockets(ctx, t, pod.Spec.NodeName, serve.ContainerID, apiServer.ContainerID)
 			leave()
 			left := time.Now()
-			t.Logf("the flood left %d MiB in serve's sockets at most, and %d in the API server's", inServe>>20, besideIt>>20)
+			t.Logf("the flood left %d MiB in serve's sockets at most, and %d in the API server's, %d KiB in the fullest of these", inServe>>20, besideIt>>20, fullest>>10)
 			if min(inServe, besideIt) < floodInSockets {
 				t.Errorf("the flood left %d MiB in serve's sockets and %d in the API server's, want at least %d in each: fewer say nothing about their limits", inServe>>20, besideIt>>20, floodInSockets>>20)
 			}
-			if besideIt > floodBesideAPI {
-				t.Errorf("the flood left %d MiB in the API server's sockets, want at most %d: does its pod set net.ipv4.tcp_wmem?", besideIt>>20, floodBesideAPI>>20)
+			if fullest == 0 || fullest > fullestSocket {
+				t.Errorf("the flood left %d KiB in the fullest socket of the API server, want some and at most %d: does its pod set net.ipv4.tcp_wmem?", fullest>>10, fullestSocket>>10)
 			}
 			if err := k8s.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
 				t.Fatal(err)
@@ -376,7 +376,7 @@ func flood(ctx context.Context, t *testing.T, tunnel, api lodiav1alpha1.HostPort
 		sessions := opened.Load()
 		t.Logf("%d clients opened %d sessions and hold %d, after %d writes of requests", floodClients, sessions, held.Load(), asked.Load())
 		if sessions < floodClients {
-			t.Errorf("%d clients opened %d sessions, want at least one each: a session whose client takes nothing ends and leaves its place", floodClients, sessions)
+			t.Errorf("%d clients opened %d sessions, want at least one each: a session whose client takes nothing and asks on ends and leaves its place", floodClients, sessions)
 		}
 		cancel()
 		clients.Wait()
@@ -391,7 +391,7 @@ func smallReceiveBuffer(_, _ string, c syscall.RawConn) error {
 	return errors.Join(err, setErr)
 }
 
-func mostInSockets(ctx context.Context, t *testing.T, node, serve, apiServer string) (inServe, besideIt int64) {
+func mostInSockets(ctx context.Context, t *testing.T, node, serve, apiServer string) (inServe, besideIt, fullest int64) {
 	t.Helper()
 	for end := time.Now().Add(floodLasts); time.Now().Before(end); time.Sleep(5 * time.Second) {
 		for container, most := range map[string]*int64{serve: &inServe, apiServer: &besideIt} {
@@ -402,13 +402,19 @@ func mostInSockets(ctx context.Context, t *testing.T, node, serve, apiServer str
 			}
 			*most = max(*most, memory.sockets)
 		}
+		queued, err := readFullestSocket(ctx, node, apiServer)
+		if err != nil {
+			t.Log(err)
+			continue
+		}
+		fullest = max(fullest, queued)
 	}
 	machine, err := dockerStdout(ctx, "exec", node, "grep", "^TCP:", "/proc/net/sockstat")
 	if err != nil {
 		t.Error(err)
 	}
 	t.Logf("the machine's sockets, their memory in pages: %s", machine)
-	return inServe, besideIt
+	return inServe, besideIt, fullest
 }
 
 func survived(t *testing.T, before, after corev1.ContainerStatus) bool {
@@ -452,6 +458,24 @@ func readMemory(ctx context.Context, node, containerID string) (cgroupMemory, er
 		return cgroupMemory{}, fmt.Errorf("the peak, the limit and the sockets of container %s on %s read %q: %w", id, node, out, err)
 	}
 	return m, nil
+}
+
+const readQueued = `
+pid=$(crictl inspect --output go-template --template '{{.info.pid}}' "$1")
+nsenter --target "$pid" --net ss -Htnm state established src :6443 | sed -n 's/.*,w\([0-9]*\),.*/\1/p' | sort -n | tail -n 1
+`
+
+func readFullestSocket(ctx context.Context, node, containerID string) (int64, error) {
+	_, id, _ := strings.Cut(containerID, "://")
+	out, err := dockerStdout(ctx, "exec", node, "sh", "-euc", readQueued, "sh", id)
+	if err != nil {
+		return 0, fmt.Errorf("read the sockets of container %s on %s: %w", id, node, err)
+	}
+	queued, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("what the fullest socket of container %s on %s holds: %w", id, node, err)
+	}
+	return queued, nil
 }
 
 func g6DirectService(key client.ObjectKey) *corev1.Service {
