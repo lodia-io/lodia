@@ -145,7 +145,7 @@ func (h *Helper) look(ctx context.Context) *launch {
 		return &launch{flags: []string{existing}, words: v.words, data: v.data}
 	default:
 		page.Waits = "an answer of the other members"
-		// Silence takes back nothing that an answer has said of the volume, and a word fails only as long as it lies there.
+		// Silence takes back nothing that an answer has made of the data here, and a word fails only as long as it lies there.
 		last := h.current()
 		switch {
 		case last.State == etcdpage.StateFailed && holds && last.Word == page.Word:
@@ -229,10 +229,10 @@ func (h *Helper) listed(list *clientv3.MemberListResponse, v volume, page etcdpa
 	default:
 		if v.data != nil && !neverRan {
 			if err := h.setAside(); err != nil {
-				page.State, page.Failed, page.Waits = etcdpage.StateFailed, err.Error(), writable
-				break
+				h.said = etcdpage.Page{State: etcdpage.StateFailed, Failed: err.Error(), Waits: writable}
+			} else {
+				page.Cluster = nil
 			}
-			page.Cluster = nil
 		}
 		page.State, page.Failed, page.Waits = h.said.State, h.said.Failed, h.said.Waits
 	}

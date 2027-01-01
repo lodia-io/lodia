@@ -359,6 +359,37 @@ func TestAMemberThatCannotSetAsideOrDeleteStartsNoEtcd(t *testing.T) {
 	}
 }
 
+func TestDataThatCouldNotBeSetAsideStartsNoEtcdInSilence(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	for name, member := range map[string]func(*tenant) *etcdserverpb.Member{
+		"no member":             func(all *tenant) *etcdserverpb.Member { return all.listed(1, 2, "cp-etcd-1", false) },
+		"a member that has run": func(all *tenant) *etcdserverpb.Member { return all.listed(0, another, "cp-etcd-0", false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			all := newTenant(t, "127.0.0.1")
+			m := all.member(t, 0, sleeps, "")
+			m.log(oneEntry)
+			before := sums(t, m.claim)
+			if err := os.Chmod(m.claim, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(m.claim, 0o700) })
+			answers, h := all.answer(t, 1, lists(inLog, member(all))), m.helper()
+			for look := range patience + 2 {
+				if l, page := h.look(soon(t)), h.current(); l != nil || page.State != etcdpage.StateFailed || !strings.Contains(page.Failed, "permission denied") {
+					t.Errorf("at the look %d, of which the first alone is answered, etcd is to start with %+v, and the page says %+v, want what could not be done and no etcd", look+1, l, page)
+				}
+				answers.Stop()
+			}
+			m.unchanged(before)
+		})
+	}
+}
+
 func TestTheFirstAnswerCountsWhateverTheOthersDo(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
