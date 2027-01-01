@@ -461,16 +461,13 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 	}
 }
 
-func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAndTheSchedulerOf135(t *testing.T) {
+func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAlone(t *testing.T) {
 	issued := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
 	stamped := issued.Add(time.Hour)
 	for _, minor := range versions.Minors() {
 		latest, _ := versions.Latest(minor)
 		images, _ := versions.For(latest)
 		want := map[string]time.Time{apiServer: stamped, controllerManager: issued, scheduler: {}}
-		if minor == "1.35" {
-			want[scheduler] = stamped
-		}
 		in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: map[lodiav1alpha1.Secret]time.Time{
 			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
 			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: stamped,

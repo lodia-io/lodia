@@ -88,24 +88,14 @@ func withTag(image, tag string) string {
 	return name + ":" + tag
 }
 
-var konnectivityReload, clientReread = version.MustParseSemantic("v0.37.3"), version.MustParseSemantic("v1.36.0")
+var konnectivityReload = version.MustParseSemantic("v0.37.3")
 
 // KonnectivityReloads says that this konnectivity-server has --enable-tls-certificate-reload
 // (https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.3/cmd/server/app/options/options.go#L179).
 // An earlier one refuses to start with it.
 func (i Images) KonnectivityReloads() bool {
-	return tagAtLeast(i.KonnectivityServer, konnectivityReload)
-}
-
-// SchedulerRereadsCA says that this kube-scheduler, a client of the API server, reads its kubeconfig's CA file again while it runs
-// (https://github.com/kubernetes/client-go/blob/v0.36.0/features/known_features.go#L115).
-func (i Images) SchedulerRereadsCA() bool {
-	return tagAtLeast(i.Scheduler, clientReread)
-}
-
-func tagAtLeast(image string, least *version.Version) bool {
-	v, err := version.ParseSemantic(image[strings.LastIndex(image, ":")+1:])
-	return err == nil && v.AtLeast(least)
+	v, err := version.ParseSemantic(i.KonnectivityServer[strings.LastIndex(i.KonnectivityServer, ":")+1:])
+	return err == nil && v.AtLeast(konnectivityReload)
 }
 
 func Minor(version string) (string, bool) {

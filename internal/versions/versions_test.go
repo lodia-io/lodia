@@ -196,12 +196,3 @@ func TestKonnectivityReloadsFromTheReleaseThatHasTheFlag(t *testing.T) {
 		}
 	}
 }
-
-func TestTheSchedulerRereadsItsCAFrom136(t *testing.T) {
-	for tag, want := range map[string]bool{"v1.35.0": false, "v1.35.12": false, "v1.36.0": true, "v1.38.1": true} {
-		images := versions.Images{Scheduler: "registry.example:5000/kube-scheduler:" + tag}
-		if got := images.SchedulerRereadsCA(); got != want {
-			t.Errorf("kube-scheduler %s reads its CA file again: %t, want %t", tag, got, want)
-		}
-	}
-}
