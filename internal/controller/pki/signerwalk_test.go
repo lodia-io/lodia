@@ -191,7 +191,6 @@ func (w *signerWalker) write(s signerWalk) []signerStep {
 		told = nil
 	}
 	held.record = held.beside(told)
-	held = held.cleared()
 	var asked *wish
 	var lowest *int64
 	if s.open() {

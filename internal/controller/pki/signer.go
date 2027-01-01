@@ -100,7 +100,7 @@ func (s signer) step(told set, w *wish, f signerFacts, now time.Time, issue func
 	switch {
 	case f.first || f.taken && told.same(next.trusted()):
 		next.pair = next.own
-	case s.pair != nil && (!now.Before(s.pair.Cert.NotAfter) || s.own == nil && !told.has(s.pair.Cert)):
+	case s.pair != nil && (!now.Before(s.pair.Cert.NotAfter) || s.own == nil):
 		next.pair = nil
 	}
 	if next.since.IsZero() && !next.waits() {
@@ -113,7 +113,7 @@ func (s signer) step(told set, w *wish, f signerFacts, now time.Time, issue func
 func (t *tenant) signerRecord() signer {
 	s := readSigner(t.existing[t.secret(lodiav1alpha1.KubeletSignerSecret)])
 	s.record = s.beside(t.told().signers)
-	return s.cleared()
+	return s
 }
 
 // bare says that a tenant that has run has lost both its kubelet signer and its bundle.
