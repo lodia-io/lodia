@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -354,28 +355,64 @@ func TestAClaimCarriesTheTemplatesLabelsAndAnnotations(t *testing.T) {
 	}
 }
 
+func (n *tenant) isServedByAManager(through client.Client) {
+	n.t.Helper()
+	mgr, err := ctrl.NewManager(env.Admin(), ctrl.Options{
+		Scheme: env.Scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: new(true)},
+		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{n.in.ControlPlane.Namespace: {}}},
+	})
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	if err := etcdtest.SetupWithManager(mgr, through); err != nil {
+		n.t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	n.t.Cleanup(func() {
+		stop()
+		if err := <-done; err != nil {
+			n.t.Error(err)
+		}
+	})
+}
+
+func TestAManagerFinishesWhatAFailedWriteLeft(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t, 1)
+	var sent testenv.Requests
+	var left atomic.Int32
+	sent.Answer = func(string) error {
+		if left.Add(-1) == 0 {
+			return errors.New("injected: the API server does not answer")
+		}
+		return nil
+	}
+	n.isServedByAManager(sent.Writes(env.Client))
+	n.apply()
+	failed := 0
+	for ; left.Load() <= 0; failed++ {
+		left.Store(int32(failed) + 1)
+		n.changesTheTemplate()
+		testenv.Eventually(t, func() error {
+			set, pods, records := n.set(), n.pods(), n.records()
+			if set.Status.ObservedGeneration != set.Generation || len(pods) != 1 || records.Says == nil || records.Says.Members[0].Pod != pods[0].UID {
+				return fmt.Errorf("after write %d has failed the status is of the generation %d of %d, and etcd-says has %+v", failed+1, set.Status.ObservedGeneration, set.Generation, records.Says)
+			}
+			return nil
+		})
+		n.expect(fmt.Sprintf("after write %d has failed", failed+1), atRest(1))
+	}
+	if failed < 5 {
+		t.Errorf("a pass over another template has %d writes, which is not all of them", failed)
+	}
+}
+
 func TestAManagerLeavesWhatACallLeaves(t *testing.T) {
 	t.Parallel()
 	driven, called := newTenant(t, 1), newTenant(t, 1)
-	mgr, err := ctrl.NewManager(env.Admin(), ctrl.Options{
-		Scheme: env.Scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: new(true)},
-		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{driven.in.ControlPlane.Namespace: {}}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := etcdtest.SetupWithManager(mgr, env.Client); err != nil {
-		t.Fatal(err)
-	}
-	ctx, stop := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(ctx) }()
-	defer func() {
-		stop()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
+	driven.isServedByAManager(env.Client)
 	same := func(when string) {
 		t.Helper()
 		called.serve()

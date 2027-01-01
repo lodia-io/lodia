@@ -21,7 +21,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -78,8 +77,8 @@ func Apply(ctx context.Context, c client.Client, in etcd.Inputs) (*appsv1.Statef
 	return applied, c.Get(ctx, key, applied)
 }
 
-// SetupWithManager has mgr serve every StatefulSet of etcd through c, as it appears and whenever its spec or its wanted members change.
-// It leaves one that a test has served since as that test wants it.
+// SetupWithManager has mgr serve every StatefulSet of etcd through c, as it appears and whenever its spec changes.
+// It leaves one that a test has served since as that test wants it, until the spec changes.
 func SetupWithManager(mgr ctrl.Manager, c client.Client) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("etcd-stand-in").For(&appsv1.StatefulSet{}).Complete(reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 		cp, ok := contract.ControlPlaneOfEtcd(req.Name)
@@ -95,12 +94,9 @@ func SetupWithManager(mgr ctrl.Manager, c client.Client) error {
 			}
 			return reconcile.Result{}, err
 		}
-		if controlPlaneOf(set, cp) == nil {
+		// The status is the last that a pass writes, so one that broke off comes again.
+		if controlPlaneOf(set, cp) == nil || set.Status.ObservedGeneration == set.Generation {
 			return reconcile.Result{}, nil
-		}
-		wanted, err := etcd.WantedMembers(set)
-		if err != nil || set.Status.ObservedGeneration == set.Generation && ptr.Deref(set.Spec.Replicas, 1) == wanted {
-			return reconcile.Result{}, err
 		}
 		return reconcile.Result{}, serve(ctx, c, req.Namespace, cp)
 	}))
@@ -258,19 +254,6 @@ func (s *situation) write(ctx context.Context, c client.Client, namespace, cp st
 	if err != nil {
 		return err
 	}
-	before := set.DeepCopy()
-	if s.unobserved {
-		set.Status.ObservedGeneration = min(set.Status.ObservedGeneration, set.Generation-1)
-	} else {
-		revision, err := revisionOf(set)
-		if err != nil {
-			return err
-		}
-		set.Status = counted(set, revision, slices.DeleteFunc(slices.Clone(pods), func(pod *corev1.Pod) bool { return pod == nil }))
-	}
-	if err := report(ctx, c, set, before); err != nil {
-		return err
-	}
 	if records, err = s.records(records, set, owner, pods); err != nil {
 		return err
 	}
@@ -278,7 +261,20 @@ func (s *situation) write(ctx context.Context, c client.Client, namespace, cp st
 	if err := records.Write(written); err != nil {
 		return err
 	}
-	return record(ctx, c, written, set)
+	if err := record(ctx, c, written, set); err != nil {
+		return err
+	}
+	before := written.DeepCopy()
+	if s.unobserved {
+		written.Status.ObservedGeneration = min(written.Status.ObservedGeneration, written.Generation-1)
+	} else {
+		revision, err := revisionOf(written)
+		if err != nil {
+			return err
+		}
+		written.Status = counted(written, revision, slices.DeleteFunc(slices.Clone(pods), func(pod *corev1.Pod) bool { return pod == nil }))
+	}
+	return report(ctx, c, written, before)
 }
 
 // controlPlaneOf is nil for a StatefulSet of another.
