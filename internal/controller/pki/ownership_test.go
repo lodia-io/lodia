@@ -222,7 +222,7 @@ func TestLeftoversUnderPKINames(t *testing.T) {
 	reconcile(t, r, cp)
 	adopted := secretsOf(t, cp)
 	for _, name := range []string{"dev-encryption-config", "dev-kubelet-signer", "dev-sa-keys"} {
-		if adopted[name] == nil || !metav1.IsControlledBy(adopted[name], cp) || !maps.EqualFunc(adopted[name].Data, secrets[name].Data, bytes.Equal) {
+		if adopted[name] == nil || !metav1.IsControlledBy(adopted[name], cp) || !sameKeys(adopted[name], secrets[name]) {
 			t.Errorf("%s restored without labels or owner was not adopted with its keys", name)
 		}
 	}

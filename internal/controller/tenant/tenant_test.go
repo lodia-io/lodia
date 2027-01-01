@@ -403,27 +403,31 @@ func TestAnotherOwnersObjectStaysReportedBesideAWorkloadThatCannotBeRead(t *test
 }
 
 func TestAnApplyOfTheAddonsWithoutAnAnswerKeepsWhatWasKnownOfThem(t *testing.T) {
-	cp, a, r := answeredTenant(t, "tenant-unanswered-causes")
-	a.fails(http.MethodGet, "/api/v1/namespaces/kube-system/configmaps/lodia-inventory", http.StatusServiceUnavailable)
-	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAddonsAvailable, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending, cp.Generation-1),
-	}})
-	for _, known := range []struct {
-		status metav1.ConditionStatus
-		reason string
-	}{
-		{metav1.ConditionTrue, lodiav1alpha1.ReasonApplied},
-		{metav1.ConditionFalse, lodiav1alpha1.ReasonRefused},
-		{metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere},
-	} {
-		setAddonsApplied(t, cp, known.status, known.reason, cp.Generation-1)
-		applied, available := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
-		if err := passWith(t, r, cp); err == nil {
-			t.Fatalf("over %s %s a pass whose read of the inventory got no answer succeeded", known.status, known.reason)
+	for read, namespace := range map[string]string{"lodia-inventory": "tenant-unanswered-causes", "kube-root-ca.crt": "tenant-unanswered-root-ca"} {
+		cp, a, r := answeredTenant(t, namespace)
+		_, stamp := clusterBundle(t, cp)
+		reportControllerManagerRolledFor(t, cp, stamp)
+		a.fails(http.MethodGet, "/api/v1/namespaces/kube-system/configmaps/"+read, http.StatusServiceUnavailable)
+		applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAddonsAvailable, map[string]any{"conditions": []any{
+			conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending, cp.Generation-1),
+		}})
+		for _, known := range []struct {
+			status metav1.ConditionStatus
+			reason string
+		}{
+			{metav1.ConditionTrue, lodiav1alpha1.ReasonApplied},
+			{metav1.ConditionFalse, lodiav1alpha1.ReasonRefused},
+			{metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere},
+		} {
+			setAddonsApplied(t, cp, known.status, known.reason, cp.Generation-1)
+			applied, available := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
+			if err := passWith(t, r, cp); err == nil {
+				t.Fatalf("over %s %s a pass whose read of %s got no answer succeeded", known.status, known.reason, read)
+			}
+			expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+			expectSame(t, cp, applied)
+			expectSame(t, cp, available)
 		}
-		expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
-		expectSame(t, cp, applied)
-		expectSame(t, cp, available)
 	}
 }
 

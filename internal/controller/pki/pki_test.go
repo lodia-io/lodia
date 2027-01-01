@@ -46,6 +46,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/testenv"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -544,6 +545,13 @@ func (c failingApply) Patch(ctx context.Context, obj client.Object, patch client
 	return beforeApply{c.Client, c.refuse}.Patch(ctx, obj, patch, opts...)
 }
 
+func sameKeys(a, b *corev1.Secret) bool {
+	a, b = a.DeepCopy(), b.DeepCopy()
+	delete(a.Data, volumewatch.TimeFile)
+	delete(b.Data, volumewatch.TimeFile)
+	return maps.EqualFunc(a.Data, b.Data, bytes.Equal)
+}
+
 func replaceSecret(t *testing.T, s *corev1.Secret, content map[string][]byte) {
 	t.Helper()
 	if err := k8s.Delete(t.Context(), s); err != nil {
@@ -744,21 +752,21 @@ func secretTable(cp string) []secretRow {
 		{cp + "-cakey-front-proxy", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-etcd", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, tls, false},
-		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
-		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
+		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-kubelet-signer", corev1.SecretTypeTLS, tls, false},
 		{cp + "-apiserver-serving", corev1.SecretTypeTLS, tls, false},
 		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
-		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, false},
+		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-front-proxy-client", corev1.SecretTypeTLS, tls, false},
-		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, contract.RestartTimeKey}, false},
+		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-apiserver-etcd-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-konnectivity-server", corev1.SecretTypeTLS, tls, false},
 		{cp + "-konnectivity-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-controller-manager-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-scheduler-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-lodia-kubeconfig", corev1.SecretTypeOpaque, []string{lodiav1alpha1.KubeconfigKey}, false},
-		{cp + "-sa-keys", corev1.SecretTypeOpaque, []string{lodiav1alpha1.SigningKeyKey}, false},
+		{cp + "-sa-keys", corev1.SecretTypeOpaque, []string{volumewatch.TimeFile, lodiav1alpha1.SigningKeyKey}, false},
 		{cp + "-encryption-config", corev1.SecretTypeOpaque, []string{lodiav1alpha1.EncryptionConfigKey}, false},
 	}
 	rows = append(rows, secretRow{cp + "-etcd-ca-1", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, true})

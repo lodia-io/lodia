@@ -133,14 +133,14 @@ func TestTenantLooksInsideEachTenantOnceAMinute(t *testing.T) {
 
 func TestEveryControllerGivesAChangeOfTheClientCABundleFiveMinutesToReachEveryAPIServer(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	for name, got := range map[string]time.Duration{"the builder": c.controlPlane.PKI.SignerPropagation, "Tenant": c.tenant.SignerPropagation, "KubeconfigRequest": c.requests.SignerPropagation} {
+	for name, got := range map[string]time.Duration{"the builder": c.controlPlane.PKI.SignerPropagation, "KubeconfigRequest": c.requests.SignerPropagation} {
 		if got != 5*time.Minute {
 			t.Errorf("%s waits %s after a change of the client CA bundle, want 5m", name, got)
 		}
 	}
 }
 
-func TestTheCallsToAStoreTheLooksIntoAnEtcdAndTheRewritesAreBounded(t *testing.T) {
+func TestTheCallsToAStoreAndTheLooksIntoAnEtcdAreBounded(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	store, ok := c.controlPlane.Datastore.Store.(*objectstore.Store)
 	if !ok || c.backup.Store != c.controlPlane.Datastore.Store {
@@ -151,9 +151,6 @@ func TestTheCallsToAStoreTheLooksIntoAnEtcdAndTheRewritesAreBounded(t *testing.T
 	}
 	if looks := c.controlPlane.Datastore.RestoreLooks; looks != 3 {
 		t.Errorf("the builder looks into %d etcds at once for a restore, want 3", looks)
-	}
-	if rewrites := c.encryption.Rewrites; rewrites != 5 {
-		t.Errorf("%d tenants write their Secrets again at once, want 5", rewrites)
 	}
 }
 

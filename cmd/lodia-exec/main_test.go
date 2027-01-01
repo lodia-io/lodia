@@ -35,8 +35,8 @@ import (
 	"k8s.io/client-go/rest"
 
 	"go.lodia.io/lodia/internal/certs"
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/testetcd"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -722,7 +722,7 @@ func TestWaitEtcdRunsItsCommandOnceTheQuorumAnswersItsCertificateAlsoInAFullEtcd
 
 func bring(t *testing.T, dir, at string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, contract.RestartTimeKey), []byte(at), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, volumewatch.TimeFile), []byte(at), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -740,31 +740,73 @@ func anyCA(t *testing.T) []byte {
 	return pem
 }
 
-func TestWaitEtcdRunsItsCommandWithTheCAThatItsPodAsksForOrALaterOne(t *testing.T) {
-	const asked = "2026-12-29T11:00:00Z"
-	t.Setenv(contract.EtcdCATimeEnv, asked)
+func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *testing.T) {
+	const etcdAsked, clientAsked = "2026-12-29T11:00:00Z", "2026-12-30T09:00:00Z"
+	t.Setenv(volumewatch.TimesEnv, "client-ca-file="+clientAsked+",etcd-cafile="+etcdAsked+",keys-dir=2028-01-01T00:00:00Z")
 	etcd := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer etcd.Close()
-	for brought, waits := range map[string]string{
-		"2026-12-29T10:59:59Z": "the kubelet has yet to bring the etcd CA of 2026-12-29T11:00:00Z, and the one here is of 2026-12-29T10:59:59Z",
-		asked:                  "",
-		"2027-01-01T00:00:00Z": "",
+	for name, c := range map[string]struct{ client, etcd, waits string }{
+		"an older etcd CA":     {clientAsked, "2026-12-29T10:59:59Z", "the kubelet has yet to bring the --etcd-cafile of 2026-12-29T11:00:00Z, and the one here is of 2026-12-29T10:59:59Z"},
+		"an older client CA":   {"2026-12-30T08:59:59Z", etcdAsked, "the kubelet has yet to bring the --client-ca-file of 2026-12-30T09:00:00Z, and the one here is of 2026-12-30T08:59:59Z"},
+		"no time beside a CA":  {"", etcdAsked, "restart-time: no such file or directory"},
+		"the ones asked for":   {clientAsked, etcdAsked, ""},
+		"later ones than that": {"2027-01-01T00:00:00Z", "2027-01-01T00:00:00Z", ""},
 	} {
-		t.Run(brought, func(t *testing.T) {
-			dir := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), contract.RestartTimeKey: []byte(brought)})
-			command := []string{"sh", "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=" + etcd.URL}
+		t.Run(name, func(t *testing.T) {
+			dir := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), volumewatch.TimeFile: []byte(c.etcd)})
+			clients := writeDir(t, map[string][]byte{"ca.crt": anyCA(t)})
+			if c.client != "" {
+				bring(t, clients, c.client)
+			}
+			command := []string{"sh", "--client-ca-file=" + filepath.Join(clients, "ca.crt"), "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=" + etcd.URL}
 			log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
-			if waits != "" {
-				eventually(t, "the time that the wait goes by", func() bool { return strings.Contains(log.String(), waits) })
+			if c.waits != "" {
+				eventually(t, "the time that the wait goes by", func() bool { return strings.Contains(log.String(), c.waits) })
 				select {
 				case got := <-ran:
 					t.Fatalf("wait-etcd ran %q with an older CA: %s", got, log.String())
 				case <-time.After(2 * time.Second):
 				}
-				bring(t, dir, asked)
+				bring(t, dir, etcdAsked)
+				bring(t, clients, clientAsked)
 			}
 			expectRun(t, log, ran, "etcd", 20*time.Second, command...)
 		})
+	}
+}
+
+func TestWaitSecretsEndsOnceTheKubeletHasBroughtTheBundleThatItsPodAsksFor(t *testing.T) {
+	const asked = "2026-12-29T11:00:00Z"
+	t.Setenv(volumewatch.TimesEnv, "root-ca-file="+asked)
+	dir := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), volumewatch.TimeFile: []byte("2026-12-29T10:59:59Z")})
+	log, ended := &syncBuffer{}, make(chan int, 1)
+	go func() { ended <- run([]string{"wait-secrets", "--root-ca-file=" + filepath.Join(dir, "ca.crt")}, log) }()
+	select {
+	case code := <-ended:
+		t.Fatalf("wait-secrets ended with %d beside an older bundle: %s", code, log.String())
+	case <-time.After(2 * time.Second):
+	}
+	if want := "the kubelet has yet to bring the --root-ca-file of 2026-12-29T11:00:00Z, and the one here is of 2026-12-29T10:59:59Z"; !strings.Contains(log.String(), want) {
+		t.Errorf("wait-secrets logs %s, want %s in it", log.String(), want)
+	}
+	bring(t, dir, asked)
+	select {
+	case code := <-ended:
+		if code != 0 {
+			t.Errorf("wait-secrets ended with %d: %s", code, log.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Errorf("wait-secrets has not ended 20s after the bundle came: %s", log.String())
+	}
+}
+
+func TestWaitSecretsThatIsToldToEndLetsNothingStart(t *testing.T) {
+	t.Setenv(volumewatch.TimesEnv, "root-ca-file=2026-12-29T11:00:00Z")
+	dir := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), volumewatch.TimeFile: []byte("2026-12-29T10:59:59Z")})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if code := waitSecrets(ctx, []string{"--root-ca-file=" + filepath.Join(dir, "ca.crt")}, slog.New(slog.DiscardHandler)); code == 0 {
+		t.Error("wait-secrets ended with 0 beside an older bundle, after which the kubelet starts the controller manager")
 	}
 }
 
@@ -791,7 +833,7 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": anyCA(t), "tls.crt": nil, "tls.key": nil, contract.RestartTimeKey: nil})
+	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": anyCA(t), "tls.crt": nil, "tls.key": nil, volumewatch.TimeFile: nil})
 	for name, c := range map[string]struct {
 		awaited string
 		args    []string

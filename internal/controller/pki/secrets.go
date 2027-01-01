@@ -34,6 +34,7 @@ import (
 	"go.lodia.io/lodia/internal/encryptionkeys"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 // The CAs, by the suffix of their <cp>-cakey-<ca> Secret.
@@ -253,19 +254,10 @@ func (t *tenant) wakeAt(at time.Time) {
 
 // notAfter is the earliest end of a certificate that a Secret holds for itself.
 // The CA bundles do not count, since they keep what was replaced.
+// An older generation of etcd's does: it goes only once no member can run it.
 func (t *tenant) notAfter() *metav1.Time {
-	// No member runs an older generation once the roll has ended.
-	newest := 0
-	for name := range t.existing {
-		if g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g > newest && t.etcdComplete(g) {
-			newest = g
-		}
-	}
 	var earliest *metav1.Time
-	for name, s := range t.existing {
-		if g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g != newest {
-			continue
-		}
+	for _, s := range t.existing {
 		if c := ownCertificate(s.Data); c != nil && (earliest == nil || c.NotAfter.Before(earliest.Time)) {
 			earliest = &metav1.Time{Time: c.NotAfter}
 		}
@@ -327,10 +319,10 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 			return err
 		}
 	}
+	if err := r.clusterBundle(ctx, t); err != nil {
+		return err
+	}
 	if t.cluster.own != nil {
-		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), t.cluster.trusted()...); err != nil {
-			return err
-		}
 		for _, l := range t.clusterLeaves() {
 			if err := r.applyClusterLeaf(ctx, t, l); err != nil {
 				return err
@@ -346,7 +338,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clientBundle(ctx, t); err != nil {
 		return err
 	}
-	if t.client.own != nil && t.cluster.own != nil {
+	if len(t.clusterTold()) > 0 {
 		for _, k := range kubeconfigs {
 			if err := r.kubeconfig(ctx, t, k); err != nil {
 				return err
@@ -418,8 +410,14 @@ func (r *Part) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, t.restartTime(stored, t.reduces(stored, kept, past)), false)
+	r.applyBundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), pem, t.restartTime(stored, t.reduces(stored, kept, past)))
 	return nil
+}
+
+// applyBundle writes the time beside the CAs, too, for a component that waits for them.
+func (r *Part) applyBundle(ctx context.Context, t *tenant, name string, pem []byte, at map[string]string) {
+	content := map[string][]byte{lodiav1alpha1.CACertKey: pem, volumewatch.TimeFile: []byte(at[lodiav1alpha1.RestartTimeAnnotation])}
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, at, false)
 }
 
 // restartTime is the annotation of one of timed: the stored time, or a new one where that is none or a component has to restart for the write.
@@ -477,13 +475,22 @@ func tlsContent(c *certs.Certificate, links ...*x509.Certificate) (map[string][]
 	return map[string][]byte{lodiav1alpha1.TLSCertKey: cert, lodiav1alpha1.TLSPrivateKeyKey: key}, nil
 }
 
-func (r *Part) bundle(ctx context.Context, t *tenant, name string, bundle ...*x509.Certificate) error {
-	pem, err := certs.Bundle(bundle...)
-	if err != nil {
-		return err
+// clusterBundle leaves the certificates as they are while the CA's key is lost.
+// One that a person has put back gets its time all the same, since each new controller manager waits for it.
+func (r *Part) clusterBundle(ctx context.Context, t *tenant) error {
+	name := t.secret(lodiav1alpha1.CABundleSecret)
+	stored := t.existing[name]
+	told := data(stored, lodiav1alpha1.CACertKey)
+	pem := told
+	if t.cluster.own != nil {
+		var err error
+		if pem, err = certs.Bundle(t.cluster.trusted()...); err != nil {
+			return err
+		}
 	}
-	content := map[string][]byte{lodiav1alpha1.CACertKey: pem}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, t.restartOnChange(name, content), false)
+	if len(pem) > 0 {
+		r.applyBundle(ctx, t, name, pem, t.restartTime(stored, !bytes.Equal(told, pem)))
+	}
 	return nil
 }
 
@@ -558,7 +565,7 @@ func (k kubeconfig) read(s *corev1.Secret) *certs.Certificate {
 func (r *Part) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
 	name := t.secret(k.secret)
 	c, err := r.clientLeaf(t, k.read(t.existing[name]), certs.Profile{CommonName: k.user, Usages: clientAuth})
-	if err != nil {
+	if err != nil || c == nil {
 		return err
 	}
 	cert, err := certs.CertPEM(c.Cert, c.Links...)
@@ -569,7 +576,7 @@ func (r *Part) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
 	if err != nil {
 		return err
 	}
-	ca, err := certs.Bundle(t.cluster.trusted()...)
+	ca, err := certs.Bundle(t.clusterTold()...)
 	if err != nil {
 		return err
 	}

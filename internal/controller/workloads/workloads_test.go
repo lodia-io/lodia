@@ -46,6 +46,7 @@ import (
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
@@ -507,39 +508,59 @@ func TestARenewalOfKonnectivitysCertificateUnderAHoldRollsTheAPIServerAtOnceWher
 	}
 }
 
-const etcdCATime = "lodia.io/etcd-ca-time"
+const secretTimes = "lodia.io/secret-times"
 
-func expectEtcdCATime(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
+func expectSecretTimes(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[lodiav1alpha1.Secret]string {
 	t.Helper()
-	stamp := secretOf(t, cp, lodiav1alpha1.EtcdCASecret).Annotations[lodiav1alpha1.RestartTimeAnnotation]
-	if asked := deployment(t, cp, "kube-apiserver").Spec.Template.Annotations[etcdCATime]; asked != stamp {
-		t.Errorf("an API server waits for the etcd CA of %q, and the Secret has the one of %q", asked, stamp)
+	stamps, want := map[lodiav1alpha1.Secret]string{}, map[string][]string{}
+	for _, b := range []struct {
+		component, flag string
+		secret          lodiav1alpha1.Secret
+	}{
+		{"kube-apiserver", "client-ca-file", lodiav1alpha1.ClientCASecret}, {"kube-apiserver", "etcd-cafile", lodiav1alpha1.EtcdCASecret},
+		{"kube-apiserver", "keys-dir", lodiav1alpha1.ServiceAccountKeysSecret}, {"kube-apiserver", "requestheader-client-ca-file", lodiav1alpha1.FrontProxyCASecret},
+		{"kube-controller-manager", "root-ca-file", lodiav1alpha1.CABundleSecret},
+	} {
+		s := secretOf(t, cp, b.secret)
+		stamps[b.secret] = s.Annotations[lodiav1alpha1.RestartTimeAnnotation]
+		if beside := string(s.Data["restart-time"]); beside != stamps[b.secret] {
+			t.Errorf("%s holds the time %q, and its annotation %q", s.Name, beside, stamps[b.secret])
+		}
+		want[b.component] = append(want[b.component], b.flag+"="+stamps[b.secret])
 	}
-	return stamp
+	for component, want := range want {
+		if asked := deployment(t, cp, component).Spec.Template.Annotations[secretTimes]; asked != strings.Join(want, ",") {
+			t.Errorf("a %s waits for %q, and the Secrets are of %q", component, asked, want)
+		}
+	}
+	return stamps
 }
 
-func TestAnAPIServerWaitsForNoEtcdCALaterThanTheSecrets(t *testing.T) {
+func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBack(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
-	first := secretOf(t, cp, lodiav1alpha1.EtcdCASecret)
-	issued := expectEtcdCATime(t, cp)
-	buildertest.DeleteSecret(t, k8s, cp, first.Name)
-	reconcileThrough(t, cp, unpaused())
-	if lost := expectEtcdCATime(t, cp); lost <= issued {
-		t.Errorf("a Secret that was lost comes back with the time %s, after %s", lost, issued)
-	}
-	restarts := restartTimesOf(t, cp)
-	copied := secretOf(t, cp, lodiav1alpha1.EtcdCASecret)
-	copied.Data, copied.Annotations = first.Data, first.Annotations
-	if err := k8s.Update(t.Context(), copied); err != nil {
-		t.Fatal(err)
-	}
-	reconcileThrough(t, cp, unpaused())
-	if back := expectEtcdCATime(t, cp); back != issued {
-		t.Errorf("a copy that is put back has the time %s, want its own, %s", back, issued)
-	}
-	if after := restartTimesOf(t, cp); after != restarts {
-		t.Errorf("the copy took the restart times from %s to %s", restarts, after)
+	for _, secret := range []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.CABundleSecret} {
+		first := secretOf(t, cp, secret)
+		issued := expectSecretTimes(t, cp)[secret]
+		put := func(at string) {
+			t.Helper()
+			s := secretOf(t, cp, secret)
+			s.Data, s.Annotations = maps.Clone(first.Data), maps.Clone(first.Annotations)
+			s.Data["restart-time"], s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = []byte(at), at
+			if err := k8s.Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			reconcileThrough(t, cp, unpaused())
+			if asked := expectSecretTimes(t, cp)[secret]; asked != at {
+				t.Errorf("a pod waits for %s of %s, want %s", secret, asked, at)
+			}
+		}
+		put(contract.RestartTime(first.Annotations).Add(time.Hour).UTC().Format(time.RFC3339))
+		restarts := restartTimesOf(t, cp)
+		put(issued)
+		if after := restartTimesOf(t, cp); after != restarts {
+			t.Errorf("an older copy of %s took the restart times from %s to %s", secret, restarts, after)
+		}
 	}
 }
 
@@ -552,13 +573,13 @@ func TestAHeldTenantRestartsForItsSecretsAndTakesNothingElseOfTheRelease(t *test
 	held := operatorAt(unpaused(), next)
 	held.Parts.SignerImage, held.Parts.ExecImage = "registry.example/lodia-signer:next", "registry.example/lodia-exec:next"
 	passOf(t, held, cp)
-	expectEtcdCATime(t, cp)
+	expectSecretTimes(t, cp)
 	for component, template := range templatesOf(t, cp) {
 		was, is := before[component].Annotations[lodiav1alpha1.RestartTimeAnnotation], template.Annotations[lodiav1alpha1.RestartTimeAnnotation]
 		if (is > was) != (component != "kube-scheduler") {
 			t.Errorf("under a hold %s went from the restart time %q to %q after new cluster and etcd CAs", component, was, is)
 		}
-		for _, taken := range []string{lodiav1alpha1.RestartTimeAnnotation, etcdCATime} {
+		for _, taken := range []string{lodiav1alpha1.RestartTimeAnnotation, secretTimes} {
 			delete(before[component].Annotations, taken)
 			delete(template.Annotations, taken)
 		}
@@ -1299,6 +1320,38 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 	}
 }
 
+func TestANewTenantWaitsForItsEndpointAgainOnceARefusalIsOver(t *testing.T) {
+	cp := controlPlane(t, loadBalancer())
+	testenv.Eventually(t, func() error {
+		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
+	})
+	pause(t, cp)
+	for _, leader := range []string{"the same operator", "a new one"} {
+		var requests testenv.Requests
+		requests.Answer = func(request string) error {
+			if request == "apply NetworkPolicy dev-kube-apiserver" {
+				return apierrors.NewForbidden(networkingv1.Resource("networkpolicies"), "dev-kube-apiserver", errors.New("denied by a policy"))
+			}
+			return nil
+		}
+		b := operatorAt(requests.Writes(unpaused()), revision)
+		if _, err := reconcile(t, b, cp); !apistatus.Refused(err) {
+			t.Fatalf("a pass whose NetworkPolicy is refused returned %v", err)
+		}
+		if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused); err != nil {
+			t.Error(err)
+		}
+		requests.Answer = nil
+		if leader == "a new one" {
+			b = operatorAt(unpaused(), revision)
+		}
+		passOf(t, b, cp)
+		if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint); err != nil {
+			t.Errorf("once the refusal is over, by %s: %v", leader, err)
+		}
+	}
+}
+
 func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 	ns := namespace(t)
 	binding := refuseScheduler(t, ns)
@@ -1350,12 +1403,9 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		Name: lodiav1alpha1.CABundleSecret.Name("dev"), Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"},
 		OwnerReferences: []metav1.OwnerReference{foreignController()},
 	}}
-	for _, obj := range []client.Object{held, foreign} {
-		if err := k8s.Create(t.Context(), obj); err != nil {
-			t.Fatal(err)
-		}
+	if err := k8s.Create(t.Context(), foreign); err != nil {
+		t.Fatal(err)
 	}
-	markAvailable(t, held)
 	cp := create(t, ns, loadBalancer())
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	testenv.Eventually(t, func() error {
@@ -1382,9 +1432,10 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 			return nil
 		})
 	}
-	if err := k8s.Delete(t.Context(), foreign); err != nil {
+	if err := k8s.Create(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}
+	markAvailable(t, held)
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 2, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
 			"Deployment dev-kube-apiserver is controlled by ControlPlane dev (UID "+string(predecessor)+")"+untilItIsGone)

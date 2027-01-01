@@ -20,14 +20,13 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/sakeys"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
 	nextKey = "next.key"
 	// signingKeyIDAnnotation tells who reads no data of <cp>-sa-keys which key signs.
 	signingKeyIDAnnotation = "lodia.io/signing-key-id"
-	// keySetKept is how long a party outside may go on with a key set that it has read, the max-age of internal/discoveryserver.
-	keySetKept = time.Hour
 	// podTokensRenewed is when each kubelet has renewed the pods' tokens of an hour, the default
 	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/token/token_manager.go#L172-L200).
 	podTokensRenewed = time.Hour
@@ -178,13 +177,13 @@ func (i Issuers) published() []string {
 func (i Issuers) known(s *corev1.Secret, next string, within time.Duration) time.Time {
 	at := settled(s, within)
 	if slices.ContainsFunc(i.Served, stillSigns) {
-		at = settled(s, within+keySetKept)
+		at = settled(s, within+discovery.KeptFor)
 	}
 	if i.Public != nil && stillSigns(*i.Public) {
 		if !slices.Contains(i.published(), next) {
 			return time.Time{}
 		}
-		at = later(at, settled(i.Documents, within+keySetKept))
+		at = later(at, settled(i.Documents, within+discovery.KeptFor))
 	}
 	return at
 }
@@ -225,9 +224,10 @@ func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	if len(next.signed) > 0 {
 		t.wakeAt(next.graceEnd())
 	}
-	annotations := t.restartTime(stored, rec.loses(next))
+	content, annotations := next.content(), t.restartTime(stored, rec.loses(next))
+	content[volumewatch.TimeFile] = []byte(annotations[lodiav1alpha1.RestartTimeAnnotation])
 	annotations[signingKeyIDAnnotation] = next.signing.ID
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, next.content(), nil, annotations, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, annotations, false)
 	return nil
 }
 

@@ -24,6 +24,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 func ofInternalCAs(s *lodiav1alpha1.CredentialRotationSpec) {
@@ -119,7 +120,7 @@ func (w *internalWorld) follow() {
 		if w.late && i > 0 {
 			mounted = older
 		}
-		if w.api[i].stamp.Before(stamp) && w.held != apiServersHeld && string(mounted[contract.RestartTimeKey]) >= asked {
+		if w.api[i].stamp.Before(stamp) && w.held != apiServersHeld && string(mounted[volumewatch.TimeFile]) >= asked {
 			w.api[i].stamp, w.api[i].etcdCA = stamp, mounted
 			w.look("an API server has restarted")
 		}
@@ -526,7 +527,7 @@ func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
 		}
 	}
 	expectGenerations(t, w.cp, 2)
-	if want, message := "etcd's members and the API servers restart until they use the new etcd CA alone; if that takes long, the conditions of ControlPlane dev say why", readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
+	if want, message := "etcd's next certificates wait until a snapshot reaches the bucket, see BackupReady; the present ones end "+stampOf(parseTLS(t, secretOf(t, w.cp, "dev-etcd-server-2")).Cert.NotAfter), readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
 		t.Errorf("the object says %q, want %q", message, want)
 	}
 	w.pass(7)

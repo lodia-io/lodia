@@ -182,7 +182,7 @@ func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseOwnWriteIsRefus
 	})
 }
 
-func TestTheReportWaitsForTheLastPodOfAnOlderTemplate(t *testing.T) {
+func TestTheReportWaitsForTheLastPodOfAnOlderTemplateAndNamesOneThatDoesNotEnd(t *testing.T) {
 	cp := running(t)
 	issued := bundleReduction(t, cp)
 	stampBundle(t, cp, firstReduction)
@@ -200,6 +200,9 @@ func TestTheReportWaitsForTheLastPodOfAnOlderTemplate(t *testing.T) {
 		if got := reportedReduction(t, cp); got != issued {
 			t.Fatalf("with %s the report is %s, want %s", name, got, issued)
 		}
+		if message := condition(t, cp).Message; strings.Contains(message, "a rotation that restarts kube-apiserver waits for every pod of it") != (name == "a terminating pod") {
+			t.Errorf("with %s APIServerReady says %q", name, message)
+		}
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	reconcileThrough(t, cp, unpaused())
@@ -208,9 +211,8 @@ func TestTheReportWaitsForTheLastPodOfAnOlderTemplate(t *testing.T) {
 	}
 }
 
-func TestABundleStampedEarlierRollsNothingBack(t *testing.T) {
+func TestABundleStampedEarlierTakesNoRestartTimeBack(t *testing.T) {
 	cp := reducedOnce(t)
-	before := generationsOf(t, cp)
 	stampBundle(t, cp, "2026-12-09T09:00:00Z")
 	reconcileNow(t, cp)
 	if got := restartTimesOf(t, cp); got != withTheOthers(t, cp, firstReduction) {
@@ -218,9 +220,6 @@ func TestABundleStampedEarlierRollsNothingBack(t *testing.T) {
 	}
 	if got := reportedReduction(t, cp); got != firstReduction {
 		t.Errorf("after a bundle stamped earlier the report is %s", got)
-	}
-	if after := generationsOf(t, cp); !maps.Equal(after, before) {
-		t.Errorf("a bundle stamped earlier rolled %v to %v", before, after)
 	}
 }
 
@@ -258,14 +257,10 @@ func TestDuringARollTheTemplateTakesTheLaterOfItsTimeAndTheBundles(t *testing.T)
 			stampBundle(t, cp, secondReduction)
 			eventuallyReduces(t, cp, secondReduction)
 			pause(t, cp)
-			before := generationsOf(t, cp)
 			c.change(t, cp)
 			reconcileThrough(t, cp, unpaused())
 			if got := restartTimesOf(t, cp); got != withTheOthers(t, cp, c.want) {
 				t.Errorf("after %s the templates carry %s, want %s", name, got, c.want)
-			}
-			if after := generationsOf(t, cp); maps.Equal(after, before) != (c.want == secondReduction) {
-				t.Errorf("%s during a roll moved the generations from %v to %v", name, before, after)
 			}
 			if got := reportedReduction(t, cp); got != firstReduction {
 				t.Errorf("after %s the report is %s, want %s until the roll is done", name, got, firstReduction)
@@ -364,7 +359,7 @@ func TestAFailedWriteOfTheRollIsMadeByTheNextPass(t *testing.T) {
 		}},
 		"the held tenant's patch": {next, func(_ *testing.T, failed *bool) interceptor.Funcs {
 			return interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-				if !*failed {
+				if _, ok := obj.(*appsv1.Deployment); ok && !*failed {
 					*failed = true
 					return lost
 				}

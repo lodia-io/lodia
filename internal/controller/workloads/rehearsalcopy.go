@@ -22,6 +22,7 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/goruntime"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -49,13 +50,15 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	api.VolumeMounts = slices.DeleteFunc(api.VolumeMounts, func(m corev1.VolumeMount) bool {
 		return slices.Contains([]string{"etcd-ca", "etcd-client", "audit-log", waitVolume}, m.Name)
 	})
-	api.Env = slices.DeleteFunc(api.Env, func(e corev1.EnvVar) bool { return e.Name == contract.EtcdCATimeEnv })
+	asked := func(e corev1.EnvVar) bool { return e.Name == volumewatch.TimesEnv }
+	api.Env = slices.DeleteFunc(api.Env, asked)
 	api.ReadinessProbe = readinessProbe(contract.APIServerReadyPath, intstr.FromString("https"))
 	api.LivenessProbe, api.StartupProbe, api.Lifecycle = nil, nil, nil
 	api.TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
 	pod.Containers = []corev1.Container{api}
 
 	signer := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "lodia-signer" })]
+	signer.Env = slices.DeleteFunc(signer.Env, asked)
 	pod.InitContainers = []corev1.Container{copySnapshot(cp.Name, etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
 	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "audit-log", waitVolume}
 	pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return slices.Contains(dropped, v.Name) })

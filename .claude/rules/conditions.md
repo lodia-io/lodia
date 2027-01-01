@@ -22,6 +22,7 @@ paths:
   While a condition of its is not True or names a refusal (`contract.Refusals`), it sends, after the pass's last write, the grant's writes under that condition by dry run (`Pass.Try`), but for the request to etcd-druid, and runs Lodia's own checks on that render.
   A dry run refused is `Refused`, which holds every grant, and one that a webhook of the management cluster does not support (`apistatus.DryRunUnsupported`) is `RefusedBeforeHold`, which is granted in the window.
   A refusal that the pass meets itself, of a creation or of another owner's object, keeps its own reason and comes first.
+  A pass of the builder that is not held and waits, as for a lost key, tries what it only looked at, and that only while a refusal is on record or stands against the object; a webhook that supports no dry run leaves what stood before it.
 - `internal/objectwrite` keeps the last verdict on each object, by the write or the dry run, until the object is answered otherwise or rendered no more (`Pass.Refusals`).
   A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition, or until the count turns the status.
   A pass that could not look for the credentials of a class leaves theirs, too.

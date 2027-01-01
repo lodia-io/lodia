@@ -32,7 +32,7 @@ kubectl -n team-a get events --field-selector type=Warning
   `APIServerReady` quotes the first refusal, and only the events, as `FailedCreate`, have the newest one and those of etcd.
 - **`Pending`**: it waits for room, its disk or another node.
   A highly available cluster needs three.
-- **`CrashLoopBackOff`**: most often a flag or a feature gate is wrong.
+- **`CrashLoopBackOff`**: most often a flag or feature gate is wrong.
   The log of the last run says which:
 
     ```sh
@@ -43,7 +43,7 @@ kubectl -n team-a get events --field-selector type=Warning
   `kubectl -n team-a get componentcredentials` says why.
 - **`OOMKilled`**: [raise the memory limit](../guides/components.md#memory-and-cpu).
 - **An API server in `Init`**, normal for up to a minute: it waits for the agents on the nodes.
-- **An API server or a scheduler that logs `waiting`**: look first at what it waits `for`.
+- **An API server or scheduler that logs `waiting`**: look first at what it waits `for`.
   If that is ready, the `error` beside it says what is wrong.
 - **An etcd pod**: look into its containers `etcd` and `backup-restore`, and then at etcd-druid's `status.lastErrors`:
 
@@ -77,7 +77,7 @@ kubectl -n envoy-gateway-system port-forward <Envoy's pod> 19001 > port-forward.
 curl -s --retry 5 --retry-connrefused localhost:19001/stats/prometheus | grep 'upstream_cx_overflow.*team-a/prod-eu-'
 ```
 
-Then stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/), and restart the Envoy if it goes on.
+Stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/), and restart the Envoy if it goes on.
 
 ## `logs` and `exec` do not work
 
@@ -102,9 +102,9 @@ On every node, put the one from `status.endpoint.apiServer` into `server` in `/e
 
 ## A node of the management cluster is lost
 
-API servers, controller managers and schedulers start on another node after a minute.
-Pods of the lost one stay `Terminating`, and etcd's hold their disks.
-Once the machine is off for sure, let them go:
+API servers, controller managers and schedulers start elsewhere after a minute.
+Pods of the lost one stay `Terminating`: etcd's hold their disks, the others any [rotation](../guides/rotate-credentials.md) that restarts them.
+Once the machine is surely off, let them go:
 
 ```sh
 kubectl taint node <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute

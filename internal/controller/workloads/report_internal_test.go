@@ -5,6 +5,7 @@ package workloads
 
 import (
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,6 +187,42 @@ func TestAReportedRestartStaysWithoutAPodAndIsNeverTakenBack(t *testing.T) {
 			}
 			if got := rolledOut(d, controllerManager, previous, reported).RestartTime; (got == nil) != c.want.IsZero() || got != nil && !got.Time.Equal(c.want) {
 				t.Errorf("restartTime is %v, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+func TestARestartThatWaitsForAPodPastItsTimeToEndSaysSo(t *testing.T) {
+	before, asked := reported.Add(-2*time.Hour), reported.Add(-time.Hour)
+	whole := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+	for _, c := range []struct {
+		name        string
+		component   string
+		terminating int32
+		ago         time.Duration
+		restarted   time.Time
+		want        string
+	}{
+		{"a pod of the API server that began to terminate three minutes ago", apiServer, 1, 3 * time.Minute, before,
+			"a rotation that restarts kube-apiserver waits for every pod of it, and pods of an older template still terminate (1): if their node is lost, see https://docs.lodia.io/operate/troubleshooting/#a-node-of-the-management-cluster-is-lost"},
+		{"one of the controller manager", controllerManager, 1, 3 * time.Minute, before,
+			"a rotation that restarts kube-controller-manager waits for every pod of it, and pods of an older template still terminate (1): if their node is lost, see https://docs.lodia.io/operate/troubleshooting/#a-node-of-the-management-cluster-is-lost"},
+		{"one of the scheduler", scheduler, 1, 3 * time.Minute, before, ""},
+		{"a pod that began a minute ago", apiServer, 1, time.Minute, before, ""},
+		{"a pod that a drain evicts while no restart waits", apiServer, 1, 3 * time.Minute, asked, ""},
+		{"no pod that terminates", apiServer, 0, 3 * time.Minute, before, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := deploymentOf(c.component, "registry.k8s.io/"+c.component+":v1.38.1", 1, progressed(whole, c.terminating, c.ago))
+			d.Spec.Template.Annotations = map[string]string{lodiav1alpha1.RestartTimeAnnotation: asked.Format(time.RFC3339)}
+			status := &lodiav1alpha1.ComponentsStatus{}
+			slot(status, c.component).RestartTime = &metav1.Time{Time: c.restarted}
+			var got []string
+			for _, note := range lingering(map[string]*appsv1.Deployment{c.component: d}, status, reported) {
+				got = append(got, note.Message)
+			}
+			if strings.Join(got, "; ") != c.want {
+				t.Errorf("the notes are %q, want %q", got, c.want)
 			}
 		})
 	}
