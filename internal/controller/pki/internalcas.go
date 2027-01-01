@@ -123,7 +123,6 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 		if leaf, err = rec.own.Issue(c.profile, t.now, r.LeafLifetime); err != nil {
 			return err
 		}
-		t.wakeAt(certs.RenewalTime(leaf.Cert))
 	}
 	content, err := tlsContent(leaf, leaf.Links...)
 	if err != nil {

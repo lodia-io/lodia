@@ -94,8 +94,6 @@ type tenant struct {
 	// newTime is what the run gives to each of timed that needs a new one.
 	newTime time.Time
 	seen    Seen
-	// issuersCount says that the run has gone by the issuers.
-	issuersCount bool
 	// queues are the objects of each credential, and lost says what a person can do about one that is lost.
 	queues           map[lodiav1alpha1.RotationCredential]queue
 	lost             map[lodiav1alpha1.RotationCredential]string
@@ -382,15 +380,6 @@ func (t *tenant) restartTime(stored *corev1.Secret, restarts bool) map[string]st
 	return map[string]string{lodiav1alpha1.RestartTimeAnnotation: value}
 }
 
-// restartOnChange is restartTime for a Secret whose every change restarts a component, and nil for one that is not among timed.
-func (t *tenant) restartOnChange(name string, content map[string][]byte) map[string]string {
-	if !slices.ContainsFunc(timed, func(s lodiav1alpha1.Secret) bool { return t.secret(s) == name }) {
-		return nil
-	}
-	stored := t.existing[name]
-	return t.restartTime(stored, stored != nil && !maps.EqualFunc(stored.Data, content, bytes.Equal))
-}
-
 // reduces says whether a bundle loses a CA once the run writes kept, expired or not, but for those in past, which have outlived all that they signed
 // (docs/decisions/trust-ends-with-a-restart.md).
 func (t *tenant) reduces(kept, past set) bool {
@@ -606,18 +595,18 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// remove says whether s is gone: only then may the run forget it. After a failed write it deletes nothing.
-func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
+// remove deletes nothing after a failed write.
+func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) {
 	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
-		return false
+		return
 	}
 	err := consistency.Locked(r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},
 		client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion}))
 	if client.IgnoreNotFound(err) != nil {
 		t.writeErr = fmt.Errorf("delete Secret %s: %w", s.Name, err)
-		return false
+		return
 	}
-	return true
+	delete(t.existing, s.Name)
 }
 
 func (t *tenant) secret(s lodiav1alpha1.Secret) string {

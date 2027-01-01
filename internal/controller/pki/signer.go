@@ -16,7 +16,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 )
 
-// The keys of the signer that waits.
+// The keys of what waits to sign: the kubelet signer, and of the ServiceAccount key the second alone.
 const (
 	nextCertKey = "next.crt"
 	nextKeyKey  = "next.key"

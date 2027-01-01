@@ -125,8 +125,8 @@ func (rec record) graceEnd() time.Time {
 
 // lower counts while the rotation is under way: after that the grace says when it ended.
 func (rec *record) lower(grace *int64) {
-	if len(rec.replaced) > 0 && rec.grace != nil && grace != nil && *grace < *rec.grace {
-		rec.grace = grace
+	if len(rec.replaced) > 0 && rec.grace != nil {
+		rec.grace = shorter(rec.grace, grace)
 	}
 }
 

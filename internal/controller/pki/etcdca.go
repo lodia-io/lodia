@@ -226,9 +226,7 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 			continue
 		}
 		for _, role := range contract.EtcdCertificateRoles() {
-			if name := t.etcdName(role, g); r.remove(ctx, t, t.existing[name]) {
-				delete(t.existing, name)
-			}
+			r.remove(ctx, t, t.existing[t.etcdName(role, g)])
 		}
 	}
 	return nil

@@ -197,9 +197,9 @@ func (t *tenant) clusterRecord() record {
 func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) error {
 	name, ca := t.secret(l.secret), t.cluster.own
 	stored := t.existing[name]
-	leaf, err := certs.Parse(data(stored, lodiav1alpha1.TLSCertKey), data(stored, lodiav1alpha1.TLSPrivateKeyKey))
+	kept, err := certs.Parse(data(stored, lodiav1alpha1.TLSCertKey), data(stored, lodiav1alpha1.TLSPrivateKeyKey))
 	// One that is lost was of the CA before, if there is any.
-	ofOwn := len(t.cluster.replaced) == 0
+	leaf, ofOwn := kept, len(t.cluster.replaced) == 0
 	if err == nil {
 		ofOwn = signedBy(leaf.Cert, ca.Cert)
 	}
@@ -212,18 +212,15 @@ func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) e
 		if leaf, err = ca.Issue(l.profile, t.now, r.LeafLifetime); err != nil {
 			return err
 		}
-		t.wakeAt(certs.RenewalTime(leaf.Cert))
 	}
 	content, err := tlsContent(leaf, leaf.Links...)
 	if err != nil {
 		return err
 	}
+	// Whoever trusts only an older CA is refused from now on, and not once its connection breaks.
+	refuses := l.secret == lodiav1alpha1.APIServerServingSecret && !ofOwn && len(ca.Links) == 0
 	var annotations map[string]string
-	switch {
-	case l.secret != lodiav1alpha1.APIServerServingSecret:
-		annotations = t.restartOnChange(name, content)
-	case !ofOwn && len(ca.Links) == 0 && signedBy(leaf.Cert, ca.Cert):
-		// Whoever trusts only an older CA is refused from now on, and not once its connection breaks.
+	if leaf != kept && (refuses || l.secret == lodiav1alpha1.KonnectivityServerSecret) {
 		annotations = t.restartTime(stored, true)
 	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, annotations)

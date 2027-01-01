@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	nextKey = "next.key"
 	// signingKeyIDAnnotation tells who reads no data of <cp>-sa-keys which key signs.
 	signingKeyIDAnnotation = "lodia.io/signing-key-id"
 	// keySetKept is how long a party outside may go on with a key set that it has read, the max-age of internal/discoveryserver.
@@ -78,7 +77,7 @@ func readKeys(s *corev1.Secret) keyRecord {
 		return keyRecord{}
 	}
 	rec := keyRecord{record: readAsked(s), signing: &keyPair{Key: set.SigningKey, private: s.Data[lodiav1alpha1.SigningKeyKey]}}
-	if private := s.Data[nextKey]; private != nil {
+	if private := s.Data[nextKeyKey]; private != nil {
 		if rec.next, err = readKeyPair(private); err != nil {
 			return keyRecord{}
 		}
@@ -101,7 +100,7 @@ func (rec keyRecord) content() map[string][]byte {
 	content := rec.asked()
 	content[lodiav1alpha1.SigningKeyKey] = rec.signing.private
 	if rec.next != nil {
-		content[nextKey] = rec.next.private
+		content[nextKeyKey] = rec.next.private
 	}
 	for _, k := range rec.published() {
 		content["verify-"+k.ID+".pub"] = pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: k.PKIX})
@@ -190,11 +189,6 @@ func (i Issuers) known(s *corev1.Secret, next string, within time.Duration) time
 	return at
 }
 
-func (t *tenant) issuers() Issuers {
-	t.issuersCount = true
-	return t.seen.Issuers
-}
-
 // serviceAccountKey takes the record of the ServiceAccount key a step on.
 // It makes another in the place of a lost one only for an object with ifLost Replace
 // (docs/decisions/lost-keys-are-put-back.md).
@@ -204,7 +198,7 @@ func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	rec, q := readKeys(stored), t.queues[lodiav1alpha1.RotationCredentialServiceAccountKey]
 	facts := keyFacts{open: q.open != "", lowest: q.lowest}
 	if rec.next != nil {
-		known := t.issuers().known(stored, rec.next.ID, r.SignerPropagation)
+		known := t.seen.Issuers.known(stored, rec.next.ID, r.SignerPropagation)
 		t.wakeAt(known)
 		facts.known = come(known, t.now)
 	}
@@ -232,7 +226,7 @@ func (t *tenant) keyStands() (record, bool) {
 }
 
 func (r *Part) keyWaits(t *tenant) (reason, message string) {
-	name, issuers := t.secret(lodiav1alpha1.ServiceAccountKeysSecret), t.issuers()
+	name, issuers := t.secret(lodiav1alpha1.ServiceAccountKeysSecret), t.seen.Issuers
 	stored := t.existing[name]
 	left := readKeys(stored)
 	var served, serving []string

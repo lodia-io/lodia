@@ -239,9 +239,6 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		}, true},
 		{"the public documents while the next key has no object", ofNextKey, documented(ofNextKey), true},
 		{"the public documents once the new key is alone", ofLastKey, documented(ofLastKey), true},
-		{"the ServiceAccount issuers while no key is rotated", ofRestored, func(*testing.T, *lodiav1alpha1.ControlPlane) {
-			ofRestored.seen.Served = issuers("https://id.example")
-		}, false},
 		{"the version that the API server runs", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1"}), true},
 		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},
 		{"the time that the controller manager restarted for", ofPlain, component("controllerManager", map[string]any{"restartTime": "2026-01-01T00:00:00Z"}), true},
