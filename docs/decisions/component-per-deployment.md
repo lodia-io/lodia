@@ -26,7 +26,7 @@ In the component's own container that program waits, and then becomes the compon
   Two replicas and a PodDisruptionBudget keep it up while a node is drained, too.
 - A renewed serving certificate needs no rollout, since kube-apiserver reloads the file.
   konnectivity-server reloads its own [from v0.37.3 on](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.3/cmd/server/app/options/options.go#L179).
-  An earlier one, that of Kubernetes 1.35 and 1.36 or of a pin, does not, so a renewal rolls the pod (`todo.md`).
+  An earlier one, that of Kubernetes 1.36 or of a pin, does not, so a renewal rolls the pod (`todo.md`).
 - A scheduler that starts before its API server asks again at growing intervals, of up to a minute ([reflector.go](https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68)).
   It works only once every one of its informers has got through.
   It also exits when it loses its Lease ([server.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-scheduler/app/server.go#L334-L345)), so an API server that is away for more than ten seconds has it start again.
@@ -40,7 +40,7 @@ In the component's own container that program waits, and then becomes the compon
 - **konnectivity-server in a Deployment of its own:** the API server would need TLS to it and one more hop, where a socket does.
 - **The scheduler's wait in an init container,** as [HyperShift](https://github.com/openshift/hypershift/blob/0a5e8e3d597e98413099a62238ec8e5948fe9fef/control-plane-operator/controllers/hostedcontrolplane/v2/kube_scheduler/component.go) has it: it runs once for a pod, and not when the container starts again.
 - **A bound on that wait:** kube-scheduler can do nothing without its API server.
-- **The container restart rule `RestartAllContainers`,** which would run an init container again: it is off in [Kubernetes 1.35](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/features/kube_features.go#L2088-L2091), which a management cluster may run.
+- **The container restart rule `RestartAllContainers`,** which would run an init container again: a kubelet may be [older than 1.36](https://kubernetes.io/releases/version-skew-policy/#kubelet), where it is [off](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/features/kube_features.go#L2088-L2091).
 - **`lodia-exec` from an [image volume](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/),** with no init container: the container runtime has to support it too, and Lodia does not ask for one that does.
 - **The same wait for the controller manager:** it asks for its Lease every two to four and a half seconds, and starts its informers only once it leads.
   It led 0.2 to 3.8 s after an API server that came 42 s late, and 0.4 s after it behind the wait.

@@ -8,7 +8,7 @@ Decided 2026-12-22.
   From then on the pass decides by the cache, but for [the builder's status](one-controller-builds-a-control-plane.md).
   Until then it is put off by 100 ms, and after ten seconds each try is an error that names the kind.
 - **The record is one version for each kind:** the highest seen past the cache, to which the kind's informer has to come.
-  Versions of one resource compare from Kubernetes v1.35, the oldest management cluster that Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
+  Versions of one resource compare on every management cluster that Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
 - **An object that the cache does not take does not count**, since no event would tell of it: a Secret without Lodia's label, a component's Pod.
 - **The record goes by the tenant's name, not its UID**, so a new tenant waits for what was seen of the one before it.
 - **A write without an answer may have landed.**

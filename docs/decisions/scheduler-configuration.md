@@ -25,7 +25,7 @@ Decided 2026-12-07.
 ## Rejected
 
 - **Upstream's Go types for the file:** they write fields that an older minor does not know, and kube-scheduler decodes strictly ([scheme.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/apis/config/scheme/scheme.go#L32)).
-- **`RequestedToCapacityRatio`:** EKS leaves it out, and kube-scheduler 1.35 panics on it when its shape is missing ([fit.go](https://github.com/kubernetes/kubernetes/blob/v1.35.11/pkg/scheduler/framework/plugins/noderesources/fit.go#L85)).
+- **`RequestedToCapacityRatio`:** EKS leaves it out, and it needs [a shape](https://github.com/kubernetes/kubernetes/blob/v1.36.8/pkg/scheduler/apis/config/validation/validation_pluginargs.go#L324), which would be one more field.
 - **A new ConfigMap for each content:** the builder would have to sweep those that no template uses any more.
   The file is replaced in place, and its hash in the pod template rolls the scheduler.
 - **Packing the replicas of one workload:** that takes other fields of the scheduler, each to be added when a platform asks for it.
