@@ -283,15 +283,11 @@ func (s *situation) write(ctx context.Context, c client.Client, namespace, cp st
 	if err := records.Write(written); err != nil {
 		return err
 	}
-	if err := record(ctx, c, written, scaled); err != nil {
+	if err := record(ctx, c, written, scaled); err != nil || s.unobserved {
 		return err
 	}
 	before := written.DeepCopy()
-	if s.unobserved {
-		written.Status.ObservedGeneration = min(written.Status.ObservedGeneration, written.Generation-1)
-	} else {
-		written.Status = counted(written, revision, pods)
-	}
+	written.Status = counted(written, revision, pods)
 	return report(ctx, c, written, before)
 }
 
@@ -306,16 +302,23 @@ func controlPlaneOf(set *appsv1.StatefulSet, cp string) *metav1.OwnerReference {
 
 // possible refuses options that no cluster could show, or that would read as something else than they are named.
 func (s *situation) possible(set *appsv1.StatefulSet, records etcd.Records, wanted int32) error {
-	for ordinal := range s.members {
-		if ordinal >= int(wanted) {
+	for ordinal, m := range s.members {
+		switch pod := set.Name + "-" + strconv.Itoa(ordinal); {
+		case ordinal >= int(wanted):
 			return fmt.Errorf("StatefulSet %s has no member %d: %d are wanted", set.Name, ordinal, wanted)
+		case m.unscheduled != "" && (m.down || m.waiting != nil || m.ended != nil):
+			return fmt.Errorf("no node takes Pod %s, so it has no container that runs, waits or has ended", pod)
+		case m.down && m.waiting != nil:
+			return fmt.Errorf("the container of Pod %s waits, so it has no etcd that could be down", pod)
+		case m.waiting != nil && m.waiting.Reason == "CrashLoopBackOff" && m.ended == nil:
+			return fmt.Errorf("the container of Pod %s waits for its next start, and has not ended: add Ended", pod)
 		}
 	}
 	switch {
 	case s.quorumLost && records.Formed == nil:
 		return fmt.Errorf("StatefulSet %s has no etcd cluster on record that could lose its quorum: serve it first", set.Name)
-	case s.unobserved && set.Generation == 1 && set.Status.ObservedGeneration == 1:
-		return fmt.Errorf("StatefulSet %s has had one generation, and the status before it counts nothing: change its spec first", set.Name)
+	case s.unobserved && set.Status.ObservedGeneration == set.Generation:
+		return fmt.Errorf("the status of StatefulSet %s is of its newest generation: change its spec first", set.Name)
 	}
 	return nil
 }
@@ -346,6 +349,9 @@ func (s *situation) look(ctx context.Context, c client.Client, set *appsv1.State
 		m.votes = m.votes || m.serves
 		m.answers = m.answers && m.votes
 		answered = answered || m.answers
+		if m.serves && m.says != "" {
+			return 0, fmt.Errorf("member %d of StatefulSet %s serves, and etcd-says has no line on such a one", i, set.Name)
+		}
 	}
 	if s.full && !answered {
 		return 0, fmt.Errorf("no member of StatefulSet %s answers and could name an alarm", set.Name)

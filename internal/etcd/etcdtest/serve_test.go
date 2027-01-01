@@ -338,20 +338,27 @@ func TestWhatNoClusterCouldShowIsRefusedBeforeAnyWrite(t *testing.T) {
 		n.changesTheTemplate()
 		n.serve(etcdtest.Rolling(0, 1))
 	}
+	ended := etcdtest.Ended(0, corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"})
 	for name, c := range map[string]struct {
 		members int32
 		before  func(*tenant)
 		options []etcdtest.Option
 		says    string
 	}{
-		"a quorum lost before a cluster":                 {3, nil, []etcdtest.Option{etcdtest.QuorumLost()}, "no etcd cluster on record"},
-		"an alarm that no member names":                  {1, served, []etcdtest.Option{etcdtest.Full(), etcdtest.Down(0)}, "could name an alarm"},
-		"an alarm of members that have not joined":       {3, nil, []etcdtest.Option{etcdtest.Full(), etcdtest.Down(0)}, "could name an alarm"},
-		"a member beyond those wanted":                   {1, served, []etcdtest.Option{etcdtest.Down(1)}, "has no member 1"},
-		"a roll without a template before":               {1, served, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
-		"a roll that takes a pod back":                   {3, rolls, []etcdtest.Option{etcdtest.Rolling(1, 2)}, "no Pod dev-etcd-2 stands so"},
-		"a pod of a template before that never was made": {3, nil, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
-		"a status before the only generation":            {1, served, []etcdtest.Option{etcdtest.Unobserved()}, "has had one generation"},
+		"a quorum lost before a cluster":                           {3, nil, []etcdtest.Option{etcdtest.QuorumLost()}, "no etcd cluster on record"},
+		"an alarm that no member names":                            {1, served, []etcdtest.Option{etcdtest.Full(), etcdtest.Down(0)}, "could name an alarm"},
+		"an alarm of members that have not joined":                 {3, nil, []etcdtest.Option{etcdtest.Full(), etcdtest.Down(0)}, "could name an alarm"},
+		"a member beyond those wanted":                             {1, served, []etcdtest.Option{etcdtest.Down(1)}, "has no member 1"},
+		"a roll without a template before":                         {1, served, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
+		"a roll that takes a pod back":                             {3, rolls, []etcdtest.Option{etcdtest.Rolling(1, 2)}, "no Pod dev-etcd-2 stands so"},
+		"a pod of a template before that never was made":           {3, nil, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
+		"a status before the newest generation, which it has seen": {3, served, []etcdtest.Option{etcdtest.Unobserved()}, "is of its newest generation"},
+		"a loop of a container that never ended":                   {1, served, []etcdtest.Option{etcdtest.Waiting(0, "CrashLoopBackOff", "back-off 10s")}, "has not ended"},
+		"a line on a member that serves":                           {1, served, []etcdtest.Option{etcdtest.Says(0, "its etcd does not answer")}, "member 0 of StatefulSet dev-etcd serves"},
+		"a pod without a node whose etcd is down":                  {1, served, []etcdtest.Option{etcdtest.Unscheduled(0, "no node"), etcdtest.Down(0)}, "no node takes Pod dev-etcd-0"},
+		"a pod without a node whose container waits":               {1, served, []etcdtest.Option{etcdtest.Unscheduled(0, "no node"), etcdtest.Waiting(0, "ErrImagePull", "no image")}, "no node takes Pod dev-etcd-0"},
+		"a pod without a node whose container ended":               {1, served, []etcdtest.Option{etcdtest.Unscheduled(0, "no node"), ended}, "no node takes Pod dev-etcd-0"},
+		"an etcd that is down in a container that waits":           {1, served, []etcdtest.Option{etcdtest.Waiting(0, "ErrImagePull", "no image"), etcdtest.Down(0)}, "the container of Pod dev-etcd-0 waits"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -369,6 +376,19 @@ func TestWhatNoClusterCouldShowIsRefusedBeforeAnyWrite(t *testing.T) {
 				t.Errorf("before the refusal it sends %q", requests)
 			}
 		})
+	}
+}
+
+func TestAStatusBehindItsGenerationStaysAsItWas(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t, 3)
+	n.apply()
+	n.serve()
+	before := n.set().Status
+	n.changesTheTemplate()
+	n.serve(etcdtest.Unobserved(), etcdtest.Down(1))
+	if diff := cmp.Diff(before, n.set().Status); diff != "" {
+		t.Errorf("before the newest generation is observed the status changes:\n%s", diff)
 	}
 }
 
