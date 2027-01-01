@@ -43,6 +43,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -329,6 +330,11 @@ func askEtcd(ctx context.Context, flags map[string]string, server string) error 
 	defer func() { _ = etcd.Close() }()
 	_, err = etcd.Get(ctx, "/registry/health")
 	cause := status.Convert(err).Message()
+	// etcd may end the read first, by the same deadline, and then gRPC's code alone names it
+	// (https://github.com/grpc/grpc-go/blob/v1.86.0/internal/transport/http2_client.go#L1326-L1332).
+	if errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded {
+		cause = "timed out"
+	}
 	switch {
 	case err == nil:
 		return nil

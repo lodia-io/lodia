@@ -1080,14 +1080,15 @@ func TestWaitEtcdRunsItsCommandOnceAndOnTheFirstAnswerOfAnyMember(t *testing.T) 
 
 func TestWaitEtcdSaysOnceWhyEachMemberHoldsItBackAndEndsOnceItIsTold(t *testing.T) {
 	log, ran := inFakeTime(t, 5*time.Minute+waitEvery/2, func(t *testing.T) map[string]dial {
-		return map[string]dial{"learner": reading(t, learning), "refusing": refusing}
+		return map[string]dial{"learner": reading(t, learning), "mute": reading(t, mute), "refusing": refusing}
 	})
-	if lines := strings.Count(log, "\n"); len(ran) > 0 || lines != 2 {
+	if lines := strings.Count(log, "\n"); len(ran) > 0 || lines != 3 {
 		t.Errorf("wait-etcd ran its command after %s and logged %d lines in five minutes, want never and one for each member: %s", ran, lines, log)
 	}
 	for _, want := range []string{
 		`"error":"read through the quorum of http://learner: etcdserver: rpc not supported for learner"`,
 		`"error":"connect to http://refusing: connection error: desc = \"transport: Error while dialing: connection refused\""`,
+		`"error":"read through the quorum of http://mute: timed out"`,
 	} {
 		if !strings.Contains(log, want) {
 			t.Errorf("wait-etcd logged %s, want %s in it", log, want)
