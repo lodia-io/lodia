@@ -62,6 +62,7 @@ func TestAnEtcdIsAtRestOnlyWhileEveryMemberServesTheClusterOnRecord(t *testing.T
 		{"a pod is of an older template", true, []etcdtest.Option{etcdtest.Rolling(1)}, nil, members, "2 pods on revision"},
 		{"the status is behind the spec", false, nil, func(_ *testing.T, set *appsv1.StatefulSet) { set.Generation++ }, members, "generation 1 observed 0"},
 		{"no cluster is on record", false, nil, record(func(r *etcd.Records) { r.Formed = nil }), members, "no cluster is on record"},
+		{"the record cannot be read", false, nil, func(_ *testing.T, set *appsv1.StatefulSet) { set.Annotations[lodiav1alpha1.EtcdFormedAnnotation] = "{" }, members, lodiav1alpha1.EtcdFormedAnnotation},
 		{"no birth is on record", false, nil, record(func(r *etcd.Records) { r.Born = nil }), members, "no cluster is on record"},
 		{"another cluster answers", false, nil, record(func(r *etcd.Records) { r.Says.Cluster = new(r.Formed.Cluster + 1) }), members, "another cluster answers"},
 		{"the members' controller waits", false, nil, record(func(r *etcd.Records) { r.Says.Waits = "a person" }), members, "waits: StatefulSet"},

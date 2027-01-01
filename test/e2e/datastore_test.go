@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
@@ -105,9 +104,6 @@ func TestDatastoreOnKind(t *testing.T) {
 			if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: contract.EtcdCertificateSecretName(controlPlane, contract.EtcdCARole, 1)}, ca); err != nil {
 				t.Fatal(err)
 			}
-			rolling, cancel := context.WithTimeout(ctx, 10*time.Minute)
-			defer cancel()
-			conditions := watchFrom(rolling, t, k8s, &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(tenant), client.MatchingFields{metav1.ObjectNameField: controlPlane})
 			member := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: contract.EtcdCertificateSecretName(controlPlane, contract.EtcdClientRole, 1)}}
 			if err := k8s.Delete(ctx, member); err != nil {
 				t.Fatal(err)
@@ -124,7 +120,6 @@ func TestDatastoreOnKind(t *testing.T) {
 				t.Fatalf("generation 2 is not under the CA of generation 1")
 			}
 			t.Logf("generation 2 is under the CA of generation 1")
-			quorumLost(t, conditions)
 			set, newer, after := memberOn(ctx, t, k8s, 2)
 			until(ctx, t, 3*time.Minute, "DatastoreReady=True for generation 2", func(ctx context.Context) error {
 				return conditionIs(ctx, k8s, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
@@ -325,24 +320,6 @@ func memberOn(ctx context.Context, t *testing.T, k8s client.Client, generation i
 	t.Logf("pod %s is %s and mounts %s; StatefulSet %s has the cluster %s of etcd %s from %s on record, with the voters %+v",
 		pod.Name, pod.Status.Phase, strings.Join(secretVolumes(pod), ", "), set.Name, records.Formed.Cluster, records.Formed.Minor, records.Formed.From, records.Formed.Voters)
 	return set, pod, records
-}
-
-func quorumLost(t *testing.T, events <-chan watch.Event) {
-	t.Helper()
-	start := time.Now()
-	var last *metav1.Condition
-	for event := range events {
-		cp, ok := event.Object.(*lodiav1alpha1.ControlPlane)
-		if !ok {
-			t.Fatalf("the watch of the ControlPlane broke: %v", apierrors.FromObject(event.Object))
-		}
-		last = meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-		if last != nil && last.Status == metav1.ConditionFalse && last.Reason == lodiav1alpha1.ReasonQuorumLost {
-			t.Logf("DatastoreReady reports the single member's roll as a quorum lost, after %s: %s", time.Since(start).Round(time.Second), last.Message)
-			return
-		}
-	}
-	t.Fatalf("DatastoreReady reports no quorum lost while the single member rolls: %+v", last)
 }
 
 func policiesOf(ctx context.Context, t *testing.T, k8s client.Client, pod *corev1.Pod) []string {

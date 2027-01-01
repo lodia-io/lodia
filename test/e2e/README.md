@@ -127,7 +127,7 @@ For now:
   It is answered 500, since an etcd whose gRPC shares a port with HTTP ends calls without a status when it stops ([`loops.go`](loops.go)).
   Lodia's etcd gives gRPC a port of its own, so the first run of G2 on it shows whether this can go.
 - **`nightly-ha`: `Ready` may drop while high availability is taken away.**
-  The template of etcd's pods names its members, so the last one then restarts.
+  The template of etcd's pods follows the availability, so the last one then restarts.
 - **`nightly-last-release`: it skips itself while the newest release is the one that the test names as broken on purpose.**
   Until the API is frozen a change [may break](../../docs/reference/versions.md#the-api) tenants, but a release waits until the test runs again.
 

@@ -56,12 +56,17 @@ func egressHolds(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s cli
 	apiServer := probe(ctx, t, cfg, k8s, apiServerPod(ctx, t, k8s, key))
 	etcd := probe(ctx, t, cfg, k8s, member)
 	controllerManager := probe(ctx, t, cfg, k8s, &controllerManagers.Items[0])
+	unrestricted := probe(ctx, t, cfg, k8s, &coreDNS.Items[0])
 
 	for _, c := range []struct {
 		from     *prober
 		to       string
 		admitted bool
 	}{
+		{unrestricted, net.JoinHostPort(management, "6443"), true},
+		{unrestricted, kubelet, true},
+		{unrestricted, gateway, true},
+		{unrestricted, dnsMetrics, true},
 		{apiServer, net.JoinHostPort(management, "6443"), false},
 		{etcd, net.JoinHostPort(management, "6443"), false},
 		{apiServer, kubelet, false},
