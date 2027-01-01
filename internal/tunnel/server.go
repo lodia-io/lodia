@@ -12,7 +12,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"os"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -61,7 +60,6 @@ type Server struct {
 	DialTimeout      time.Duration
 	HealthTimeout    time.Duration
 	DrainTimeout     time.Duration
-	UnreadTimeout    time.Duration
 	ReloadRetry      time.Duration
 
 	pair     *source[tls.Certificate]
@@ -81,7 +79,6 @@ func NewServer(listen, hostname, certDir, upstream, healthAddr string, log *slog
 		DialTimeout:   2 * time.Second,
 		HealthTimeout: 5 * time.Second,
 		DrainTimeout:  30 * time.Second,
-		UnreadTimeout: time.Minute,
 		ReloadRetry:   volumewatch.Retry,
 
 		refuseLog: everyMinute(),
@@ -208,15 +205,13 @@ type session struct {
 
 type counted struct {
 	*net.TCPConn
-	left   int
-	unread time.Duration
-	asks   atomic.Int64
+	left int
 }
 
 var errWithoutData = errors.New("the client sends too much with no data in it")
 
-func newSession(raw *net.TCPConn, cfg *tls.Config, unread time.Duration) *session {
-	c := &counted{TCPConn: raw, left: maxHandshake, unread: unread}
+func newSession(raw *net.TCPConn, cfg *tls.Config) *session {
+	c := &counted{TCPConn: raw, left: maxHandshake}
 	return &session{Conn: tls.Server(c, cfg), raw: c}
 }
 
@@ -229,45 +224,9 @@ func (c *counted) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Write gives up once the client has not taken p for unread and its requests have waited for as long: then neither side can go on.
-// So a Gateway leaves the connection of a client that has left with requests on the way, and nobody else ends it.
-// A client that reads slowly keeps its session: what buffers for it on the way can take nothing for minutes.
-func (c *counted) Write(p []byte) (int, error) {
-	done, since := 0, time.Now()
-	for {
-		if err := c.SetWriteDeadline(since.Add(c.unread)); err != nil {
-			return done, err
-		}
-		n, err := c.TCPConn.Write(p[done:])
-		done += n
-		if !errors.Is(err, os.ErrDeadlineExceeded) {
-			return done, err
-		}
-		since = time.Now()
-		if asked := c.asks.Load(); asked != 0 {
-			since = time.Unix(0, asked)
-		}
-		if time.Since(since) >= c.unread {
-			return done, err
-		}
-	}
-}
-
 // Close ends what is in flight and leaves the socket to drain.
-// A Write that goes on after the deadline has to find its side closed.
 func (c *counted) Close() error {
-	return errors.Join(c.CloseWrite(), c.SetDeadline(time.Unix(1, 0)))
-}
-
-type requests struct {
-	conn
-	since *atomic.Int64
-}
-
-func (r requests) Write(p []byte) (int, error) {
-	r.since.Store(time.Now().UnixNano())
-	defer r.since.Store(0)
-	return r.conn.Write(p)
+	return errors.Join(c.SetDeadline(time.Unix(1, 0)), c.CloseWrite())
 }
 
 func (s *session) Read(p []byte) (int, error) {
@@ -286,12 +245,12 @@ func (s *session) Close() error {
 }
 
 func (s *Server) handle(ctx context.Context, raw *net.TCPConn, cfg *tls.Config) {
-	session := newSession(raw, cfg, s.UnreadTimeout)
+	session := newSession(raw, cfg)
 	defer func() { _ = session.Close() }()
 
 	if err := boundBuffers(raw, requestBuffer, answerBuffer); err != nil {
 		s.refuseLog.Do(func() {
-			s.Log.WarnContext(ctx, "socket not bounded", "client", session.RemoteAddr().String(), "error", err)
+			s.Log.WarnContext(ctx, "buffers not set", "client", session.RemoteAddr().String(), "error", err)
 		})
 		return
 	}
@@ -310,7 +269,7 @@ func (s *Server) handle(ctx context.Context, raw *net.TCPConn, cfg *tls.Config) 
 		s.dialLog.Do(func() { s.Log.WarnContext(ctx, "upstream dial failed", "upstream", s.Upstream, "error", err) })
 		return
 	}
-	if err := splice(ctx, s.Log, session, requests{upstream, &session.raw.asks}); err != nil {
+	if err := splice(ctx, s.Log, session, upstream); err != nil {
 		s.spliceLog.Do(func() {
 			s.Log.WarnContext(ctx, "session failed", "client", session.RemoteAddr().String(), "error", err)
 		})

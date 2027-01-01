@@ -29,11 +29,13 @@ import (
 	"github.com/distribution/reference"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -46,7 +48,7 @@ const (
 
 	floodClients   = 1500
 	floodLasts     = 4 * time.Minute
-	unreadTimeout  = time.Minute
+	gatewayIdle    = time.Minute
 	drainTimeout   = 30 * time.Second
 	floodInSockets = 100 << 20
 	fullestSocket  = 1 << 20
@@ -204,12 +206,22 @@ func TestGatewayClusterCARotation(t *testing.T) {
 	)
 	key := client.ObjectKey{Namespace: "team-gw-rotation", Name: controlPlane}
 	const class = "e2e-gateway-rotation"
-	gateway := tenantsGateway(key.Namespace)
+	gateway, idle := tenantsGateway(key.Namespace), idleTimeout(gatewayIdle)
 	f := features.New("a rotation of the cluster CA of a tenant behind the Gateway, under a loop outside and one in a pod").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, class, behindTheGateway(key.Namespace))
 			createGateway(ctx, t, k8s, gateway)
+			create(ctx, t, k8s, idle)
+			until(ctx, t, time.Minute, "Envoy Gateway accepts the idle timeout", func(ctx context.Context) error {
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(idle), idle); err != nil {
+					return err
+				}
+				if status := fmt.Sprint(idle.Object["status"]); !strings.Contains(status, "reason:Accepted status:True") {
+					return fmt.Errorf("the policy's status is %s", status)
+				}
+				return nil
+			})
 			return ctx
 		}).
 		Assess("the tenant is Ready, a node joins, and a loop outside and one in a pod get answers", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -294,7 +306,7 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			}
 			inside := loopsOf(loops, readsInside)[0]
 			var first loopCounts
-			until(ctx, t, unreadTimeout+drainTimeout+30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
+			until(ctx, t, gatewayIdle+drainTimeout+30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
 				counts, _, err := readLoop(ctx, inside.api, inside.pod)
 				if err != nil {
 					return err
@@ -313,14 +325,28 @@ func TestGatewayClusterCARotation(t *testing.T) {
 			if k8s == nil {
 				return ctx
 			}
-			if err := client.IgnoreNotFound(k8s.Delete(ctx, gateway)); err != nil {
-				t.Error(err)
+			for _, obj := range []client.Object{idle, gateway} {
+				if err := client.IgnoreNotFound(k8s.Delete(ctx, obj)); err != nil {
+					t.Error(err)
+				}
 			}
 			closeTenant(ctx, t, k8s, key, class)
 			return ctx
 		}).
 		Feature()
 	testenv.Test(t, f)
+}
+
+func idleTimeout(after time.Duration) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.envoyproxy.io/v1alpha1",
+		"kind":       "ClientTrafficPolicy",
+		"metadata":   map[string]any{"namespace": gatewayNamespace, "name": gatewayName},
+		"spec": map[string]any{
+			"targetRefs": []any{map[string]any{"group": gatewayv1.GroupName, "kind": "Gateway", "name": gatewayName}},
+			"timeout":    map[string]any{"tcp": map[string]any{"idleTimeout": after.String()}},
+		},
+	}}
 }
 
 func flood(ctx context.Context, t *testing.T, tunnel, api lodiav1alpha1.HostPort, cas *x509.CertPool) (leave func()) {
@@ -376,7 +402,7 @@ func flood(ctx context.Context, t *testing.T, tunnel, api lodiav1alpha1.HostPort
 		sessions := opened.Load()
 		t.Logf("%d clients opened %d sessions and hold %d, after %d writes of requests", floodClients, sessions, held.Load(), asked.Load())
 		if sessions < floodClients {
-			t.Errorf("%d clients opened %d sessions, want at least one each: a session whose client takes nothing and asks on ends and leaves its place", floodClients, sessions)
+			t.Errorf("%d clients opened %d sessions, want at least one each: the Gateway's idle timeout ends one that stands still and frees its place", floodClients, sessions)
 		}
 		cancel()
 		clients.Wait()

@@ -77,7 +77,7 @@ curl -s --retry 5 --retry-connrefused localhost:19001/stats/prometheus | grep 'u
 ```
 
 Stop [the flood](../install/endpoints.md#gateway) or [allow more](https://gateway.envoyproxy.io/docs/tasks/traffic/circuit-breaker/).
-If it goes on, restart the Envoy, which cuts off every cluster once.
+If it goes on afterwards, restart the Envoy, which cuts off every cluster once.
 
 If the log of `tunnel` says `sessions at their cap`, raise [its memory limit](../reference/configuration.md#memory-and-cpu).
 

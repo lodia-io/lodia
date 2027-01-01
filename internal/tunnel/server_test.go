@@ -36,8 +36,8 @@ import (
 
 func TestServerBoundsAreTheDesigns(t *testing.T) {
 	s := NewServer(":6444", tunnelHost, "c", "127.0.0.1:6443", ":8135", nil)
-	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second || s.DrainTimeout != 30*time.Second || s.UnreadTimeout != time.Minute {
-		t.Fatalf("handshake %s, sessions %d, dial %s, health %s, drain %s, unread %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout, s.DrainTimeout, s.UnreadTimeout)
+	if s.HandshakeTimeout != 10*time.Second || s.MaxSessions != 10_000 || s.DialTimeout != 2*time.Second || s.HealthTimeout != 5*time.Second || s.DrainTimeout != 30*time.Second {
+		t.Fatalf("handshake %s, sessions %d, dial %s, health %s, drain %s", s.HandshakeTimeout, s.MaxSessions, s.DialTimeout, s.HealthTimeout, s.DrainTimeout)
 	}
 }
 
@@ -317,7 +317,7 @@ func TestASessionClosesWithoutWaitingForRoomForItsLastAlert(t *testing.T) {
 	cluster := newCA(t, "cluster")
 	sessions := make(chan *session, 1)
 	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-		s := newSession(c, &tls.Config{Certificates: []tls.Certificate{tlsPair(t, serving(t, cluster))}, MinVersion: tls.VersionTLS13}, waitFor)
+		s := newSession(c, &tls.Config{Certificates: []tls.Certificate{tlsPair(t, serving(t, cluster))}, MinVersion: tls.VersionTLS13})
 		if err := s.Handshake(); err != nil {
 			t.Error(err)
 		}
@@ -332,7 +332,7 @@ func TestASessionClosesWithoutWaitingForRoomForItsLastAlert(t *testing.T) {
 		if err := s.raw.SetWriteDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
 			t.Fatal(err)
 		}
-		_, err := s.raw.TCPConn.Write(make([]byte, answerBuffer))
+		_, err := s.raw.Write(make([]byte, answerBuffer))
 		if full = isTimeout(err); err != nil && !full {
 			t.Fatal(err)
 		}
@@ -341,100 +341,6 @@ func TestASessionClosesWithoutWaitingForRoomForItsLastAlert(t *testing.T) {
 	_ = s.Close()
 	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("took %s to close to a client that reads nothing", took)
-	}
-}
-
-func TestASessionEndsOnceNeitherSideCanGoOn(t *testing.T) {
-	const unread = time.Second
-	fill := func(c net.Conn) {
-		chunk := make([]byte, 16<<10)
-		for {
-			if _, err := c.Write(chunk); err != nil {
-				return
-			}
-		}
-	}
-	readsOn := func(t *testing.T, c *tls.Conn) {
-		t.Helper()
-		if _, err := io.CopyN(io.Discard, c, 4<<20); err != nil {
-			t.Errorf("the client is cut off: %v", err)
-		}
-	}
-	for name, tc := range map[string]struct {
-		upstream func(*net.TCPConn)
-		client   func(*testing.T, *tls.Conn)
-		ends     bool
-	}{
-		"the client reads nothing, and its requests wait, too": {func(c *net.TCPConn) { fill(c) }, func(_ *testing.T, c *tls.Conn) { go fill(c) }, true},
-		"the client reads nothing for a while after its request": {func(c *net.TCPConn) {
-			go fill(c)
-			_, _ = io.Copy(io.Discard, c)
-		}, func(t *testing.T, c *tls.Conn) {
-			t.Helper()
-			if _, err := c.Write([]byte("ping")); err != nil {
-				t.Error(err)
-			}
-			time.Sleep(4 * unread)
-			readsOn(t, c)
-		}, false},
-		"the client reads nothing for a while, and its requests move slowly": {func(c *net.TCPConn) {
-			go fill(c)
-			for {
-				if _, err := io.CopyN(io.Discard, c, 64<<10); err != nil {
-					return
-				}
-				time.Sleep(unread / 10)
-			}
-		}, func(t *testing.T, c *tls.Conn) {
-			t.Helper()
-			go fill(c)
-			time.Sleep(4 * unread)
-			readsOn(t, c)
-		}, false},
-		"nothing waits": {echo, func(t *testing.T, c *tls.Conn) {
-			t.Helper()
-			for _, quiet := range []time.Duration{0, 4 * unread} {
-				time.Sleep(quiet)
-				if err := roundTrip(c); err != nil {
-					t.Errorf("the client is cut off after %s in which it was sent nothing: %v", quiet, err)
-				}
-			}
-		}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ended := make(chan struct{})
-			upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-				defer close(ended)
-				tc.upstream(c)
-			})
-			f := startServer(t, func(s *Server) { s.Upstream, s.UnreadTimeout, s.DrainTimeout = upstream.addr, unread, unread })
-			client, err := dialTLS(t, f.Listen, f.config())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := client.SetDeadline(time.Now().Add(time.Minute)); err != nil {
-				t.Fatal(err)
-			}
-			tc.client(t, client)
-			if !tc.ends {
-				select {
-				case <-ended:
-					t.Error("the upstream's connection has ended")
-				default:
-				}
-				return
-			}
-			select {
-			case <-ended:
-			case <-time.After(waitFor):
-				t.Fatal("the upstream still sends to a client that takes nothing")
-			}
-			eventually(t, "the place to be free", func() bool { return f.sessions.Load() == 0 })
-			if log := f.logs.String(); strings.Count(log, "session failed") != 1 || !strings.Contains(log, client.LocalAddr().String()) || !strings.Contains(log, "i/o timeout") {
-				t.Errorf("serve logs %q, want one line that names the client and says that the write timed out", log)
-			}
-		})
 	}
 }
 
@@ -456,7 +362,7 @@ func TestAnHonestHandshakeHasRoomUnderItsLimit(t *testing.T) {
 	}
 	sent := make(chan int, 1)
 	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-		s := newSession(c, serve, waitFor)
+		s := newSession(c, serve)
 		if err := s.Handshake(); err != nil {
 			t.Error(err)
 		}
