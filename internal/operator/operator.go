@@ -268,9 +268,6 @@ type controllers struct {
 	sources         *Sources
 }
 
-// encryptionRewrites is below the default workers, so that tenants whose webhooks hang leave some for the others.
-const encryptionRewrites = 5
-
 const druidPoll = 15 * time.Second
 
 const signerPropagation = 5 * time.Minute
@@ -296,7 +293,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		backup:      &datastore.BackupReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Druid: druid},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		space:       &datastore.SpaceReconciler{Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
-		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial, Rewrites: encryptionRewrites},
+		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
 			PKI: &pki.Part{

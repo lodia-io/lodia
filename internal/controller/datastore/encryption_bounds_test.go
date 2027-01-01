@@ -4,27 +4,30 @@
 package datastore_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/go-logr/logr/funcr"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	ctrlsource "sigs.k8s.io/controller-runtime/pkg/source"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -107,20 +110,98 @@ func TestAPodThatNeverAnswersHoldsAPassForOneTimeout(t *testing.T) {
 	}
 }
 
-func TestAFileIsLoadedAlsoWhereItsAPIServersAnswerSlowly(t *testing.T) {
+func TestAFileIsLoadedAlsoWhereAWorkerHasSoManyTenantsThatItAsksEachOnceInMinutes(t *testing.T) {
 	t.Parallel()
-	e := encrypted(t, "slow-pods", testetcd.Config{}, encryptionFile(t, "key-1"))
-	if err := e.stored.Create(t.Context(), e.pod("c", "10.0.0.3")); err != nil {
-		t.Fatal(err)
-	}
-	e.meets = func(r *http.Request) bool {
-		if r.URL.Path == "/metrics" {
-			e.clock.Step(4 * time.Second)
-		}
+	const tenants, answer = 20, 2 * time.Second
+	first := encrypted(t, "busy-0", testetcd.Config{}, encryptionFile(t, "key-1"))
+	first.meets = func(*http.Request) bool {
+		first.clock.Step(answer)
 		return false
 	}
-	if status := e.passes(t, time.Hour); status != e.at(e.secret(t).ResourceVersion) {
-		t.Errorf("of three API servers that each take four seconds to say what file they have the status is %+v after an hour, want the file loaded", status)
+	kubeconfig := &corev1.Secret{}
+	if err := first.stored.Get(t.Context(), client.ObjectKey{Namespace: first.key.Namespace, Name: first.key.Name + "-lodia-kubeconfig"}, kubeconfig); err != nil {
+		t.Fatal(err)
+	}
+	fleet := []*encryptedTenant{first}
+	for i := range tenants - 1 {
+		e := &encryptedTenant{}
+		e.begins(t, fmt.Sprintf("busy-%d", i+1), first.endpoint, 0, first.file, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], "")
+		e.r.Clock, e.r.Dial = first.clock, first.r.Dial
+		fleet = append(fleet, e)
+	}
+	for range 6 {
+		for _, e := range fleet {
+			e.pass(t)
+		}
+	}
+	loaded := 0
+	for _, e := range fleet {
+		if e.controlPlane(t).Status.Encryption == e.at(e.secret(t).ResourceVersion) {
+			loaded++
+		}
+	}
+	if loaded != tenants {
+		t.Errorf("of %d tenants whose two pods each take %s to answer, one after another, %d have their file loaded after %s, want all", tenants, answer, loaded, first.clock.Since(sampledAt))
+	}
+}
+
+type queueWithoutRests struct {
+	priorityqueue.PriorityQueue[ctrl.Request]
+}
+
+func (q queueWithoutRests) AddWithOpts(o priorityqueue.AddOpts, items ...ctrl.Request) {
+	q.PriorityQueue.AddWithOpts(priorityqueue.AddOpts{Priority: o.Priority}, items...)
+}
+
+func TestATenantThatComesBackGoesBehindOneThatHadNoEvent(t *testing.T) {
+	t.Parallel()
+	unwritten := interceptor.Funcs{SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+		return errors.New("the management API does not answer")
+	}}
+	for name, management := range map[string]interceptor.Funcs{"ends-with-a-time": {}, "ends-with-an-error": unwritten} {
+		e := encrypted(t, name, testetcd.Config{}, encryptionFile(t, "key-1"))
+		e.r.Client = interceptor.NewClient(e.stored, management)
+		ctx, stop := context.WithCancel(t.Context())
+		var turns []string
+		c, err := controller.NewUnmanaged("turns", controller.Options{
+			SkipNameValidation: new(true),
+			NewQueue: func(name string, _ workqueue.TypedRateLimiter[ctrl.Request]) workqueue.TypedRateLimitingInterface[ctrl.Request] {
+				return queueWithoutRests{priorityqueue.New[ctrl.Request](name)}
+			},
+			Reconciler: reconcile.Func(func(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+				if turns = append(turns, req.Name); len(turns) == 2 {
+					stop()
+				}
+				return e.r.Reconcile(ctx, req)
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Watch(ctrlsource.Func(func(_ context.Context, queue workqueue.TypedRateLimitingInterface[ctrl.Request]) error {
+			queue.Add(ctrl.Request{NamespacedName: e.key})
+			queue.(queueWithoutRests).AddWithOpts(priorityqueue.AddOpts{Priority: new(handler.LowPriority)}, ctrl.Request{NamespacedName: client.ObjectKey{Name: "quiet"}})
+			return nil
+		})); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if turns[1] != "quiet" {
+			t.Errorf("after a pass over a tenant that had an event the worker takes %q, want the one without an event second", turns)
+		}
+	}
+}
+
+func TestPodsThatCannotBeListedHaveNotShownTheFile(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "unlisted", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.r.Reader = interceptor.NewClient(e.stored, interceptor.Funcs{List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+		return errors.New("the management API does not answer")
+	}})
+	if status := e.passes(t, 6*time.Minute); status.Loaded != "" {
+		t.Errorf("after six minutes in which the pods of the API server could not be listed the status is %+v, want no file loaded", status)
 	}
 }
 
@@ -130,7 +211,7 @@ func TestAnotherReplicaLooksOnceBeforeItsFiveMinutesAreOver(t *testing.T) {
 	e.put(t, "key-1", "web/a")
 	e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	e.looks = 0
-	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial, Rewrites: e.r.Rewrites}
+	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
 	if e.passes(t, 4*time.Minute); e.looks != 1 {
 		t.Errorf("within four minutes another replica looks at etcd %d times, want once", e.looks)
 	}
@@ -147,14 +228,18 @@ func TestALookThatBeganBeforeTheFiveMinutesWereOverDoesNotCount(t *testing.T) {
 	}
 }
 
-func TestALookOfTheDayThatFailsIsMadeAgain(t *testing.T) {
+func TestALookOfTheDayThatFailsIsMadeAgainAfterARestThatLeavesTheWorkerToOthers(t *testing.T) {
 	t.Parallel()
 	e := encrypted(t, "daily", testetcd.Config{}, encryptionFile(t, "key-1"))
 	settled := e.passes(t, 6*time.Minute)
-	e.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errors.New("no etcd") }
+	const hangs = 10 * time.Second
+	e.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		e.clock.Step(hangs)
+		return nil, errors.New("no etcd")
+	}
 	e.clock.Step(24 * time.Hour)
-	if status, after := e.pass(t); status != settled || after != 10*time.Second {
-		t.Errorf("after a look of the day that failed the status is %+v and the next pass in %s, want %+v and 10s", status, after, settled)
+	if status, after := e.pass(t); status != settled || after < 3*hangs || after > time.Minute {
+		t.Errorf("after a look of the day that failed in %s the status is %+v and the next pass in %s, want %+v and one within a minute that leaves the worker to others", hangs, status, after, settled)
 	}
 }
 
@@ -176,20 +261,61 @@ func TestARefusedSecretIsAskedOnceARoundAlsoAfterDays(t *testing.T) {
 	}
 }
 
-func TestATenantIsAskedForNoContentOfASecret(t *testing.T) {
+func TestTheLookOfTheDayFindsARefusedSecretThatItsOwnerHasWritten(t *testing.T) {
 	t.Parallel()
-	var accepts []string
+	e := encrypted(t, "owned", testetcd.Config{}, encryptionFile(t, "key-1"))
+	e.put(t, "key-1", "web/a")
+	e.refuses["web/a"] = tenantAnswer(http.StatusForbidden, "no")
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	e.pass(t)
+	e.put(t, "key-2", "web/a")
+	e.clock.Step(24 * time.Hour)
+	if status, _ := e.pass(t); status != e.at(version) {
+		t.Errorf("a day after the owner of a Secret that is refused to Lodia has written it the status is %+v, want %+v", status, e.at(version))
+	}
+}
+
+func TestTheAnswerToTheWriteOfASecretBringsNoneOfItsValues(t *testing.T) {
+	t.Parallel()
+	const password = "aHVudGVyMg=="
+	kept := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace(t), Name: "applied", Annotations: map[string]string{corev1.LastAppliedConfigAnnotation: `{"data":{"password":"` + password + `"}}`}}, Data: map[string][]byte{"password": []byte("hunter2")}}
+	create(t, kept)
+	admin := rest.CopyConfig(asOperator)
+	admin.Impersonate = rest.ImpersonationConfig{}
+	address, _, err := rest.DefaultServerUrlFor(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant, err := rest.HTTPClientFor(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := encrypted(t, "sealed", testetcd.Config{}, encryptionFile(t, "key-1"))
+	var code int
+	var answer []byte
 	e.meets = func(r *http.Request) bool {
-		if r.Method == http.MethodPatch {
-			accepts = append(accepts, r.Header.Get("Accept"))
+		if r.Method != http.MethodPatch {
+			return false
+		}
+		sent := r.Clone(r.Context())
+		sent.RequestURI, sent.URL.Scheme, sent.URL.Host = "", address.Scheme, address.Host
+		sent.Header.Del("Authorization")
+		response, err := tenant.Do(sent)
+		if err != nil {
+			t.Error(err)
+			return false
+		}
+		defer func() { _ = response.Body.Close() }()
+		code = response.StatusCode
+		if answer, err = io.ReadAll(response.Body); err != nil {
+			t.Error(err)
 		}
 		return false
 	}
-	e.put(t, "key-1", "web/a")
+	e.put(t, "key-1", kept.Namespace+"/"+kept.Name)
 	e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	if e.pass(t); len(accepts) != 1 || !strings.Contains(accepts[0], "as=PartialObjectMetadata") {
-		t.Errorf("a Secret is written again by requests that accept %q, want one that takes its metadata alone", accepts)
+	if e.pass(t); code != http.StatusOK || bytes.Contains(answer, []byte(password)) {
+		t.Errorf("an API server answers the write of a Secret with %d and %s, want 200 and no value of the Secret", code, answer)
 	}
 }
 
@@ -257,92 +383,4 @@ func TestACauseThatComesBackAfterAGoodPassIsLoggedAgain(t *testing.T) {
 	if len(lines) != 2 {
 		t.Errorf("a cause that went and came back within eight minutes is logged as %q, want two lines", lines)
 	}
-}
-
-func (e *encryptedTenant) objects(t *testing.T) []client.Object {
-	t.Helper()
-	var all []client.Object
-	for _, list := range []client.ObjectList{&lodiav1alpha1.ControlPlaneList{}, &druidv1alpha1.EtcdList{}, &corev1.SecretList{}, &corev1.PodList{}} {
-		if err := e.stored.List(t.Context(), list); err != nil {
-			t.Fatal(err)
-		}
-		if err := meta.EachListItem(list, func(item runtime.Object) error {
-			obj := item.(client.Object)
-			obj.SetResourceVersion("")
-			all = append(all, obj)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return all
-}
-
-func TestTenantsWhoseWebhookHangsLeaveWorkersForTheOthers(t *testing.T) {
-	t.Parallel()
-	const tenants = 10
-	var hanging atomic.Int32
-	release := make(chan struct{})
-	file := encryptionFile(t, "key-2", "key-1")
-	first := encrypted(t, "hangs-0", testetcd.Config{}, file)
-	first.meets = func(r *http.Request) bool {
-		if r.Method == http.MethodPatch {
-			hanging.Add(1)
-			<-release
-		}
-		return false
-	}
-	first.put(t, "key-1", "web/a")
-	objects, keys := first.objects(t), []types.NamespacedName{first.key}
-	kubeconfig := &corev1.Secret{}
-	if err := first.stored.Get(t.Context(), client.ObjectKey{Namespace: first.key.Namespace, Name: first.key.Name + "-lodia-kubeconfig"}, kubeconfig); err != nil {
-		t.Fatal(err)
-	}
-	for i := range tenants - 1 {
-		e := &encryptedTenant{}
-		e.begins(t, fmt.Sprintf("hangs-%d", i+1), first.endpoint, 0, file, kubeconfig.Data[lodiav1alpha1.KubeconfigKey], "")
-		objects, keys = append(objects, e.objects(t)...), append(keys, e.key)
-	}
-	stored := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithStatusSubresource(&lodiav1alpha1.ControlPlane{}).WithObjects(objects...).Build()
-	r := &datastore.EncryptionReconciler{Client: stored, Reader: stored, Secrets: stored, Druid: first.r.Druid, EtcdClient: dialURL(first.endpoint), Clock: first.clock, Timeout: first.r.Timeout, Dial: first.r.Dial, Rewrites: first.r.Rewrites}
-	pass := func(key types.NamespacedName) {
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
-			t.Errorf("a pass over %s returned %v", key, err)
-		}
-	}
-	for range 31 {
-		for _, key := range keys {
-			pass(key)
-		}
-		first.clock.Step(10 * time.Second)
-	}
-	var passes sync.WaitGroup
-	var over atomic.Int32
-	for _, key := range keys {
-		passes.Go(func() {
-			pass(key)
-			over.Add(1)
-		})
-	}
-	for until := time.Now().Add(5 * time.Second); hanging.Load()+over.Load() < tenants && time.Now().Before(until); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if hanging.Load() == 0 || over.Load() == 0 {
-		t.Errorf("of %d passes over tenants whose webhook hangs %d hang and %d are over, want some of both", tenants, hanging.Load(), over.Load())
-	}
-	all := &lodiav1alpha1.ControlPlaneList{}
-	if err := stored.List(t.Context(), all); err != nil {
-		t.Fatal(err)
-	}
-	told := int32(0)
-	for _, cp := range all.Items {
-		if cp.Status.Encryption.WaitsFor == "its turn, since Lodia writes the Secrets of 5 ControlPlanes again at once" {
-			told++
-		}
-	}
-	if told != over.Load() {
-		t.Errorf("%d of the %d tenants that found no place say that they wait for their turn", told, over.Load())
-	}
-	close(release)
-	passes.Wait()
 }

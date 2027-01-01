@@ -5,7 +5,6 @@ package datastore
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -13,13 +12,13 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/utils/clock"
@@ -52,11 +51,11 @@ const (
 	staleAtMost = 10_000
 
 	encryptionAgain = 10 * time.Second
-	// rewriteTime and refusalsAtMost end a pass, and the next one goes on after rests times as long, so that a tenant whose webhook hangs leaves its turn to others.
-	rewriteTime    = time.Minute
-	refusalsAtMost = 10
-	refusedAgain   = time.Minute
-	rests          = 5
+	// rests times as long as a pass took the next one waits, so that a tenant whose API server, webhook or etcd hangs leaves the worker to others.
+	rests = 5
+	// rewriteTime ends a pass, and heldAgain is the rest of a tenant that refuses a Secret or whose etcd has no room.
+	rewriteTime = time.Minute
+	heldAgain   = time.Minute
 	// rewriteTimeout is longer than the thirty seconds that kube-apiserver waits for a webhook at most, so that its answer names the webhook
 	// (k8s.io/api@v0.37.4 admissionregistration/v1/types.go#L904-L910).
 	rewriteTimeout = 40 * time.Second
@@ -65,7 +64,8 @@ const (
 	// (k8s.io/apiserver@v0.37.4 pkg/server/options/encryptionconfig/metrics/metrics.go#L58-L65).
 	loadedFile = "apiserver_encryption_config_controller_last_config_info"
 
-	metadataOnly = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1"
+	// asTable, with includeObject=None, leaves the annotations out of the answer, where kubectl apply has put the values of a Secret.
+	asTable = "application/json;as=Table;g=meta.k8s.io;v=v1"
 )
 
 // EncryptionReconciler finds out for PKI which version of the file of the encryption keys every API server has loaded, and what in etcd each key is needed for.
@@ -84,10 +84,6 @@ type EncryptionReconciler struct {
 	Timeout time.Duration
 	// Dial is for tests.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
-	// Rewrites is how many tenants write their Secrets again at once.
-	Rewrites int32
-
-	rewrites atomic.Int32
 
 	mu    sync.Mutex
 	known map[types.NamespacedName]*fileState
@@ -102,11 +98,10 @@ type fileState struct {
 	watch   encryptionkeys.Watch
 	// status is what is reported, also where the write of a pass has failed.
 	status lodiav1alpha1.EncryptionStatus
-	// stale are values that a look has found on another key than the first, and refused those of them that the tenant has refused, for another try at retry.
+	// stale are values that the last look has found on another key than the first, and refused those of them that a try has left there.
 	stale, refused []staleValue
-	retry          time.Time
-	// from is the first value that found no place on the list, where the next look goes on with it.
-	from string
+	// more says that the list had no place for all.
+	more bool
 }
 
 type staleValue struct {
@@ -117,7 +112,7 @@ type staleValue struct {
 
 // workedOff says that only another look can tell what is left to write.
 func (s *fileState) workedOff() bool {
-	return len(s.stale) == 0 && (len(s.refused) == 0 || s.from != "" && len(s.refused) < staleAtMost)
+	return len(s.stale) == 0 && (len(s.refused) == 0 || s.more)
 }
 
 func (r *EncryptionReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -155,6 +150,9 @@ func encryptionWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
 
 func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	// The queue keeps the priority of an item's last event, so a tenant that hangs would come before each one that had none since the start
+	// (sigs.k8s.io/controller-runtime@v0.25.3 pkg/internal/controller/controller.go#L482-L509).
+	defer func() { result.Priority = new(handler.LowPriority) }()
 	defer consistency.ComeBack(&result, &err)
 	key, began := req.NamespacedName, r.Clock.Now()
 	ctx, begins, err := r.Record.Begin(ctx, key)
@@ -196,14 +194,14 @@ func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
+	again := max(encryptionAgain, rests*r.Clock.Since(began))
 	switch {
-	case answers(cp) && s.status.Loaded != s.version:
-		// Without a rest, since a minute without a question begins the five minutes anew.
-		return ctrl.Result{RequeueAfter: encryptionAgain}, nil
-	case answers(cp) && s.status.Rewritten != s.version:
-		return ctrl.Result{RequeueAfter: max(encryptionAgain, rests*r.Clock.Since(began))}, nil
+	case !answers(cp), s.status.Rewritten == s.version:
+		again = max(again, s.watch.Due(s.status.MissingKey != "").Sub(r.Clock.Now()))
+	case s.status.Loaded == s.version && s.status.WaitsFor != "":
+		again = max(again, heldAgain)
 	}
-	return ctrl.Result{RequeueAfter: max(encryptionAgain, s.watch.Due(s.status.MissingKey != "").Sub(r.Clock.Now()))}, nil
+	return ctrl.Result{RequeueAfter: again}, nil
 }
 
 // answers says whether the tenant's API can be asked. The look goes on without it, since no API server starts while the file lacks a key.
@@ -254,11 +252,8 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 		}
 	}
 	due := !s.watch.Due(s.status.MissingKey != "").After(r.Clock.Now())
-	rewrites := answers(cp) && s.status.Loaded == s.version && s.watch.Settled && s.status.Rewritten == ""
-	if len(s.stale) == 0 && !r.Clock.Now().Before(s.retry) {
-		s.stale, s.refused = s.refused, nil
-	}
-	if !due && (!rewrites || len(s.stale) == 0 && !s.workedOff()) {
+	rewrites := answers(cp) && s.status.Loaded == s.version && s.watch.Settled() && s.status.Rewritten == ""
+	if !due && !rewrites {
 		return nil
 	}
 	etcd, err := r.Druid.Get(ctx, r.Client, cp)
@@ -273,16 +268,13 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 		return err
 	}
 	defer func() { _ = c.Close() }()
-	if rewrites && len(s.stale) > 0 {
+	if rewrites {
 		if err := r.rewrite(ctx, cp, c, etcd.Quota().Value()/10*9, s); err != nil {
 			return err
 		}
 	}
-	switch {
-	case due:
-		return r.look(ctx, c, secret, providers, s, "")
-	case s.workedOff():
-		return r.look(ctx, c, secret, providers, s, s.from)
+	if due || s.workedOff() {
+		return r.look(ctx, c, secret, providers, s)
 	}
 	return nil
 }
@@ -344,16 +336,12 @@ func (r *EncryptionReconciler) shows(ctx context.Context, kubeconfig []byte, pod
 	return false, lines.Err()
 }
 
-// look reads every Secret in etcd, and lists from the one named what is not on the first key.
-func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, secret *corev1.Secret, providers []apiserverv1.ProviderConfiguration, s *fileState, listFrom string) error {
-	if listFrom == "" {
-		s.refused = nil
-	}
+// look reads every Secret in etcd, and lists what is not on the first key.
+func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, secret *corev1.Secret, providers []apiserverv1.ProviderConfiguration, s *fileState) error {
 	began := r.Clock.Now()
 	_, first := encryptionkeys.Name(providers[0])
-	missing, all := "", true
+	missing, all, more := "", true, false
 	var stale []staleValue
-	next := ""
 	for from, end := secretsPrefix, clientv3.GetPrefixRangeEnd(secretsPrefix); from != ""; {
 		var page *clientv3.GetResponse
 		if err := request(ctx, func(ctx context.Context) (err error) {
@@ -375,12 +363,8 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 			if missing == "" && !encryptionkeys.Has(providers, on) {
 				missing = on
 			}
-			switch {
-			case name < listFrom:
-			case len(s.refused)+len(stale) < staleAtMost:
+			if more = len(stale) == staleAtMost; !more {
 				stale = append(stale, staleValue{key: name, size: int64(len(value.GetKey()) + len(value.GetValue()))})
-			default:
-				next = cmp.Or(next, name)
 			}
 		}
 	}
@@ -394,9 +378,8 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 			return nil
 		}
 	}
-	if settled := s.watch.Look(s.status.Loaded == s.version, began); settled {
-		s.stale, s.from = stale, next
-	}
+	s.watch.Look(s.status.Loaded == s.version, began)
+	s.stale, s.refused, s.more = stale, nil, more
 	s.status = s.watch.Found(s.status, s.version, missing, all)
 	return nil
 }
@@ -404,11 +387,6 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 // rewrite sends an empty patch for each value on the list: the API server writes what is not on its first key, though nothing changes
 // (k8s.io/apiserver@v0.37.4 pkg/storage/etcd3/store.go#L562).
 func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *clientv3.Client, most int64, s *fileState) error {
-	defer r.rewrites.Add(-1)
-	if r.rewrites.Add(1) > r.Rewrites {
-		s.status.WaitsFor = cmp.Or(s.status.WaitsFor, fmt.Sprintf("its turn, since Lodia writes the Secrets of %d ControlPlanes again at once", r.Rewrites))
-		return nil
-	}
 	kubeconfig, err := tenantclient.Kubeconfig(ctx, r.Secrets, r.Reader, cp)
 	if err != nil {
 		return err
@@ -426,18 +404,20 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 	if err != nil {
 		return err
 	}
-	room, began, refusals, due := most-status.DbSizeInUse, r.Clock.Now(), 0, len(s.stale)
-	for len(s.stale) > 0 && refusals < refusalsAtMost && r.Clock.Since(began) < rewriteTime {
+	if len(s.stale) == 0 {
+		s.stale, s.refused = s.refused, nil
+	}
+	room, began, due := most-status.DbSizeInUse, r.Clock.Now(), len(s.stale)
+	for len(s.stale) > 0 && r.Clock.Since(began) < rewriteTime {
 		value := s.stale[0]
-		if room -= value.size; room < 0 {
+		if room < value.size {
 			s.status.WaitsFor = "room in etcd, which is at nine tenths of its quota"
 			return nil
 		}
-		if value.why, err = write(ctx, tenant, value.key); err != nil {
-			return fmt.Errorf("write %s again: %w", value.named(), err)
-		}
-		if value.why != "" {
-			refusals, s.refused, s.retry = refusals+1, append(s.refused, value), r.Clock.Now().Add(refusedAgain)
+		if value.why = write(ctx, tenant, value.key); value.why == "" {
+			room -= value.size
+		} else {
+			s.refused = append(s.refused, value)
 		}
 		s.stale = s.stale[1:]
 	}
@@ -453,23 +433,23 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 
 func (v staleValue) named() string { return "Secret " + strings.TrimPrefix(v.key, secretsPrefix) }
 
-// write says why the value stays as it is, and nothing where it is on the first key or gone. Its error is of a request without an answer.
-func write(ctx context.Context, tenant *tenantclient.Client, key string) (string, error) {
+// write says why the value may still be as it was, and nothing where it is on the first key or gone.
+func write(ctx context.Context, tenant *tenantclient.Client, key string) string {
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(key, secretsPrefix), "/")
 	ctx, cancel := context.WithTimeout(ctx, rewriteTimeout)
 	defer cancel()
-	_, err := tenant.Do(ctx, tenant.Patch(types.MergePatchType).AbsPath("/api/v1/namespaces", namespace, "secrets", name).SetHeader("Accept", metadataOnly).Body([]byte("{}")))
+	_, err := tenant.Do(ctx, tenant.Patch(types.MergePatchType).AbsPath("/api/v1/namespaces", namespace, "secrets", name).Param("includeObject", string(metav1.IncludeNone)).SetHeader("Accept", asTable).Body([]byte("{}")))
 	var answered apierrors.APIStatus
 	switch {
 	case err == nil:
-		return "", nil
+		return ""
 	case !errors.As(err, &answered):
-		return "", err
+		return "for which the tenant's API server gives no answer: " + apistatus.Why(err)
 	case answered.Status().Message == apierrors.NewNotFound(corev1.Resource("secrets"), name).Error():
-		return "", nil
+		return ""
 	// The Secret stays: up to 1.36 the API server looks for the Namespace first, and later where a webhook or a policy selects namespaces.
 	case answered.Status().Message == apierrors.NewNotFound(corev1.Resource("namespaces"), namespace).Error():
-		return "whose Namespace is gone: delete the Secret or create the Namespace again", nil
+		return "whose Namespace is gone: delete the Secret or create the Namespace again"
 	}
-	return "which " + tenantclient.Refused(apistatus.OfSecret(err)), nil
+	return "which " + tenantclient.Refused(apistatus.OfSecret(err))
 }

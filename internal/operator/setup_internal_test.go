@@ -139,13 +139,6 @@ func TestEveryControllerGivesAChangeOfTheClientCABundleFiveMinutesToReachEveryAP
 	}
 }
 
-func TestTheRewritesAreBounded(t *testing.T) {
-	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	if rewrites := c.encryption.Rewrites; rewrites != 5 {
-		t.Errorf("%d tenants write their Secrets again at once, want 5", rewrites)
-	}
-}
-
 func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), SignerImage: "signer", OperatorNamespace: "lodia"}
 	if got := newRehearsal(nil, nil, in); got.MaxConcurrent != 5 || got.SignerImage != "signer" || got.OperatorNamespace != "lodia" {
