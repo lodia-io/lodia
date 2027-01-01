@@ -53,7 +53,7 @@ put "$uid/prod-eu-cakey-cluster.yaml"
 
 Put back only what is missing: first [`encryption-config`](encryption-key.md), then `sa-keys`, then the CA keys, then `kubelet-signer`.
 
-`CertificatesReady` is true again within a minute, or six without a copy of `kubelet-signer`.
+`CertificatesReady` is true again within a minute, or says what a new `kubelet-signer` waits for.
 End a pause with `spec.paused: false`: until then API servers and controller managers that restart wait beside older copies.
 Then [copy the keys](../operate/ca-keys.md) again.
 

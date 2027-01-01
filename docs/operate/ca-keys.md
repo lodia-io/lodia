@@ -54,7 +54,7 @@ If it leaks, [rotate everything](../guides/rotate-credentials.md#everything-leak
 | `cakey-client` | [a rotation](../runbooks/ca-key.md#cakey-client) replaces it |
 | `cakey-etcd`, `cakey-front-proxy` | [a rotation](../runbooks/ca-key.md#cakey-etcd-and-cakey-front-proxy) replaces them |
 | `cakey-kubeconfig-requests` | Lodia makes a new one, and the kubeconfigs already handed out work until they expire |
-| `kubelet-signer` | a new one takes its place after five minutes, as long as `client-ca` is there |
+| `kubelet-signer` | a new one signs after five minutes or more, as long as `client-ca` is there |
 
 `client-ca` needs no copy: Lodia writes it again from the others.
 A rotation replaces what is lost only with [`ifLost: Replace`](../runbooks/ca-key.md#without-a-copy).

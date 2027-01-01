@@ -199,8 +199,8 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, c rotatable, objects []
 	return q, nil
 }
 
-// spent says that the grace of o has begun, or had before its Secret was lost again.
-// From then on there is a copy to ask for (docs/operate/ca-keys.md), and ifLost of o was for the loss before it.
+// spent says that the grace of o is dated, or was before its Secret was lost again.
+// Once it begins there is a copy to ask for (docs/operate/ca-keys.md), and ifLost of o was for the loss before it.
 func spent(o *lodiav1alpha1.CredentialRotation) bool {
 	return o.Spec.IfLost == lodiav1alpha1.IfLostReplace && o.Status.GraceEndTime != nil
 }
