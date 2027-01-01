@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 	"gopkg.in/natefinch/lumberjack.v2"
 	"k8s.io/client-go/rest"
 
@@ -945,22 +947,6 @@ func TestEachWaitDialsForHoursAndRunsNothingOnceItIsTold(t *testing.T) {
 	}
 }
 
-func TestATryThatNobodyAnswersEndsAfterTwentySeconds(t *testing.T) {
-	runsNothing(t)
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		start := time.Now()
-		becomeWhenReady(ctx, []string{"sh"}, "kube-apiserver", slog.New(slog.DiscardHandler), func(try context.Context) error {
-			<-try.Done()
-			cancel()
-			return try.Err()
-		})
-		if took := time.Since(start); took != 20*time.Second {
-			t.Errorf("the try ended after %s, want 20s", took)
-		}
-	})
-}
-
 func forwarding(t *testing.T, to string) (address string, closed <-chan struct{}) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -995,45 +981,80 @@ func forwarding(t *testing.T, to string) (address string, closed <-chan struct{}
 	return listener.Addr().String(), ends
 }
 
-func TestWaitEtcdLeavesAnEtcdThatNeverAnswersAtTheEndOfEachTry(t *testing.T) {
-	previous := waitTimeout
-	waitTimeout = time.Second
-	t.Cleanup(func() { waitTimeout = previous })
-	mute := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
-		<-stream.Context().Done()
-		return nil
-	}))
-	t.Cleanup(mute.Stop)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+type dial = func(context.Context) (net.Conn, error)
+
+func reading(t *testing.T, answer func(grpc.ServerStream) error) dial {
+	t.Helper()
+	server := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error { return answer(stream) }))
+	t.Cleanup(server.Stop)
+	listener := bufconn.Listen(1 << 20)
+	go func() { _ = server.Serve(listener) }()
+	return listener.DialContext
+}
+
+func mute(grpc.ServerStream) error {
+	time.Sleep(time.Minute)
+	return nil
+}
+
+func inFakeTime(t *testing.T, told time.Duration, members func(*testing.T) map[string]dial) (log string, ran []time.Duration) {
+	t.Helper()
+	dialed, executed := dialEtcd, execute
+	t.Cleanup(func() { dialEtcd, execute = dialed, executed })
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		at := members(t)
+		dialEtcd = func(ctx context.Context, _, address string) (net.Conn, error) { return at[address](ctx) }
+		runs := make(chan time.Duration, len(at))
+		execute = func(string, []string, []string) error {
+			runs <- time.Since(start)
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), told)
+		defer cancel()
+		var stderr syncBuffer
+		code := waits["wait-etcd"](ctx, []string{"sh", "--etcd-servers=http://" + strings.Join(slices.Sorted(maps.Keys(at)), ",http://")}, &stderr)
+		ended := time.Since(start)
+		time.Sleep(time.Hour)
+		close(runs)
+		for run := range runs {
+			ran = append(ran, run)
+		}
+		log = stderr.String()
+		if code != 0 || len(ran) == 0 && ended != told {
+			t.Errorf("wait-etcd exited %d after %s, want 0 and, without an answer, as soon as it is told after %s: %s", code, ended, told, log)
+		}
+	})
+	return log, ran
+}
+
+type noted struct {
+	net.Conn
+	closed func()
+}
+
+func (n noted) Close() error {
+	n.closed()
+	return n.Conn.Close()
+}
+
+func TestWaitEtcdLeavesAMemberThatNeverAnswersAfterTwentySeconds(t *testing.T) {
+	ends := make(chan time.Duration, 100)
+	log, ran := inFakeTime(t, time.Minute, func(t *testing.T) map[string]dial {
+		start, member := time.Now(), reading(t, mute)
+		return map[string]dial{"etcd": func(ctx context.Context) (net.Conn, error) {
+			conn, err := member(ctx)
+			return noted{conn, func() { ends <- time.Since(start) }}, err
+		}}
+	})
+	close(ends)
+	var left []time.Duration
+	for end := range ends {
+		left = append(left, end)
 	}
-	go func() { _ = mute.Serve(listener) }()
-	for name, c := range map[string]struct{ to, says string }{
-		"the connection": {"", "accepts the connection and does not answer"},
-		"the read":       {listener.Addr().String(), "context deadline exceeded"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			address, closed := forwarding(t, c.to)
-			start := time.Now()
-			log, ran := waiting(t, "wait-etcd", "sh", "--etcd-servers=http://"+address)
-			for try := 1; try <= 2; try++ {
-				select {
-				case <-closed:
-				case got := <-ran:
-					t.Fatalf("wait-etcd ran %q without an answer: %s", got, log.String())
-				case <-time.After(10 * time.Second):
-					mute.Stop()
-					t.Fatalf("try %d still has its connection 10s later, want it closed after 1s: %s", try, log.String())
-				}
-			}
-			if took := time.Since(start); took < 2500*time.Millisecond {
-				t.Errorf("two tries ended after %s, want 1s for each and half a second between them", took)
-			}
-			if got := strings.Count(log.String(), c.says); got != 1 {
-				t.Errorf("wait-etcd logged %q %d times, want once: %s", c.says, got, log.String())
-			}
-		})
+	left = slices.Compact(left)
+	if want := []time.Duration{20 * time.Second, 40500 * time.Millisecond, time.Minute}; len(ran) > 0 || !slices.Equal(left, want) {
+		t.Errorf("wait-etcd closed its connections after %s, want %s, and ran its command after %s, want never: %s", left, want, ran, log)
 	}
 }
 

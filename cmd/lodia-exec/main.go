@@ -71,12 +71,14 @@ const waitEvery = 500 * time.Millisecond
 // waitTimeout is kube-apiserver's own for a connection to its etcd
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L67-L70):
 // a shorter one could hold back for ever a component that would start.
-var waitTimeout = 20 * time.Second
+const waitTimeout = 20 * time.Second
 
 // waitDialer bounds a dial with its name lookup, which takes a second beside each dead nameserver, and a pod has three at most
 // (https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config).
 // One that hangs on a packet lost while the node's rules are written starts over sooner.
 var waitDialer = &net.Dialer{Timeout: 4 * time.Second}
+
+var dialEtcd = waitDialer.DialContext
 
 // terminationLog is the kubelet's default terminationMessagePath.
 var terminationLog = "/dev/termination-log"
@@ -312,7 +314,7 @@ func askEtcd(ctx context.Context, flags map[string]string) error {
 			// With it gRPC ignores the environment's proxy, and no Service of the namespace is behind one
 			// (https://github.com/grpc/grpc-go/blob/v1.86.0/resolver_wrapper.go#L84-L93).
 			grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) {
-				return waitDialer.DialContext(ctx, "tcp", address)
+				return dialEtcd(ctx, "tcp", address)
 			}),
 			grpc.WithChainUnaryInterceptor(once(&connected)),
 		},
