@@ -267,7 +267,6 @@ func TestAnEmptiedVolumeBesideTwoIsDataLostAndNoDataWithoutAQuorum(t *testing.T)
 		t.Error("one member of three took a write, so the one without data voted")
 	}
 	lost.stop()
-	lost.times.look = time.Hour
 	lost.start()
 	eventually(t, "the page says NoData", func() bool {
 		page := lost.page()

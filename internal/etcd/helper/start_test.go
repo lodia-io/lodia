@@ -108,6 +108,16 @@ func TestGoIsSeenSoonAfterTheWordIsTried(t *testing.T) {
 	m.awaitReady()
 }
 
+func TestAStartThatWaitsLooksByTheTablesOwnTime(t *testing.T) {
+	t.Parallel()
+	m := memberOn(t, "127.0.0.1", sleeps, "")
+	m.times.look = time.Hour
+	m.start()
+	m.await(etcdpage.StateNoData)
+	m.say(empty(wordA, false))
+	m.await(etcdpage.StateTried)
+}
+
 func sumsBut(t *testing.T, dir, name string) map[string]string {
 	t.Helper()
 	if err := os.Chmod(filepath.Join(dir, name), 0o700); err != nil {

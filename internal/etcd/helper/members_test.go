@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -167,6 +168,11 @@ func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 			return lists(inLog, all.listed(0, id, "", true), all.listed(1, 2, "cp-etcd-1", false), all.listed(2, 3, "", false))
 		}
 	}
+	twoAddresses := func(all *tenant) answers {
+		two := all.listed(1, 2, "cp-etcd-1", false)
+		two.PeerURLs = append(two.PeerURLs, "https://127.0.0.1:1")
+		return lists(inLog, all.listed(0, another, "", true), two, all.listed(2, 3, "", false))
+	}
 	gaveItsName := func(all *tenant) answers {
 		return lists(inLog, all.listed(1, 2, "cp-etcd-1", false), all.listed(0, another, "cp-etcd-0", true))
 	}
@@ -213,51 +219,53 @@ func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 		state  etcdpage.State
 		claim  string
 		failed string
+		waits  string
 	}{
-		{"its member, its data", voter(mine), data, "", starts, asItWas, ""},
-		{"its member, its data, and a word for another", voter(mine), data, join(noID), etcdpage.StateFailed, asItWas, noID},
-		{"its learner, its data", learner(mine), data, "", starts, asItWas, ""},
-		{"its learner, its data, and the word that it came of", learner(mine), data, join(itsID), starts, asItWas, ""},
-		{"a member of its ID in another cluster", otherCluster, data, "", etcdpage.StateDataLost, setAside, itsID},
+		{"its member, its data", voter(mine), data, "", starts, asItWas, "", ""},
+		{"its member, its data, and a word for another", voter(mine), data, join(noID), etcdpage.StateFailed, asItWas, noID, ""},
+		{"its learner, its data", learner(mine), data, "", starts, asItWas, "", ""},
+		{"its learner, its data, and the word that it came of", learner(mine), data, join(itsID), starts, asItWas, "", ""},
+		{"a member of its ID in another cluster", otherCluster, data, "", etcdpage.StateDataLost, setAside, itsID, ""},
 
-		{"a learner that never ran, another's data", learner(another), dataAndOlder, "", etcdpage.StateNotListed, asItWas, ""},
-		{"a learner that never ran, no data", learner(another), nothing, "", etcdpage.StateNotListed, asItWas, ""},
-		{"a learner that never ran, another's data, and its word", learner(another), dataAndOlder, join(anotherID), starts, gone, ""},
-		{"a learner that never ran, no data, and its word", learner(another), nothing, join(anotherID), starts, gone, ""},
-		{"a learner that never ran, what a deletion that broke off left, and its word", learner(another), remains, join(anotherID), starts, gone, ""},
-		{"a learner that never ran, another's data, and another word", learner(another), dataAndOlder, join(noID), etcdpage.StateFailed, asItWas, noID},
-		{"a learner that never ran, another's data, and the word of that data", learner(another), dataAndOlder, join(itsID), etcdpage.StateNotListed, asItWas, ""},
-		{"a learner that never ran, no data, and a word for a new cluster", learner(another), nothing, empty(wordA, true), etcdpage.StateNotListed, asItWas, ""},
+		{"a learner that never ran, another's data", learner(another), dataAndOlder, "", etcdpage.StateNotListed, asItWas, "", "as the learner " + anotherID},
+		{"a learner that never ran, no data", learner(another), nothing, "", etcdpage.StateNotListed, asItWas, "", ""},
+		{"a learner that never ran, another's data, and its word", learner(another), dataAndOlder, join(anotherID), starts, gone, "", ""},
+		{"a learner that never ran, no data, and its word", learner(another), nothing, join(anotherID), starts, gone, "", ""},
+		{"a learner that never ran beside a member of two addresses, and its word", twoAddresses, nothing, join(anotherID), starts, gone, "", ""},
+		{"a learner that never ran, what a deletion that broke off left, and its word", learner(another), remains, join(anotherID), starts, gone, "", ""},
+		{"a learner that never ran, another's data, and another word", learner(another), dataAndOlder, join(noID), etcdpage.StateFailed, asItWas, noID, ""},
+		{"a learner that never ran, another's data, and the word of that data", learner(another), dataAndOlder, join(itsID), etcdpage.StateNotListed, asItWas, "", ""},
+		{"a learner that never ran, no data, and a word for a new cluster", learner(another), nothing, empty(wordA, true), etcdpage.StateNotListed, asItWas, "", ""},
 
-		{"a member that has run, another's data", voter(another), data, "", etcdpage.StateDataLost, setAside, anotherID},
-		{"a member that has run, another's data beside older", voter(another), dataAndOlder, "", etcdpage.StateDataLost, setAside, anotherID},
-		{"a member that has run, no data", voter(another), older, "", etcdpage.StateDataLost, asItWas, anotherID},
-		{"a member that has run, what is no data", voter(another), remains, "", etcdpage.StateDataLost, asItWas, anotherID},
-		{"a member that has run, another's data, and its word", voter(another), data, join(anotherID), etcdpage.StateFailed, asItWas, anotherID},
-		{"a learner that has run, no data, and its word", gaveItsName, older, join(anotherID), etcdpage.StateFailed, asItWas, anotherID},
-		{"a voter that never ran, another's data, and its word", voterToBe, data, join(anotherID), etcdpage.StateFailed, asItWas, anotherID},
-		{"a member that has run, no data, and a word for a new cluster", voter(another), nothing, empty(wordA, true), etcdpage.StateDataLost, asItWas, anotherID},
+		{"a member that has run, another's data", voter(another), data, "", etcdpage.StateDataLost, setAside, anotherID, ""},
+		{"a member that has run, another's data beside older", voter(another), dataAndOlder, "", etcdpage.StateDataLost, setAside, anotherID, ""},
+		{"a member that has run, no data", voter(another), older, "", etcdpage.StateDataLost, asItWas, anotherID, ""},
+		{"a member that has run, what is no data", voter(another), remains, "", etcdpage.StateDataLost, asItWas, anotherID, ""},
+		{"a member that has run, another's data, and its word", voter(another), data, join(anotherID), etcdpage.StateFailed, asItWas, anotherID, ""},
+		{"a learner that has run, no data, and its word", gaveItsName, older, join(anotherID), etcdpage.StateFailed, asItWas, anotherID, ""},
+		{"a voter that never ran, another's data, and its word", voterToBe, data, join(anotherID), etcdpage.StateFailed, asItWas, anotherID, ""},
+		{"a member that has run, no data, and a word for a new cluster", voter(another), nothing, empty(wordA, true), etcdpage.StateDataLost, asItWas, anotherID, ""},
 
-		{"no member, its data", unlisted, data, "", etcdpage.StateNotListed, setAside, ""},
-		{"no member, its data beside older", unlisted, dataAndOlder, "", etcdpage.StateNotListed, setAside, ""},
-		{"no member, no data", unlisted, older, "", etcdpage.StateNotListed, asItWas, ""},
-		{"no member, no data, and a word", unlisted, older, join(anotherID), etcdpage.StateFailed, asItWas, anotherID},
+		{"no member, its data", unlisted, data, "", etcdpage.StateNotListed, setAside, "", ""},
+		{"no member, its data beside older", unlisted, dataAndOlder, "", etcdpage.StateNotListed, setAside, "", ""},
+		{"no member, no data", unlisted, older, "", etcdpage.StateNotListed, asItWas, "", ""},
+		{"no member, no data, and a word", unlisted, older, join(anotherID), etcdpage.StateFailed, asItWas, anotherID, ""},
 
-		{"nothing, its data", nil, data, "", starts, asItWas, ""},
-		{"nothing, no data", nil, older, "", etcdpage.StateNoData, asItWas, ""},
-		{"nothing, its data, and the word that it came of", nil, data, join(itsID), starts, asItWas, ""},
-		{"nothing, another's data, and a word", nil, dataAndOlder, join(anotherID), "", asItWas, ""},
-		{"nothing, no data, and a word", nil, remains, join(anotherID), etcdpage.StateNoData, asItWas, ""},
+		{"nothing, its data", nil, data, "", starts, asItWas, "", ""},
+		{"nothing, no data", nil, older, "", etcdpage.StateNoData, asItWas, "", ""},
+		{"nothing, its data, and the word that it came of", nil, data, join(itsID), starts, asItWas, "", ""},
+		{"nothing, another's data, and a word", nil, dataAndOlder, join(anotherID), "", asItWas, "", ""},
+		{"nothing, no data, and a word", nil, remains, join(anotherID), etcdpage.StateNoData, asItWas, "", "an answer of the cluster that the word is to join"},
 
-		{"a learner that never ran, a broken log, and its word", learner(another), broken, join(anotherID), starts, gone, ""},
-		{"a learner that never ran, a broken log", learner(another), broken, "", etcdpage.StateUnreadable, asItWas, "ends"},
-		{"a learner that never ran, a broken log, and another word", learner(another), broken, join(noID), etcdpage.StateUnreadable, asItWas, "ends"},
-		{"a learner that never ran, a log that broke after its word", learner(another), brokenAfterTheWord, join(anotherID), etcdpage.StateUnreadable, asItWas, "ends"},
-		{"a member that has run, a broken log, and its word", voter(another), broken, join(anotherID), etcdpage.StateUnreadable, asItWas, "ends"},
-		{"no member, a broken log", unlisted, broken, "", etcdpage.StateUnreadable, asItWas, "ends"},
-		{"nothing, a broken log, and a word", nil, broken, join(anotherID), etcdpage.StateUnreadable, asItWas, "ends"},
-		{"a learner that never ran, a damaged log, and its word", learner(another), damaged, join(anotherID), etcdpage.StateUnreadable, asItWas, "crc"},
-		{"a learner that never ran, another member's volume, and its word", learner(another), foreign, join(anotherID), etcdpage.StateForeign, asItWas, "cp-etcd-1"},
+		{"a learner that never ran, a broken log, and its word", learner(another), broken, join(anotherID), starts, gone, "", ""},
+		{"a learner that never ran, a broken log", learner(another), broken, "", etcdpage.StateUnreadable, asItWas, "ends", ""},
+		{"a learner that never ran, a broken log, and another word", learner(another), broken, join(noID), etcdpage.StateUnreadable, asItWas, "ends", ""},
+		{"a learner that never ran, a log that broke after its word", learner(another), brokenAfterTheWord, join(anotherID), etcdpage.StateUnreadable, asItWas, "ends", ""},
+		{"a member that has run, a broken log, and its word", voter(another), broken, join(anotherID), etcdpage.StateUnreadable, asItWas, "ends", ""},
+		{"no member, a broken log", unlisted, broken, "", etcdpage.StateUnreadable, asItWas, "ends", ""},
+		{"nothing, a broken log, and a word", nil, broken, join(anotherID), etcdpage.StateUnreadable, asItWas, "ends", ""},
+		{"a learner that never ran, a damaged log, and its word", learner(another), damaged, join(anotherID), etcdpage.StateUnreadable, asItWas, "crc", ""},
+		{"a learner that never ran, another member's volume, and its word", learner(another), foreign, join(anotherID), etcdpage.StateForeign, asItWas, "cp-etcd-1", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -293,8 +301,8 @@ func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 				}
 				return
 			}
-			if l != nil || page.State != c.state || page.Waits == "" || !strings.Contains(page.Failed, c.failed) || (c.failed == "") != (page.Failed == "") {
-				t.Fatalf("etcd is to start with %+v, and the page says %+v, want %q, why, and what it waits for", l, page, c.state)
+			if l != nil || page.State != c.state || page.Waits == "" || !strings.Contains(page.Waits, c.waits) || !strings.Contains(page.Failed, c.failed) || (c.failed == "") != (page.Failed == "") {
+				t.Fatalf("etcd is to start with %+v, and the page says %+v, want %q, with %q in why and %q in what it waits for", l, page, c.state, c.failed, c.waits)
 			}
 
 			h = m.helper()
@@ -376,6 +384,19 @@ func TestTheFirstAnswerCountsWhateverTheOthersDo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestALongWaitKeepsNoQuestionOpen(t *testing.T) {
+	all := newTenant(t, "127.0.0.1")
+	m := all.member(t, 0, sleeps, "")
+	all.answer(t, 1, lists(inLog, all.listed(0, another, "cp-etcd-0", false)))
+	h := m.helper()
+	h.look(soon(t))
+	before := runtime.NumGoroutine()
+	for range 100 {
+		h.look(soon(t))
+	}
+	eventually(t, "the goroutines of a hundred questions have ended", func() bool { return runtime.NumGoroutine() < before+50 })
 }
 
 func TestAnAnswerOfWhoeverIsNotTheMemberIsNone(t *testing.T) {
@@ -635,6 +656,21 @@ func TestAHelperThatIsToldToEndWhileItAsksDecidesNothing(t *testing.T) {
 	h.silent = patience
 	if l, page := h.look(told), h.current(); l != nil || page.State != "" || time.Since(asked) > 10*time.Second {
 		t.Errorf("after %s etcd is to start with %+v, and the page says %+v, want no decision at once", time.Since(asked), l, page)
+	}
+}
+
+func TestAJoinerKeepsTheWordsThatWereObeyedBefore(t *testing.T) {
+	t.Parallel()
+	all := newTenant(t, "127.0.0.1")
+	m := all.member(t, 0, sleeps, "")
+	m.log(oneEntry)
+	m.write(noteFile, `{"controlPlane":"`+controlPlane+`","member":"cp-etcd-0","words":["`+wordA+`"]}`)
+	all.answer(t, 1, lists(inLog, all.listed(0, another, "", true)))
+	m.say(join("0000000000000008"))
+	h := m.helper()
+	l := h.look(soon(t))
+	if want := []string{wordA, "join-0000000000000008"}; l == nil || !slices.Equal(l.words, want) {
+		t.Errorf("etcd is to start with %+v, and the page says %+v, want the words %v for the notes", l, h.current(), want)
 	}
 }
 
