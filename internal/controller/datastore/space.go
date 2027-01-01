@@ -36,8 +36,7 @@ import (
 )
 
 const (
-	SpaceName         = "datastore-space"
-	SpaceFieldManager = "lodia/" + SpaceName
+	SpaceName = "datastore-space"
 
 	spaceAgain = 10 * time.Second
 
@@ -67,15 +66,10 @@ const (
 	// Each one silences its member, and what a failed one leaves on the volume stays there until the member starts again
 	// (etcd@v3.5.27 server/mvcc/backend/backend.go#L532-L537).
 	rest = 10 * time.Minute
-
-	saveTimeout = time.Minute
-
-	// freedTaskPrefix stands before a UID and the second of the recovery.
-	freedTaskPrefix = "freed-"
 )
 
 // SpaceReconciler has an etcd that stopped at its quota take writes again (docs/decisions/free-a-full-etcd.md).
-// Its passes go on while DatastoreReady names the full etcd, and until the store holds a full snapshot from after the recovery.
+// Its passes go on while DatastoreReady names the full etcd, and until one has found it open.
 type SpaceReconciler struct {
 	client.Client
 	// Reader reads the members' pods, which the cache does not hold.
@@ -93,10 +87,9 @@ type SpaceReconciler struct {
 // recovery is of the last time that an etcd was found full.
 type recovery struct {
 	uid types.UID
-	at  time.Time
-	// saved says that the store needs no snapshot from after it any more.
-	saved bool
-	seen  seen
+	// over says that a later pass found it open: the one that lifts the alarm cannot, since the first write may arm it again.
+	over bool
+	seen seen
 }
 
 // seen is what the looks at a full etcd leave for the next one.
@@ -121,7 +114,6 @@ func (r *SpaceReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error 
 
 func spaceReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	c := wake.Copy(cp)
-	c.Status.Restore = cp.Status.Restore
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Whole})
 	return c
 }
@@ -135,7 +127,6 @@ func spaceWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 
 func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -157,7 +148,7 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	cp := spaceReads(stored)
 	last, known := r.last(key, cp.UID)
 	switch {
-	case !cp.DeletionTimestamp.IsZero(), !recordedFull(cp) && (!known || last.saved && last.seen.until.IsZero()):
+	case !cp.DeletionTimestamp.IsZero(), !recordedFull(cp) && (!known || last.over && last.seen.until.IsZero()):
 		r.forget(key)
 		return ctrl.Result{}, nil
 	case ptr.Deref(cp.Spec.Paused, false):
@@ -176,22 +167,9 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	ready := ptr.Deref(meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady), metav1.Condition{})
 	found, err := r.free(ctx, etcd, ready.LastTransitionTime.Time, &last.seen)
-	now := r.Clock.Now()
-	r.logs.Of(key).Info(ctx, now, "free the full etcd", err, "etcd", etcd.Name())
-	// The record says full: another operator may have freed it, and lost what it knew before it asked for the snapshot.
-	if found || !known {
-		// The restore of a tenant ends with a full snapshot of its own.
-		last.at, last.saved = now, restores(cp)
-	}
-	r.keep(key, last)
-	// A pass that lifted the alarm leaves the snapshot to the next one: the first write may arm it again.
-	if open := err == nil && !found; !open || last.saved {
-		return again, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, saveTimeout)
-	defer cancel()
-	if last.saved, err = r.save(ctx, cp, etcd, last.at); err != nil {
-		return ctrl.Result{}, err
+	r.logs.Of(key).Info(ctx, r.Clock.Now(), "free the full etcd", err, "etcd", etcd.Name())
+	if found || err == nil {
+		last.over = !found
 	}
 	r.keep(key, last)
 	return again, nil
@@ -260,8 +238,7 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 	}
 	compacted, err := ask(voters, func(v *voter) (err error) {
 		if err := compact(ctx, c, v.url, revision); err != nil {
-			// What held it up has taken the file's place in memory, too: for a full snapshot etcd first reads every object
-			// (etcd-backup-restore@v0.46.0 pkg/snapshot/snapshotter/snapshotter.go#L341).
+			// What held it up has taken the file's place in memory, too.
 			last.loaded = slices.DeleteFunc(last.loaded, func(url string) bool { return url == v.url })
 			return fmt.Errorf("compact member %s to revision %d: %w", v.url, revision, err)
 		}
@@ -501,31 +478,6 @@ func work(ctx context.Context, c *clientv3.Client, url string, call func(context
 	ctx, cancel := context.WithTimeout(clientv3.WithRequireLeader(ctx), workTimeout)
 	defer cancel()
 	return rpctypes.Error(call(ctx, conn))
-}
-
-// save asks for a full snapshot until one is taken: a restore of one from before the recovery comes back full.
-// etcd-druid rejects a task beside another of the Etcd
-// (etcd-druid@v0.40.1 internal/controller/etcdopstask/reconcile_task.go#L101-L117),
-// and a sidecar that has just started fails one until it has taken its own first snapshot
-// (etcd-backup-restore@v0.46.0 pkg/snapshot/snapshotter/snapshotter.go#L206-L210).
-func (r *SpaceReconciler) save(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, at time.Time) (bool, error) {
-	if etcd.Snapshots() == nil {
-		return true, nil
-	}
-	meta := ownTaskMeta(cp, fmt.Sprintf("%s%s-%d", freedTaskPrefix, cp.UID, at.Unix()))
-	task, err := r.Druid.SnapshotOf(ctx, r.Client, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name})
-	switch {
-	case err != nil:
-		return false, err
-	case task == nil && etcd.NoSnapshotYet() == "":
-		return false, r.Druid.FullSnapshot(ctx, r.Client, SpaceFieldManager, meta, etcd)
-	case task == nil || !task.Ended():
-		return false, nil
-	case task.Succeeded():
-		return true, nil
-	}
-	_, _, err = r.Druid.Resend(ctx, r.Client, r.Clock.Now(), task, at)
-	return false, err
 }
 
 func (r *SpaceReconciler) last(key types.NamespacedName, uid types.UID) (recovery, bool) {

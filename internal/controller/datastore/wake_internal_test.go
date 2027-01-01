@@ -25,7 +25,7 @@ func TestTheRehearsalOfBackupsWakesForWhatItReads(t *testing.T) {
 func TestTheRecoveryOfAFullEtcdWakesForWhatItReads(t *testing.T) {
 	waketest.Wakes(t, wake.On(spaceReads, spaceWakes),
 		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
-		"status.conditions[DatastoreReady].reason", "status.restore",
+		"status.conditions[DatastoreReady].reason",
 	)
 }
 

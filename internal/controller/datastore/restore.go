@@ -23,15 +23,6 @@ import (
 // restoreTaskPrefix stands before a UID, as backupTaskPrefix does.
 const restoreTaskPrefix = "restore-"
 
-func ownTaskMeta(cp *lodiav1alpha1.ControlPlane, name string) metav1.ObjectMeta {
-	return metav1.ObjectMeta{
-		Name:            name,
-		Namespace:       cp.Namespace,
-		Labels:          map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
-	}
-}
-
 // restoreFirst is why no Etcd starts, since one without the data of cp's Backup would start empty.
 func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
