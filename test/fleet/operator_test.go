@@ -26,22 +26,16 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/go-logr/logr"
-	clientv3 "go.etcd.io/etcd/client/v3"
-	gozap "go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -114,15 +108,16 @@ func operate(s operatorSettings) error {
 	in := operator.Inputs{
 		Config: config, Version: s.Version, SignerImage: "registry.example/lodia-signer:fleet", ExecImage: "registry.example/lodia-exec:fleet",
 		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, EtcdDruidDeployment: druidDeployment, OperatorNamespace: operatorNamespace, Served: served,
-		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", s.Tenants)
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if address != s.Etcd {
+				address = s.Tenants
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, address)
 		},
 	}
-	sources, err := operator.Setup(mgr, in)
-	if err != nil {
+	if _, err := operator.Setup(mgr, in); err != nil {
 		return err
 	}
-	sources.Etcd.EtcdClient = sampleEtcd(mgr.GetCache(), sources.Health.Secrets, s.Etcd)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -133,26 +128,6 @@ func operate(s operatorSettings) error {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
-}
-
-func sampleEtcd(cache, reader client.Reader, endpoint string) func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-	return func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
-		etcd := &druidv1alpha1.Etcd{}
-		if err := cache.Get(ctx, client.ObjectKey{Namespace: store.Namespace(), Name: store.Name()}, etcd); err != nil {
-			return nil, err
-		}
-		refs := etcd.Spec.Etcd.ClientUrlTLS
-		if refs == nil {
-			return nil, fmt.Errorf("no client TLS in Etcd %s", etcd.Name)
-		}
-		readByTheEnginesDial := []string{refs.ClientTLSSecretRef.Name, refs.TLSCASecretRef.Name}
-		for _, name := range readByTheEnginesDial {
-			if err := reader.Get(ctx, client.ObjectKey{Namespace: etcd.Namespace, Name: name}, &corev1.Secret{}); err != nil {
-				return nil, err
-			}
-		}
-		return clientv3.New(clientv3.Config{Context: ctx, Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second, Logger: gozap.NewNop()})
-	}
 }
 
 type requests struct {

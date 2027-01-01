@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,15 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/testetcd"
 )
+
+func TestMain(m *testing.M) {
+	if err := os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
 
 func storeWithTLS(t *testing.T) *etcddruid.Store {
 	t.Helper()
@@ -77,6 +86,21 @@ func TestACallThatFindsNoConnectionSaysWhyAndNoLogOfTheClientDoes(t *testing.T) 
 				t.Errorf("a call to an address where nothing listens returned %v, want its deadline and the refused connection", err)
 			}
 		})
+	}
+}
+
+func TestAnEtcdIsDialedPastTheProxyOfTheEnvironment(t *testing.T) {
+	t.Parallel()
+	const notExemptAsLoopback = "0.0.0.0"
+	c, err := etcddruid.Connect(t.Context(), strings.Replace(testetcd.Start(t, testetcd.Config{}).ClientURL, "127.0.0.1", notExemptAsLoopback, 1), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := c.Get(ctx, "/key"); err != nil {
+		t.Errorf("with HTTPS_PROXY set, a read of an etcd returned %v, want its answer and no word to the proxy", err)
 	}
 }
 

@@ -327,8 +327,25 @@ func (d deployments) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if equality.Semantic.DeepEqual(deployment.Status, want) {
 		return ctrl.Result{}, nil
 	}
+	if deployment.Labels[lodiav1alpha1.ComponentLabel] == lodiav1alpha1.APIServerComponent {
+		if err := d.pod(ctx, deployment); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	deployment.Status = want
 	return ctrl.Result{}, client.IgnoreNotFound(d.Status().Update(ctx, deployment))
+}
+
+func (d deployments) pod(ctx context.Context, deployment *appsv1.Deployment) error {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: deployment.Name + "-0", Namespace: deployment.Namespace, Labels: deployment.Spec.Template.Labels},
+		Spec:       corev1.PodSpec{NodeName: "fleet", Containers: []corev1.Container{{Name: lodiav1alpha1.APIServerComponent, Image: "registry.example/kube-apiserver:fleet"}}},
+	}
+	if err := client.IgnoreAlreadyExists(d.Create(ctx, pod)); err != nil {
+		return err
+	}
+	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "192.0.2.1"}
+	return d.Status().Update(ctx, pod)
 }
 
 type druid struct{ client.Client }
