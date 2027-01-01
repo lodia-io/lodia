@@ -142,3 +142,4 @@ Each names what does not start, what the cluster refuses, or a pod on [a lost no
 ## Afterwards
 
 [Copy the CA keys](../operate/ca-keys.md) again.
+Delete the objects that are `Completed`, and keep none in Git: one that is applied anew rotates again.

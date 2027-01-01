@@ -18,4 +18,4 @@ The test suite applies every one of them.
 | [`backup.yaml`](backup.yaml) | a sealed copy of a cluster |
 | [`kubeconfigrequest.yaml`](kubeconfigrequest.yaml) | an hour of access for a person |
 | [`componentcredential.yaml`](componentcredential.yaml) | a credential of its own for a component beside the cluster, and what its pods may reach |
-| [`credentialrotation.yaml`](credentialrotation.yaml) | a new kubelet signer, when nothing has leaked and the old one has to be gone within a week |
+| [`credentialrotation.yaml`](credentialrotation.yaml) | a new kubelet signer, which no node notices |

@@ -17,7 +17,9 @@ import (
 
 func rotation(t *testing.T, name string) *unstructured.Unstructured {
 	t.Helper()
-	return example(t, "credentialrotation.yaml", name)
+	o := example(t, "credentialrotation.yaml", name)
+	set(t, o, int64(604800), "spec", "gracePeriodSeconds")
+	return o
 }
 
 func readyCondition(status, reason string) map[string]any {
@@ -105,7 +107,7 @@ func TestCredentialRotationValidation(t *testing.T) {
 		mutate func(*testing.T, *unstructured.Unstructured)
 		want   string
 	}{
-		{"the example", func(t *testing.T, o *unstructured.Unstructured) {}, ""},
+		{"the kubelet signer with a grace of a week", unchanged, ""},
 		{"a controlPlaneRef to a ControlPlane that does not exist", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "nowhere", "spec", "controlPlaneRef", "name")
 		}, ""},
