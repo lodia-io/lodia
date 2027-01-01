@@ -1017,10 +1017,11 @@ func TestABirthEndsAfterAnOperatorThatWasBehindGaveTheNextPodAnOlderWord(t *test
 				if _, err := behind.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)}); err != nil {
 					return err
 				}
-				if page, err := n.members.Etcd.Page(t.Context(), n.pod()); err != nil || page.State != "Tried" || page.Word != first {
-					return fmt.Errorf("the next pod says %+v, %v", page, err)
+				page, err := n.members.Etcd.Page(t.Context(), n.pod())
+				if err == nil && (page.State != "Tried" || page.Word != first) {
+					err = fmt.Errorf("the next pod says %+v", page)
 				}
-				return nil
+				return err
 			})
 			n.bears()
 			if started := n.records().Says.Started; started.Word == first {
