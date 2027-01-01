@@ -209,7 +209,7 @@ func until(now, due time.Time) time.Duration {
 func (t *tenant) answer(certificates metav1.Condition) *Answer {
 	certificates.ObservedGeneration, certificates.LastTransitionTime = t.cp.Generation, metav1.NewTime(t.now)
 	if certificates.Status != metav1.ConditionTrue {
-		// A Secret that somebody puts back without Lodia's label brings no event.
+		// A Secret without Lodia's label comes and goes without an event.
 		t.wakeAt(t.now.Add(time.Minute))
 	}
 	out := &Answer{
@@ -253,7 +253,7 @@ func (t *tenant) unusable() []string {
 
 func (t *tenant) serviceAccountKeys() ([]sakeys.Key, string) {
 	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
-	if slices.Contains(t.unadopted, name) || slices.ContainsFunc(t.foreign, func(f foreign) bool { return f.name == name }) {
+	if _, held := t.foreign[name]; held {
 		return nil, "Secret " + name + " is not this ControlPlane's, as CertificatesReady says"
 	}
 	s := t.existing[name]

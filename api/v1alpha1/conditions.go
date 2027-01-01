@@ -58,7 +58,6 @@ const (
 	ReasonIssuing                    = "Issuing"
 	ReasonKeyMissing                 = "KeyMissing"
 	ReasonSecretsControlledElsewhere = "SecretsControlledElsewhere"
-	ReasonSecretsExist               = "SecretsExist"
 )
 
 // AccessReady.
@@ -235,7 +234,6 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonRefusedBeforeHold:          WarningRefusal,
 	ReasonObjectsControlledElsewhere: WarningRefusal,
 	ReasonSecretsControlledElsewhere: WarningRefusal,
-	ReasonSecretsExist:               WarningRefusal,
 	ReasonDatastoreClassNotFound:     WarningRefusal,
 	ReasonBackupNotFound:             WarningRefusal,
 	ReasonGatewayNotFound:            WarningRefusal,

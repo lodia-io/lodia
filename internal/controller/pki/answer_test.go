@@ -222,9 +222,6 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			updateSecret(t, cp, "dev-etcd-ca-1", func(s *corev1.Secret) { s.Finalizers = append(s.Finalizers, "druid.gardener.cloud/test") })
 		}, true},
 		{"a Secret that goes", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { deleteSecrets(t, cp, "dev-ca-bundle") }, true},
-		{"a Secret that loses the label", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			updateSecret(t, cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.Labels = nil })
-		}, true},
 		{"the time that the tenant trusts the client CAs from", ofPlain, reportTrustLost, true},
 		{"the time that the tenant has the cluster CAs from", ofPlain, reportClusterCATaken, true},
 		{"the generation that the Etcd names", ofPlain, members(contract.EtcdMembers{Generation: 1}), true},
@@ -612,10 +609,6 @@ func TestARunThatLeavesCertificatesReadyFalseOrFailsIsFollowedByAnother(t *testi
 	}{
 		{"a refused write", lodiav1alpha1.ReasonIssuing, func(t *testing.T, k *remembered) {
 			deleteSecrets(t, k.cp, "dev-front-proxy-client")
-			k.r.Client = failingApply{Client: controller, secret: "dev-front-proxy-client"}
-		}, true},
-		{"a refused write that CertificatesReady does not count", lodiav1alpha1.ReasonIssued, func(t *testing.T, k *remembered) {
-			updateSecret(t, k.cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.OwnerReferences = nil })
 			k.r.Client = failingApply{Client: controller, secret: "dev-front-proxy-client"}
 		}, true},
 		{"another owner's Secret", lodiav1alpha1.ReasonSecretsControlledElsewhere, func(t *testing.T, k *remembered) { holdSecret(t, k.cp) }, false},

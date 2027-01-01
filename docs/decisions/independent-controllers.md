@@ -51,7 +51,7 @@ Decided 2026-10-25.
 - No event tells of a change outside the cache.
   So a wait on a Node, a volume claim or somebody else's object looks again by itself within a minute, inside a tenant, too.
 - An object under Lodia's name that nobody owns is adopted, but Tenant [adopts none](tenant-resources-by-inventory.md).
-  The other exceptions are an `Etcd` and its volumes, which could start a tenant on another's data, the copied keys of a `Backup`, and the Secrets of [a restored tenant](restore-replaces-the-source.md).
+  The other exceptions are an `Etcd` and its volumes, which could start a tenant on another's data, the copied keys of a `Backup`, and every Secret of PKI's.
   [A component's credential](a-credential-per-component.md) has exceptions of its own.
 
 ## Code

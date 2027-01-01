@@ -129,7 +129,7 @@ func (r *Part) internalPair(ctx context.Context, t *tenant, c internalCA) error 
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil)
 	return nil
 }
 

@@ -210,7 +210,7 @@ func TestAWriteLeavesTheLabelsAnnotationsOwnersAndFinalizersOfOthers(t *testing.
 	updateSecret(t, cp, serving, func(s *corev1.Secret) {
 		s.Labels["example.com/team"] = "a"
 		s.Annotations = map[string]string{"example.com/note": "b"}
-		s.OwnerReferences = []metav1.OwnerReference{owner}
+		s.OwnerReferences = append(s.OwnerReferences, owner)
 		s.Finalizers = []string{"example.com/held"}
 		s.Data[lodiav1alpha1.TLSCertKey] = []byte("garbage")
 	})

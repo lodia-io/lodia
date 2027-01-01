@@ -280,7 +280,8 @@ func (w *encryptionWalker) pass(s encryptionWalk) encryptionPass {
 		t.lost[lodiav1alpha1.RotationCredentialFrontProxyCA] = "lost"
 	}
 	if !s.Secret.lost() {
-		t.existing["dev-encryption-config"] = &corev1.Secret{ObjectMeta: owned, Type: corev1.SecretTypeOpaque, Data: w.record(s.Secret).content()}
+		owned.Name = "dev-encryption-config"
+		t.existing[owned.Name] = &corev1.Secret{ObjectMeta: owned, Type: corev1.SecretTypeOpaque, Data: w.record(s.Secret).content()}
 	}
 	c := rotatableOf(lodiav1alpha1.RotationCredentialEncryptionKey)
 	var objects [2]lodiav1alpha1.CredentialRotation

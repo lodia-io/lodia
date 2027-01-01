@@ -226,7 +226,7 @@ func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) e
 		// Whoever trusts only an older CA is refused from now on, and not once its connection breaks.
 		annotations = t.restartTime(stored, true)
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, annotations, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, annotations)
 	return nil
 }
 

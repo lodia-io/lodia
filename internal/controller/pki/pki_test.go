@@ -545,13 +545,6 @@ func (c failingApply) Patch(ctx context.Context, obj client.Object, patch client
 	return beforeApply{c.Client, c.refuse}.Patch(ctx, obj, patch, opts...)
 }
 
-func sameKeys(a, b *corev1.Secret) bool {
-	a, b = a.DeepCopy(), b.DeepCopy()
-	delete(a.Data, volumewatch.TimeFile)
-	delete(b.Data, volumewatch.TimeFile)
-	return maps.EqualFunc(a.Data, b.Data, bytes.Equal)
-}
-
 func replaceSecret(t *testing.T, s *corev1.Secret, content map[string][]byte) {
 	t.Helper()
 	if err := k8s.Delete(t.Context(), s); err != nil {

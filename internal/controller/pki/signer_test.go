@@ -782,24 +782,6 @@ func deleteSecrets(t *testing.T, cp *lodiav1alpha1.ControlPlane, names ...string
 	}
 }
 
-func TestSignersRestoredWithoutLabelsAreAdoptedWithTheirKeys(t *testing.T) {
-	r := newReconciler(time.Hour)
-	r.SignerPropagation = time.Hour
-	cp := controlPlane(t, "signer-due-restored")
-	reconcile(t, r, cp)
-	dueSigner(t, cp)
-	reconcileOnce(t, r, cp)
-	s := secretOf(t, cp, "dev-kubelet-signer")
-	deleteSecrets(t, cp, s.Name)
-	if err := k8s.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}, Type: s.Type, Data: s.Data}); err != nil {
-		t.Fatal(err)
-	}
-	reconcileOnce(t, r, cp)
-	if adopted := secretsOf(t, cp)[s.Name]; adopted == nil || !metav1.IsControlledBy(adopted, cp) || !maps.EqualFunc(adopted.Data, s.Data, bytes.Equal) {
-		t.Fatal("a due signer and the one that waits, restored without labels or owner, were not adopted with their keys")
-	}
-}
-
 func TestASignerPutBackSignsAndTheOneThatWaitedStaysTrusted(t *testing.T) {
 	r := newReconciler(time.Hour)
 	r.SignerPropagation = time.Hour

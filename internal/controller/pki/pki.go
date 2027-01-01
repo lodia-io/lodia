@@ -8,7 +8,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,16 +46,12 @@ type Part struct {
 // run goes over everything once, and returns no answer where it could not look.
 // All that it goes by is in inputs, but for the times and three reads: a rotation's admission policy, a Backup's Secret of keys, and a Secret without the label.
 // Each read ends in a write or without True, and so in another run.
-// A Secret without the label that the run deletes, or finds on its way out, brings none, and needs none.
 func (r *Part) run(ctx context.Context, t *tenant, objects []lodiav1alpha1.CredentialRotation) (*Answer, error) {
 	if err := r.read(ctx, t); err != nil {
 		return nil, err
 	}
-	if len(t.foreign) > 0 || len(t.unadopted) > 0 {
+	if len(t.foreign) > 0 {
 		blocked := t.controlledElsewhere()
-		if len(t.foreign) == 0 {
-			blocked = t.secretsExist()
-		}
 		answer := t.answer(blocked)
 		answer.blocked = true
 		return answer, r.waitRotations(ctx, t.cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "none of ControlPlane "+t.cp.Name+"'s certificates and keys is written: CertificatesReady is "+blocked.Reason)
@@ -144,9 +139,13 @@ func (t *tenant) nextSigner() string {
 }
 
 func (t *tenant) controlledElsewhere() metav1.Condition {
-	held := make([]string, 0, len(t.foreign))
-	for _, f := range t.foreign {
-		held = append(held, ownership.ControlledBy("Secret "+f.name, &f.owner))
+	held, putBack := make([]string, 0, len(t.foreign)), ""
+	for name, owner := range t.foreign {
+		if owner == nil {
+			held, putBack = append(held, "Secret "+name+" lacks this ControlPlane's label or owner"), "; a copy is put back with both, see "+lostKeys
+			continue
+		}
+		held = append(held, ownership.ControlledBy("Secret "+name, owner))
 	}
 	gone := "that is gone"
 	if len(held) > 1 {
@@ -156,20 +155,7 @@ func (t *tenant) controlledElsewhere() metav1.Condition {
 		Type:    lodiav1alpha1.ConditionCertificatesReady,
 		Status:  metav1.ConditionFalse,
 		Reason:  lodiav1alpha1.ReasonSecretsControlledElsewhere,
-		Message: listed(held) + "; Lodia writes no certificate until " + gone + ", and a deleted ControlPlane's goes by itself",
-	}
-}
-
-func (t *tenant) secretsExist() metav1.Condition {
-	message := "a restored ControlPlane adopts no Secret it does not control: " + listed(t.unadopted) + "; nothing is written until they are deleted"
-	if !t.seen.NoEtcdYet {
-		message += fmt.Sprintf(", or, for a Secret of this ControlPlane's own that was put back, until its metadata.ownerReferences name this ControlPlane, UID %s, as its controller", t.cp.UID)
-	}
-	return metav1.Condition{
-		Type:    lodiav1alpha1.ConditionCertificatesReady,
-		Status:  metav1.ConditionFalse,
-		Reason:  lodiav1alpha1.ReasonSecretsExist,
-		Message: message,
+		Message: listed(held) + "; Lodia writes no certificate until " + gone + ", and a deleted ControlPlane's goes by itself" + putBack,
 	}
 }
 

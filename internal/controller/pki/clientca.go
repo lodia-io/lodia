@@ -111,7 +111,7 @@ func (r *Part) keep(ctx context.Context, t *tenant, name lodiav1alpha1.RotationC
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, t.secret(secret), corev1.SecretTypeTLS, content, nil, nil, false)
+	r.applySecret(ctx, t, t.secret(secret), corev1.SecretTypeTLS, content, nil)
 	return nil
 }
 

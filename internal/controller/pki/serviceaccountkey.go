@@ -222,7 +222,7 @@ func (r *Part) serviceAccountKey(ctx context.Context, t *tenant) error {
 	content, annotations := next.content(), t.restartTime(stored, rec.loses(next))
 	content[volumewatch.TimeFile] = []byte(annotations[lodiav1alpha1.RestartTimeAnnotation])
 	annotations[signingKeyIDAnnotation] = next.signing.ID
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, annotations, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, annotations)
 	return nil
 }
 

@@ -82,9 +82,8 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | Reason | What it means, and what to do |
 |---|---|
 | `Issuing` | A certificate is not written yet. The message says why; Lodia tries again. |
-| `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
+| `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. A Secret that lacks the label or the owner of the cluster counts, too: [put your copy back](../runbooks/ca-key.md#put-a-secret-back) with both, and delete any other. |
 | `KeyMissing` | [A CA key or the ServiceAccount key](../runbooks/ca-key.md) is lost or cannot be read, or [the encryption key](../runbooks/encryption-key.md) is, or an old copy lies in its place. Nothing that it signs is renewed. |
-| `SecretsExist` | A cluster from a `Backup` takes over no Secret it does not own. Before its first start, delete those the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back): without them its nodes are cut off. |
 
 ## AccessReady
 

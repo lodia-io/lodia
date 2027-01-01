@@ -9,7 +9,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -27,10 +26,9 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/controller/pki"
 )
 
-func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
+func TestAPredecessorsSecretsBlockEveryWriteUntilTheyAreGone(t *testing.T) {
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-predecessor")
@@ -52,11 +50,6 @@ func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
 	publishEndpoint(t, successor)
 
 	before := namespaceSecrets(t, cp.Namespace)
-	r.Reader = failingRead{Reader: apiReader, read: "a Secret by name"}
-	if _, err := attempt(t, r, successor); err != nil {
-		t.Fatalf("the run read the data of a predecessor's Secret, dev-cakey-cluster, whose metadata says whose it is: %v", err)
-	}
-	r.Reader = apiReader
 	result := reconcile(t, r, successor)
 	c := certificatesReady(t, successor)
 	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, "by ControlPlane dev (UID "+string(cp.UID)+")") {
@@ -88,7 +81,7 @@ func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
 	}
 }
 
-func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
+func TestASecretThatIsNotTheControlPlanesBlocksEveryWrite(t *testing.T) {
 	other := types.UID("8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21")
 	for i, c := range []struct {
 		name, secret string
@@ -101,6 +94,8 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 			metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: other}},
 		{"an unlabelled leaf of another ControlPlane", "dev-apiserver-serving", false,
 			metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "prod", UID: other, Controller: new(true)}},
+		{"a copy without the owner", "dev-cakey-cluster", true, metav1.OwnerReference{}},
+		{"a copy without the label", "dev-apiserver-kubelet-client", false, metav1.OwnerReference{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -113,8 +108,16 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: c.secret, Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{c.owner}}, Type: old.Type, Data: old.Data}
+			want := "Secret " + c.secret + " is controlled by " + c.owner.Kind + " " + c.owner.Name + " (UID " + string(other) + "); Lodia writes no certificate until that is gone, and a deleted ControlPlane's goes by itself"
+			if c.owner.Kind == "" {
+				held.OwnerReferences = old.OwnerReferences
+				want = "Secret " + c.secret + " lacks this ControlPlane's label or owner; Lodia writes no certificate until that is gone, and a deleted ControlPlane's goes by itself; a copy is put back with both" + seeRunbook
+			}
 			if c.labelled {
 				held.Labels = old.Labels
+				if c.owner.Kind == "" {
+					held.OwnerReferences = nil
+				}
 			}
 			if err := k8s.Create(ctx, held); err != nil {
 				t.Fatal(err)
@@ -123,8 +126,8 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 			before := namespaceSecrets(t, cp.Namespace)
 			result := reconcile(t, r, cp)
 			got := certificatesReady(t, cp)
-			if got.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(got.Message, c.secret+" is controlled by "+c.owner.Kind+" "+c.owner.Name) {
-				t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
+			if got.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || got.Message != want {
+				t.Fatalf("CertificatesReady is %s: %q, want SecretsControlledElsewhere %q", got.Reason, got.Message, want)
 			}
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 				t.Error("a Secret was written while another owner keeps one under a name of the ControlPlane's")
@@ -135,6 +138,9 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 
 			if err := k8s.Delete(ctx, held); err != nil {
 				t.Fatal(err)
+			}
+			if c.owner.Kind == "" {
+				putBack(t, cp, old)
 			}
 			reconcile(t, r, cp)
 			expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
@@ -185,153 +191,18 @@ func holdSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}
 }
 
-func TestLeftoversUnderPKINames(t *testing.T) {
-	ctx := t.Context()
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-leftovers")
-	for _, name := range []string{"dev-etcd-ca-1", "dev-etcd-ca-01"} {
-		leftover := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace}, Data: map[string][]byte{lodiav1alpha1.CACertKey: []byte("left over")}, Immutable: new(true)}
-		if err := k8s.Create(ctx, leftover); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before := namespaceSecrets(t, cp.Namespace)
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 2)
-	after := namespaceSecrets(t, cp.Namespace)
-	if _, kept := after["dev-etcd-ca-1"]; kept {
-		t.Error("the leftover of generation 1, older than the current one, was kept")
-	}
-	if after["dev-etcd-ca-01"] != before["dev-etcd-ca-01"] {
-		t.Error("dev-etcd-ca-01, which is no name of an etcd certificate's Secret, was written or deleted")
-	}
-
-	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-encryption-config", "dev-kubelet-signer", "dev-sa-keys"} {
-		if secrets[name] == nil {
-			t.Fatalf("no %s to restore", name)
-		}
-		restored := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace}, Type: secrets[name].Type, Data: secrets[name].Data}
-		if err := k8s.Delete(ctx, secrets[name]); err != nil {
-			t.Fatal(err)
-		}
-		if err := k8s.Create(ctx, restored); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reconcile(t, r, cp)
-	adopted := secretsOf(t, cp)
-	for _, name := range []string{"dev-encryption-config", "dev-kubelet-signer", "dev-sa-keys"} {
-		if adopted[name] == nil || !metav1.IsControlledBy(adopted[name], cp) || !sameKeys(adopted[name], secrets[name]) {
-			t.Errorf("%s restored without labels or owner was not adopted with its keys", name)
-		}
-	}
-}
-
-func TestANewTenantBesideAnOrphanedEtcdGenerationGetsItsCAs(t *testing.T) {
-	ctx := t.Context()
-	r := newReconciler(time.Hour)
-	cp := controlPlaneAt(t, "pki-etcd-orphaned", gatewayEndpoint())
-	publishGatewayEndpoint(t, cp)
-	predecessor, err := certs.NewCA("etcd-ca@1", time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeGeneration(t, cp, 1, []*x509.Certificate{predecessor.Cert}, func(string) *certs.Certificate { return predecessor }, time.Now())
-	held := secretOf(t, cp, "dev-etcd-server-1")
-	held.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "dev-etcd", UID: "8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a23"}}
-	if err := k8s.Update(ctx, held); err != nil {
-		t.Fatal(err)
-	}
-	attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
-	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-etcd", "dev-sa-keys", "dev-encryption-config"} {
-		if secrets[name] == nil {
-			t.Errorf("%s was not created beside an etcd generation no ControlPlane controls", name)
-		}
-	}
-	if parseTLS(t, secrets["dev-cakey-etcd"]).Cert.Equal(predecessor.Cert) {
-		t.Fatal("the new tenant took the predecessor's etcd CA")
-	}
-	expectGenerations(t, cp, 2)
-}
-
-type changedBeforeRead struct {
-	client.Reader
-	change func(s *corev1.Secret)
-}
-
-func (r changedBeforeRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if s, ok := obj.(*corev1.Secret); ok {
-		if err := k8s.Get(ctx, key, s); err != nil {
-			return err
-		}
-		r.change(s.DeepCopy())
-	}
-	return r.Reader.Get(ctx, key, obj, opts...)
-}
-
-func TestASecretThatChangesBetweenTheListAndItsReadIsTakenAsItIsRead(t *testing.T) {
-	const name = "dev-front-proxy-client"
-	unlabelled := func(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
-		t.Helper()
-		cp := controlPlane(t, namespace)
-		publishEndpoint(t, cp)
-		reconcile(t, newReconciler(time.Hour), cp)
-		s := secretOf(t, cp, name)
-		s.Labels = nil
-		if err := k8s.Update(t.Context(), s); err != nil {
-			t.Fatal(err)
-		}
-		return cp
-	}
-	t.Run("gone", func(t *testing.T) {
-		cp := unlabelled(t, "pki-read-gone")
-		r := newReconciler(time.Hour)
-		var gone types.UID
-		r.Reader = changedBeforeRead{Reader: apiReader, change: func(s *corev1.Secret) {
-			if err := k8s.Delete(t.Context(), s); err != nil {
-				t.Error(err)
-			}
-			gone = s.UID
-		}}
-		if _, err := attempt(t, r, cp); err != nil {
-			t.Fatalf("a run failed because %s went after it was listed: %v", name, err)
-		}
-		if s := secretsOf(t, cp)[name]; s == nil || gone == "" || s.UID == gone {
-			t.Errorf("a run that found %s gone after it was listed did not write it again", name)
-		}
-	})
-	t.Run("another owner's", func(t *testing.T) {
-		cp := unlabelled(t, "pki-read-taken")
-		r := newReconciler(time.Hour)
-		var taken map[string]string
-		r.Reader = changedBeforeRead{Reader: apiReader, change: func(s *corev1.Secret) {
-			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "restore", UID: "8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21", Controller: new(true)}}
-			if err := k8s.Update(t.Context(), s); err != nil {
-				t.Error(err)
-			}
-			taken = namespaceSecrets(t, cp.Namespace)
-		}}
-		_, err := attempt(t, r, cp)
-		if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, name+" is controlled by ConfigMap restore") {
-			t.Errorf("%s got another owner after it was listed, and CertificatesReady is %s: %s (the run returned %v)", name, c.Reason, c.Message, err)
-		}
-		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(after, taken) {
-			t.Errorf("a run wrote Secrets although %s got another owner after it was listed", name)
-		}
-	})
-}
-
 func TestAnOldGenerationChangedSinceItWasReadIsKept(t *testing.T) {
-	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-delete-race")
-	leftover := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-ca-1", Namespace: cp.Namespace}, Data: map[string][]byte{lodiav1alpha1.CACertKey: []byte("left over")}, Immutable: new(true)}
-	if err := k8s.Create(ctx, leftover); err != nil {
-		t.Fatal(err)
+	publishEndpoint(t, cp)
+	reconcile(t, r, cp)
+	deleteSecrets(t, cp, "dev-etcd-client-1")
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
+	reconcile(t, r, cp)
+	if secretsOf(t, cp)["dev-etcd-ca-2"] == nil {
+		t.Fatal("no generation replaced the one that lost a Secret")
 	}
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
 	r.Client = changedBeforeDelete{Client: controller}
 	reconcileOvertaken(t, r, cp)
 	if _, kept := namespaceSecrets(t, cp.Namespace)["dev-etcd-ca-1"]; !kept {
@@ -358,54 +229,6 @@ func (c changedBeforeDelete) Delete(ctx context.Context, obj client.Object, opts
 		return err
 	}
 	return c.Client.Delete(ctx, obj, opts...)
-}
-
-func TestKeptGenerationsAreAdopted(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, clock := hourlyReconciler()
-	cp := controlPlane(t, "pki-etcd-adopted")
-	reconcile(t, r, cp)
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
-	server := parseTLS(t, secretsOf(t, cp)["dev-etcd-server-1"])
-	clock.SetTime(certs.RenewalTime(server.Cert).Add(time.Second))
-	reconcile(t, r, cp)
-	backdate(t, cp, time.Hour)
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-
-	before := secretsOf(t, cp)
-	for name, s := range before {
-		if etcdGeneration(name) == 0 {
-			continue
-		}
-		orphan := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace, Labels: s.Labels}, Type: s.Type, Data: s.Data, Immutable: new(true)}
-		if name == "dev-etcd-peer-2" {
-			orphan.Labels = nil
-		}
-		if err := k8s.Delete(ctx, s); err != nil {
-			t.Fatal(err)
-		}
-		if err := k8s.Create(ctx, orphan); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r.Client = failingApply{Client: controller, secret: "dev-etcd-backup-restore-1"}
-	reconcileFails(t, r, cp)
-	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing || c.Message != "not written yet: dev-etcd-backup-restore-1; apply Secret dev-etcd-backup-restore-1: the API server refused the apply" {
-		t.Fatalf("CertificatesReady is %s while generation 1 cannot be adopted: %s", c.Reason, c.Message)
-	}
-	r.Client = controller
-	reconcile(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	for name, s := range secretsOf(t, cp) {
-		if etcdGeneration(name) == 0 {
-			continue
-		}
-		if !metav1.IsControlledBy(s, cp) || !maps.EqualFunc(s.Data, before[name].Data, bytes.Equal) {
-			t.Errorf("%s was not adopted with its data unchanged", name)
-		}
-	}
 }
 
 func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
@@ -472,13 +295,8 @@ func TestAFailedReadLeavesTheStatus(t *testing.T) {
 	if err := k8s.Delete(ctx, secrets["dev-cakey-etcd"]); err != nil {
 		t.Fatal(err)
 	}
-	unlabelled := secretsOf(t, cp)["dev-sa-keys"]
-	unlabelled.Labels = nil
-	if err := k8s.Update(ctx, unlabelled); err != nil {
-		t.Fatal(err)
-	}
 	_, before := resourceVersions(t, cp)
-	for _, read := range []string{"the labelled Secrets", "the namespace's metadata", "a Secret by name"} {
+	for _, read := range []string{"the labelled Secrets", "the namespace's metadata"} {
 		r.Reader = failingRead{Reader: apiReader, read: read}
 		if _, err := attempt(t, r, cp); err == nil {
 			t.Fatalf("a run that could not read %s succeeded", read)
@@ -506,9 +324,7 @@ func (f failingRead) List(ctx context.Context, list client.ObjectList, opts ...c
 }
 
 func (f failingRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	_, controlPlane := obj.(*lodiav1alpha1.ControlPlane)
-	_, binding := obj.(*admissionregistrationv1.ValidatingAdmissionPolicyBinding)
-	if (binding && f.read == "the policy's binding") || (!controlPlane && f.read == "a Secret by name") {
+	if _, binding := obj.(*admissionregistrationv1.ValidatingAdmissionPolicyBinding); binding && f.read == "the policy's binding" {
 		return errors.New("the API server is down")
 	}
 	return f.Reader.Get(ctx, key, obj, opts...)

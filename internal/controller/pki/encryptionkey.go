@@ -229,7 +229,7 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, rec.content(), labels, nil, false)
+	r.apply(ctx, t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, Type: corev1.SecretTypeOpaque, Data: rec.content()})
 	return nil
 }
 

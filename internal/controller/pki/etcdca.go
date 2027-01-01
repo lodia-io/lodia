@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -222,7 +223,6 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	t.wakeAt(next.ends().Add(time.Second))
 	for _, g := range slices.Backward(slices.Sorted(maps.Keys(t.generations))) {
 		if g == next.number || g == f.members.Generation || !f.run() {
-			r.adopt(ctx, t, g)
 			continue
 		}
 		for _, role := range contract.EtcdCertificateRoles() {
@@ -234,16 +234,6 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// adopt gives a generation that stays its label and its owner back.
-// Without the owner it would outlive the ControlPlane with its keys, and without the label the operator's cache would not show it.
-func (r *Part) adopt(ctx context.Context, t *tenant, g int) {
-	for _, role := range contract.EtcdCertificateRoles() {
-		if s := t.existing[t.etcdName(role, g)]; s != nil && s.DeletionTimestamp == nil {
-			r.applySecret(ctx, t, s.Name, s.Type, s.Data, nil, nil, true)
-		}
-	}
-}
-
 // writeEtcd writes a generation whole and immutable: etcd-druid restarts no member for new content under an old name.
 // One that is refused halfway it takes back: the next try has another number, so each would leave a half.
 // After a write without an answer all five may be there, and another operator may have the Etcd name them.
@@ -252,13 +242,16 @@ func (r *Part) writeEtcd(ctx context.Context, t *tenant, g etcdGeneration) error
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, t.etcdName(contract.EtcdCARole, g.number), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, nil, true)
+	write := func(role contract.EtcdCertificateRole, typ corev1.SecretType, content map[string][]byte) {
+		r.apply(ctx, t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: t.etcdName(role, g.number)}, Type: typ, Data: content, Immutable: new(true)})
+	}
+	write(contract.EtcdCARole, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem})
 	for i, p := range t.etcdProfiles() {
 		content, err := tlsContent(g.leaves[i], g.leaves[i].Links...)
 		if err != nil {
 			return err
 		}
-		r.applySecret(ctx, t, t.etcdName(p.role, g.number), corev1.SecretTypeTLS, content, nil, nil, true)
+		write(p.role, corev1.SecretTypeTLS, content)
 	}
 	t.generations[g.number] = true
 	switch {
