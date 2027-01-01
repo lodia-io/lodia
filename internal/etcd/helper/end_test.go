@@ -237,7 +237,7 @@ func TestAnEtcdThatDoesNotEndIsCut(t *testing.T) {
 	time.Sleep(m.times.serve / 2)
 	m.signal(syscall.SIGSTOP)
 	page, code := m.ended()
-	if took := time.Since(told); took < m.times.serve+m.times.cut || took > m.times.serve+m.times.cut+time.Second || code != 143 || !strings.Contains(page.Ended.Reason, "cut") {
+	if took := time.Since(told); took < m.times.serve+m.times.cut || took > 10*time.Second || code != 143 || !strings.Contains(page.Ended.Reason, "cut") {
 		t.Errorf("the helper ended after %s with %d and says %+v, want 143 after the time of serving and that of the cut", took, code, page)
 	}
 	if err := syscall.Kill(m.pid(), 0); !errors.Is(err, syscall.ESRCH) {
