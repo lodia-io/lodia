@@ -319,6 +319,7 @@ func etcd(cp *lodiav1alpha1.ControlPlane, image string, from given) corev1.Conta
 		"--word=" + path.Join(filesDir, wordVolume, wordFile),
 		"--own=" + ownDir,
 		"--page=:" + strconv.Itoa(etcdpage.PortHelper),
+		"--members=" + strings.Join(clients(cp), ","),
 		"--", "/usr/local/bin/etcd",
 	}
 	// The helper answers for an etcd that still starts, so there is no startup probe.
@@ -349,7 +350,6 @@ func etcd(cp *lodiav1alpha1.ControlPlane, image string, from given) corev1.Conta
 
 // flags lack --initial-cluster, its state and its token, which the helper adds.
 func flags(cp *lodiav1alpha1.ControlPlane, quota resource.Quantity) []string {
-	member := contract.EtcdMemberHost(cp.Namespace, cp.Name, "$(POD_NAME)")
 	at := func(scheme, host string, port int) string {
 		return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 	}
@@ -361,12 +361,12 @@ func flags(cp *lodiav1alpha1.ControlPlane, quota resource.Quantity) []string {
 		"--name=$(POD_NAME)",
 		"--data-dir=" + path.Join(claimDir, "data"),
 		"--listen-client-urls=" + at("https", "0.0.0.0", etcdpage.PortClients),
-		"--advertise-client-urls=" + at("https", member, etcdpage.PortClients),
+		"--advertise-client-urls=" + clientOf(cp, "$(POD_NAME)"),
 		// Without it the port of the clients serves HTTP beside gRPC
 		// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/config.go#L612-L619).
 		"--listen-client-http-urls=" + at("https", "127.0.0.1", etcdpage.PortHTTP),
 		"--listen-peer-urls=" + at("https", "0.0.0.0", etcdpage.PortPeers),
-		"--initial-advertise-peer-urls=" + at("https", member, etcdpage.PortPeers),
+		"--initial-advertise-peer-urls=" + at("https", contract.EtcdMemberHost(cp.Namespace, cp.Name, "$(POD_NAME)"), etcdpage.PortPeers),
 		"--listen-metrics-urls=" + at("http", "127.0.0.1", etcdpage.PortMetrics),
 		"--cert-file=" + file(contract.EtcdServerRole, lodiav1alpha1.TLSCertKey),
 		"--key-file=" + file(contract.EtcdServerRole, lodiav1alpha1.TLSPrivateKeyKey),

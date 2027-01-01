@@ -142,7 +142,7 @@ func (c *TLS) issue() error {
 	}
 	leaf, err := ca.Issue(certs.Profile{
 		CommonName:  "etcd",
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
 		Usages:      []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}, time.Now(), time.Hour)
 	if err != nil {

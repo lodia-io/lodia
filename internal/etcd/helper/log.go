@@ -22,10 +22,18 @@ import (
 	"go.lodia.io/lodia/internal/etcdpage"
 )
 
-// clusterOf is the cluster whose data etcd's log in dir holds, and nil where it holds none.
+// identity is the member, and its cluster, that the data of a log is of.
+type identity struct {
+	member, cluster etcdpage.ID
+}
+
+// errBehind is a damaged log, or one whose first write, of several entries, a power loss has broken.
+var errBehind = errors.New("data follows the place where it ends")
+
+// ownerOf is whose data etcd's log in dir holds, and nil where it holds none.
 //
 // @todo: after a write that failed, memory can still hold a log that the disk does not, until etcd-io/etcd#23144 is mended (todo.md).
-func clusterOf(dir string) (*etcdpage.ID, error) {
+func ownerOf(dir string) (*identity, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -39,24 +47,24 @@ func clusterOf(dir string) (*etcdpage.ID, error) {
 	for i, file := range files {
 		// etcd begins a new file with a head alone, so the last one can lack what an earlier one has
 		// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/wal/wal.go#L770-L805).
-		cluster, err := clusterIn(file, i == len(files)-1)
+		owner, err := ownerIn(file, i == len(files)-1)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		if cluster != nil {
-			return cluster, nil
+		if owner != nil {
+			return owner, nil
 		}
 	}
 	return nil, nil
 }
 
-func clusterIn(file string, last bool) (*etcdpage.ID, error) {
+func ownerIn(file string, last bool) (*identity, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	var cluster *etcdpage.ID
+	var owner *identity
 	log, record := wal.NewDecoder(fileutil.NewFileReader(f)), &walpb.Record{}
 	for {
 		err := log.Decode(record)
@@ -66,7 +74,7 @@ func clusterIn(file string, last bool) (*etcdpage.ID, error) {
 			return nil, err
 		}
 		kind := record.GetType()
-		if cluster == nil && (ends || kind != wal.CrcType && kind != wal.MetadataType) {
+		if owner == nil && (ends || kind != wal.CrcType && kind != wal.MetadataType) {
 			return nil, errors.New("it has no head")
 		}
 		if ends {
@@ -80,7 +88,7 @@ func clusterIn(file string, last bool) (*etcdpage.ID, error) {
 			if err := proto.Unmarshal(record.GetData(), &head); err != nil {
 				return nil, err
 			}
-			cluster = new(etcdpage.ID(head.GetClusterID()))
+			owner = &identity{member: etcdpage.ID(head.GetNodeID()), cluster: etcdpage.ID(head.GetClusterID())}
 		case wal.SnapshotType:
 			// The head has one of index 0, and a database that a leader sent has one of its own.
 			var database walpb.Snapshot
@@ -88,10 +96,10 @@ func clusterIn(file string, last bool) (*etcdpage.ID, error) {
 				return nil, err
 			}
 			if database.GetIndex() > 0 {
-				return cluster, nil
+				return owner, nil
 			}
 		case wal.EntryType:
-			return cluster, nil
+			return owner, nil
 		}
 	}
 }
@@ -127,7 +135,7 @@ func dataBehind(f *os.File, end int64) error {
 				// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/wal/wal.go#L557-L563).
 				// But the first write of a member that starts a cluster alone is one entry and a state
 				// (https://github.com/etcd-io/raft/blob/v3.7.0/bootstrap.go#L49-L63).
-				return errors.New("data follows the place where it ends")
+				return errBehind
 			}
 		}
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {

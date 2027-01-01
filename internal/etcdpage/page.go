@@ -35,7 +35,7 @@ const (
 type Page struct {
 	// Pod is the pod's UID, since its address can be another pod's by the time that somebody asks.
 	Pod string `json:"pod"`
-	// State is empty until the helper's first decision after its start.
+	// State is empty until the helper's first decision after its start, and can be while it waits for an answer of the other members.
 	State State `json:"state"`
 	// Word is the ID of the word that the helper has seen last, also once its cluster runs.
 	Word   string `json:"word,omitzero"`
