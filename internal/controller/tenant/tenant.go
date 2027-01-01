@@ -237,8 +237,8 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 
 	reported := ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{})
 	clusterCA, signed, applyErr := clusterCATime(ctx, cp, tenant, bundle)
-	if applyErr == nil && !signed && reported.Endpoint == cp.Status.Endpoint {
-		applyErr = tenant.keepClusterInfo(ctx, v.clusterInfo)
+	if applyErr == nil && !signed {
+		applyErr = tenant.keepClusterInfo(ctx, v.clusterInfo, v.Server)
 	}
 	var others []foreignObject
 	var refused []*failure
