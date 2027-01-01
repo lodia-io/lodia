@@ -8,6 +8,7 @@ The cluster CA proves the API server to the nodes and to every kubeconfig.
 Whoever has its key can pass for the API server, and run commands in every pod.
 
 Rotate it when that key has leaked.
+If somebody may have used it, [that is not enough](rotate-credentials.md#if-it-may-have-been-used).
 If the key is lost, start with [the runbook](../runbooks/ca-key.md#cakey-cluster).
 
 ```yaml

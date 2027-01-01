@@ -8,6 +8,7 @@ This CA signs the kubeconfigs of Lodia and of the control plane's components.
 Whoever has its key can act in the cluster as anybody.
 
 Rotate it when that key has leaked, which is the Secret `<cluster>-cakey-client`, or one of those kubeconfigs.
+If somebody may have used it, [that is not enough](rotate-credentials.md#if-it-may-have-been-used).
 If the key is lost, [put its newest copy back](../runbooks/ca-key.md), or if there is none, add `ifLost: Replace` to the `spec`.
 
 ```yaml

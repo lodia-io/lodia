@@ -27,6 +27,14 @@ If a key is lost, start with [the runbook](../runbooks/ca-key.md).
 | The credentials of the bucket | none | you [change them](../install/backups.md#change-the-credentials) |
 | All of it, as with a [copy of the keys](../operate/ca-keys.md) | all eight | every node [joins again](#everything-leaked) |
 
+## If it may have been used
+
+**No rotation undoes what a thief did.**
+Whatever they made in the cluster stays, and so does each token that they asked for: it works for up to a year, and no object shows it.
+Whoever holds one credential can also get another just before the first one ends, so no order of rotations locks them out.
+
+Rotate, and then [replace the cluster](replace.md) from a `Backup` taken before the leak.
+
 ## A leaked kubeconfig
 
 ```yaml
@@ -66,11 +74,12 @@ The other nodes stay as they are:
 
 1. [Remove the node](../operate/kubelet-certificates.md#remove-a-node): refuse it with the policy there, then delete its Node, and the join tokens that the machine may hold.
 2. Replace the passwords in the Secrets that its pods used.
+3. If the ServiceAccount of one of them could change the cluster, see [the section above](#if-it-may-have-been-used).
 
 ## Everything leaked
 
 Whoever can read the Secrets of a cluster's namespace has them all.
-If they may have used one, [replace the cluster](replace.md) from a `Backup` taken before that, since no rotation undoes what they did.
+If they may have used one, [replace the cluster](#if-it-may-have-been-used).
 Otherwise:
 
 1. Set `spec.health.holdControllerManager: false` and delete the join tokens, as in steps 1 and 2 [for the kubelet signer](rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).

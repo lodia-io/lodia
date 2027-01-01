@@ -8,6 +8,7 @@ It signs the certificate of every node.
 Whoever has it can act in the cluster as anybody.
 
 Rotate it when the Secret `<cluster>-kubelet-signer` has leaked.
+If somebody may have used it, [that is not enough](rotate-credentials.md#if-it-may-have-been-used).
 After a machine was stolen, [refuse its node alone](rotate-credentials.md#a-stolen-machine).
 If the Secret is lost, Lodia makes another by itself, unless [the runbook](../runbooks/ca-key.md#client-ca-together-with-the-kubelet-signer) sent you here.
 

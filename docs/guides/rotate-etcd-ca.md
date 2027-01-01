@@ -8,6 +8,7 @@ The members of etcd and the API servers know each other by this CA.
 No node and no kubeconfig trusts it, so nobody has to join again.
 
 Rotate it when its key or a certificate of it has leaked, such as the Secret `<cluster>-cakey-etcd` or `<cluster>-apiserver-etcd-client`.
+If somebody may have used it, [that is not enough](rotate-credentials.md#if-it-may-have-been-used).
 When the key is lost, [put its newest copy back](../runbooks/ca-key.md), or if there is none, add `ifLost: Replace` to the `spec`.
 
 ```yaml

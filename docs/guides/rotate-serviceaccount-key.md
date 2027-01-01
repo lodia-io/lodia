@@ -63,10 +63,7 @@ Once the object is `Completed`, the thief may still get into a Vault or another 
 Then ask again for each token that you hold by hand, as from `kubectl create token`.
 Those of a [`ComponentCredential`](access.md#for-a-component) are replaced by themselves.
 
-**No rotation undoes what the thief did.**
-Whatever they made in the cluster stays, and so does each token that they asked for while the new key signed.
-Such a token works for up to a year, and no object shows it.
-So if somebody may have used the key, [replace the cluster](replace.md) next, from a `Backup` taken before the leak.
+If somebody may have used the key, [that is not enough](rotate-credentials.md#if-it-may-have-been-used): replace the cluster next.
 
 ## If nothing has leaked
 

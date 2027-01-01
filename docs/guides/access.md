@@ -115,7 +115,7 @@ kubectl -n team-a wait componentcredential/prod-eu.ccm --for=condition=Ready --t
 
 Deleting the credential deletes the ServiceAccount, and its token is refused within ten seconds, though a watch it opened goes on.
 If the token leaked, delete the credential and make it again.
-What a leaked `ClusterAdmin` token did stays: replace the cluster from a `Backup` taken before the leak.
+What a leaked `ClusterAdmin` token did [stays](rotate-credentials.md#if-it-may-have-been-used).
 
 Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of the cluster.
 Grant `get` by name, and never on all Secrets of the namespace: others hold the [credentials of the bucket](../concepts/security.md).
