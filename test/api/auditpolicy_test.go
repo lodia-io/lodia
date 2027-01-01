@@ -257,7 +257,7 @@ func auditCases() []auditCase {
 		auditCase{"no rules", map[string]any{"rules": []any{}}},
 		auditCase{"omitManagedFields everywhere", map[string]any{"omitManagedFields": true, "rules": []any{map[string]any{"level": "Request", "omitManagedFields": false}, map[string]any{"level": "Request", "omitManagedFields": true}}}},
 	)
-	for _, g := range append([]string{"apps", "rbac.authorization.k8s.io", "a.b-c.d", "Apps", "a_b", ".a", "a.", "-a", "a-", "a..b", "a*", "apps/v1", strings.Repeat("a", 64), strings.Repeat("a", 61) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63)}, runes...) {
+	for _, g := range append([]string{"apps", "rbac.authorization.k8s.io", "a.b-c.d", "Apps", "a_b", ".a", "a.", "-a", "a-", "a..b", "a*", "*.a", "apps/v1", strings.Repeat("a", 64), strings.Repeat("a", 61) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63)}, runes...) {
 		out = append(out, auditCase{"group " + g, group(map[string]any{"group": g, "resources": []any{"pods"}})})
 	}
 	out = append(out,
