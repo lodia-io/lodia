@@ -156,14 +156,6 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			reportComponents(t, cp, map[string]any{name: fields})
 		}
 	}
-	condition := func(kind, reason, message string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
-		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			t.Helper()
-			applyStatusAs(t, cp, "test/"+kind, map[string]any{"conditions": []any{map[string]any{
-				"type": kind, "status": "True", "reason": reason, "message": message, "lastTransitionTime": "2026-01-01T00:00:00Z",
-			}}})
-		}
-	}
 	labelled := func(name string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			t.Helper()
@@ -222,9 +214,6 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			updateSecret(t, cp, "dev-etcd-ca-1", func(s *corev1.Secret) { s.Finalizers = append(s.Finalizers, "druid.gardener.cloud/test") })
 		}, true},
 		{"a Secret that goes", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { deleteSecrets(t, cp, "dev-ca-bundle") }, true},
-		{"a Secret that loses the label", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			updateSecret(t, cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.Labels = nil })
-		}, true},
 		{"the time that the tenant trusts the client CAs from", ofPlain, reportTrustLost, true},
 		{"the time that the tenant has the cluster CAs from", ofPlain, reportClusterCATaken, true},
 		{"the generation that the Etcd names", ofPlain, members(contract.EtcdMembers{Generation: 1}), true},
@@ -242,15 +231,9 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		}, true},
 		{"the public documents while the next key has no object", ofNextKey, documented(ofNextKey), true},
 		{"the public documents once the new key is alone", ofLastKey, documented(ofLastKey), true},
-		{"the ServiceAccount issuers while no key is rotated", ofRestored, func(*testing.T, *lodiav1alpha1.ControlPlane) {
-			ofRestored.seen.Served = issuers("https://id.example")
-		}, false},
 		{"the version that the API server runs", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1"}), true},
 		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},
-		{"the time that the controller manager restarted for", ofPlain, component("controllerManager", map[string]any{"restartTime": "2026-01-01T00:00:00Z"}), true},
-		{"the scheduler", ofPlain, status(map[string]any{"components": map[string]any{"scheduler": map[string]any{"desiredReplicas": 1, "readyReplicas": 1, "restartTime": "2026-01-01T00:00:00Z"}}}), false},
-		{"the hold of the controller manager", ofPlain, condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld, "three nodes are silent"), true},
-		{"what that hold says", ofPlain, condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld, "four nodes are silent"), false},
+		{"another component", ofPlain, status(map[string]any{"components": map[string]any{"scheduler": map[string]any{"desiredReplicas": 1, "readyReplicas": 1, "restartTime": "2026-01-01T00:00:00Z"}}}), false},
 		{"the file of encryption keys that the API servers have", ofPlain, encryption(map[string]any{"loaded": "1"}), true},
 		{"the file of encryption keys that a Backup may copy", ofPlain, encryption(map[string]any{"loaded": "1", "complete": "1"}), false},
 		{"a label of the ControlPlane", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -270,7 +253,9 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"another ControlPlane's CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			newRotation(t, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "prod", Namespace: cp.Namespace}}, "of-prod", 0)
 		}, false},
-		{"its own CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { own = newRotation(t, cp, "rotate", 3600, revoking) }, true},
+		{"its own CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			own = newRotation(t, cp, "rotate", 3600, ofServiceAccountKey)
+		}, true},
 		{"its own CredentialRotation's grace", ofPlain, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) { lowerGrace(t, own, 60) }, true},
 		{"the end of its own CredentialRotation", ofPlain, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) {
 			if err := k8s.Delete(t.Context(), own); err != nil {
@@ -335,7 +320,16 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		due  func(*testing.T, *remembered) time.Time
 	}{
 		{"the renewal of a leaf", func(t *testing.T, k *remembered) time.Time {
+			k.r.LeafLifetime = time.Hour
+			deleteSecrets(t, k.cp, "dev-apiserver-serving")
+			k.settle(t)
 			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-apiserver-serving")).Cert)
+		}},
+		{"the renewal of an internal pair", func(t *testing.T, k *remembered) time.Time {
+			k.r.LeafLifetime = time.Hour
+			deleteSecrets(t, k.cp, "dev-front-proxy-client")
+			k.settle(t)
+			return certs.RenewalTime(parseTLS(t, secretOf(t, k.cp, "dev-front-proxy-client")).Cert)
 		}},
 		{"the renewal of a kubeconfig", func(t *testing.T, k *remembered) time.Time {
 			k.r.LeafLifetime = time.Hour
@@ -374,26 +368,19 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			dueSigner(t, k.cp)
 			return bundleHeldFor(t, k)
 		}},
-		{"the first use of a new client CA's signer", func(t *testing.T, k *remembered) time.Time {
-			newRotation(t, k.cp, "rotate", 0)
+		{"the turn of a new kubelet signer that an object asked for", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofSigner)
 			return bundleHeldFor(t, k)
 		}},
-		{"the last use of an old client CA's signer", func(t *testing.T, k *remembered) time.Time {
-			newRotation(t, k.cp, "rotate", 0)
-			k.clock.SetTime(bundleHeldFor(t, k))
-			due := after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer")
-			for _, name := range kubeconfigs {
-				backdateSecret(t, k.cp, name, time.Minute)
-			}
-			return due
-		}},
 		{"the last use of an old client CA's kubeconfig", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 0)
+			return after(t, k, contract.KubeconfigDrain, kubeconfigs...)
+		}},
+		{"the last use of a lost client CA's kubeconfig", func(t *testing.T, k *remembered) time.Time {
 			loseKey(t, k.cp)
 			newRotation(t, k.cp, "rotate", 0, replacing)
 			k.clock.SetTime(bundleHeldFor(t, k))
-			due := after(t, k, contract.KubeconfigDrain, kubeconfigs...)
-			backdateSecret(t, k.cp, "dev-kubelet-signer", time.Minute)
-			return due
+			return after(t, k, contract.KubeconfigDrain, kubeconfigs...)
 		}},
 		{"the first use of a client CA that no link leads to", func(t *testing.T, k *remembered) time.Time {
 			loseKey(t, k.cp)
@@ -410,22 +397,27 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			return bundleHeldFor(t, k)
 		}},
 		{"the end of a grace", func(t *testing.T, k *remembered) time.Time {
-			o := newRotation(t, k.cp, "rotate", 3600, revoking)
+			o := newRotation(t, k.cp, "rotate", 3600, ofSigner)
 			k.clock.SetTime(bundleHeldFor(t, k))
-			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, "dev-kubelet-signer"))
+			k.settle(t)
+			k.clock.SetTime(sinceOn(t, secretOf(t, k.cp, "dev-kubelet-signer")))
 			k.settle(t)
 			return expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared).Status.GraceEndTime.Time
 		}},
-		{"the end of an old kubelet signer", func(t *testing.T, k *remembered) time.Time {
-			newRotation(t, k.cp, "rotate", 0)
+		{"the leave of an old kubelet signer from a bundle that another CA changed before the end of its grace", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofSigner)
 			k.clock.SetTime(bundleHeldFor(t, k))
-			k.clock.SetTime(after(t, k, contract.KubeconfigDrain, append(kubeconfigs, "dev-kubelet-signer")...))
 			k.settle(t)
-			old, err := certs.ParseCerts(secretOf(t, k.cp, "dev-kubelet-signer").Data["replaced.crt"])
-			if err != nil || len(old) != 1 {
-				t.Fatalf("dev-kubelet-signer holds the old signers %v (%v), want one", subjects(old), err)
-			}
-			return old[0].NotAfter
+			k.clock.SetTime(sinceOn(t, secretOf(t, k.cp, "dev-kubelet-signer")).Add(time.Hour - time.Minute))
+			k.settle(t)
+			backdateSecret(t, k.cp, "dev-client-ca", appliedAt(t, secretOf(t, k.cp, "dev-client-ca")).Sub(k.clock.Now().Truncate(time.Second)))
+			return bundleHeldFor(t, k)
+		}},
+		{"the start of a grace for the nodes", func(t *testing.T, k *remembered) time.Time {
+			newRotation(t, k.cp, "rotate", 3600, ofSigner)
+			k.clock.SetTime(bundleHeldFor(t, k))
+			k.settle(t)
+			return sinceOn(t, secretOf(t, k.cp, "dev-kubelet-signer"))
 		}},
 		{"the day of a replaced request CA", func(t *testing.T, k *remembered) time.Time {
 			deleteSecrets(t, k.cp, "dev-cakey-kubeconfig-requests")
@@ -483,7 +475,7 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 		{"the end of a certificate of a lost internal CA", func(t *testing.T, k *remembered) time.Time {
 			reissue(t, k.cp, secretOf(t, k.cp, "dev-cakey-front-proxy"), "dev-front-proxy-client", k.clock.Now(), 2*time.Hour, func(*certs.Profile) {})
 			deleteSecrets(t, k.cp, "dev-cakey-front-proxy")
-			newRotation(t, k.cp, "rotate", 0, ofInternalCAs, replacing)
+			newRotation(t, k.cp, "rotate", 0, frontProxyPair.of, replacing)
 			k.settle(t)
 			return parseTLS(t, secretOf(t, k.cp, "dev-front-proxy-client")).Cert.NotAfter
 		}},
@@ -620,13 +612,9 @@ func TestARunThatLeavesCertificatesReadyFalseOrFailsIsFollowedByAnother(t *testi
 			deleteSecrets(t, k.cp, "dev-front-proxy-client")
 			k.r.Client = failingApply{Client: controller, secret: "dev-front-proxy-client"}
 		}, true},
-		{"a refused write that CertificatesReady does not count", lodiav1alpha1.ReasonIssued, func(t *testing.T, k *remembered) {
-			updateSecret(t, k.cp, "dev-front-proxy-client", func(s *corev1.Secret) { s.OwnerReferences = nil })
-			k.r.Client = failingApply{Client: controller, secret: "dev-front-proxy-client"}
-		}, true},
 		{"another owner's Secret", lodiav1alpha1.ReasonSecretsControlledElsewhere, func(t *testing.T, k *remembered) { holdSecret(t, k.cp) }, false},
-		{"a CA whose key is gone", lodiav1alpha1.ReasonCAMissing, func(t *testing.T, k *remembered) { deleteSecrets(t, k.cp, "dev-cakey-etcd") }, false},
-		{"a key that cannot be read", lodiav1alpha1.ReasonSecretUnreadable, func(t *testing.T, k *remembered) {
+		{"a CA whose key is gone", lodiav1alpha1.ReasonKeyMissing, func(t *testing.T, k *remembered) { deleteSecrets(t, k.cp, "dev-cakey-etcd") }, false},
+		{"a key that cannot be read", lodiav1alpha1.ReasonKeyMissing, func(t *testing.T, k *remembered) {
 			updateSecret(t, k.cp, "dev-sa-keys", func(s *corev1.Secret) { s.Data = map[string][]byte{lodiav1alpha1.SigningKeyKey: []byte("not a key")} })
 		}, false},
 	} {
@@ -681,7 +669,7 @@ func TestARunThatCouldNotLookLeavesTheLastAnswer(t *testing.T) {
 		t.Errorf("a first run that could not list the Secrets gave %+v, %v, want no answer and the error", answered.Answer, answered.Err)
 	}
 	k.r.Reader = apiReader
-	if answered := k.pass(t); !answered.Fresh || answered.Answer.Certificates.Reason != lodiav1alpha1.ReasonCAMissing {
+	if answered := k.pass(t); !answered.Fresh || answered.Answer.Certificates.Reason != lodiav1alpha1.ReasonKeyMissing {
 		t.Errorf("the pass that could look again ran: %t, with %+v", answered.Fresh, answered.Answer)
 	}
 }
@@ -759,13 +747,9 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 	cp := controlPlane(t, "answer-content")
 	publishEndpoint(t, cp)
 	r := longLived()
-	answers := func(change ...func(*lodiav1alpha1.ControlPlaneSpec)) *pki.Answer {
+	answers := func() *pki.Answer {
 		t.Helper()
-		fresh := freshControlPlane(t, cp)
-		for _, c := range change {
-			c(&fresh.Spec)
-		}
-		answered := run(t, r, fresh)
+		answered := run(t, r, freshControlPlane(t, cp))
 		if answered.Err != nil {
 			t.Fatal(answered.Err)
 		}
@@ -791,20 +775,12 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 	if want := ca.NotBefore.Add(certs.Backdate); !third.ClusterCAIssued.Equal(want) {
 		t.Errorf("the answer's cluster CA is of %s, want %s", third.ClusterCAIssued, want)
 	}
-	if len(third.ServiceAccountKeys) != 1 || third.KeysUnloaded != "" {
-		t.Errorf("the answer has %d ServiceAccount keys (%s), want the one that signs", len(third.ServiceAccountKeys), third.KeysUnloaded)
+	if len(third.ServiceAccountKeys) != 1 {
+		t.Errorf("the answer has %d ServiceAccount keys, want the one that signs", len(third.ServiceAccountKeys))
 	}
 
-	updateSecret(t, cp, "dev-sa-keys", func(s *corev1.Secret) { s.Data = map[string][]byte{lodiav1alpha1.SigningKeyKey: []byte("not a key")} })
-	if unread := answers(); len(unread.ServiceAccountKeys) != 0 || unread.KeysUnloaded == "" {
-		t.Errorf("the answer over a key that does not load has %d keys and says %q", len(unread.ServiceAccountKeys), unread.KeysUnloaded)
-	}
 	holdSecret(t, cp)
-	foreign := answers()
-	updateSecret(t, cp, "dev-sa-keys", func(s *corev1.Secret) { s.OwnerReferences = nil })
-	for whose, held := range map[string]*pki.Answer{"another owner's keys": foreign, "keys that a restore finds without an owner": answers(restoring)} {
-		if want := "Secret dev-sa-keys is not this ControlPlane's, as CertificatesReady says"; len(held.ServiceAccountKeys) != 0 || held.KeysUnloaded != want {
-			t.Errorf("the answer over %s has %d and says %q, want none and %q", whose, len(held.ServiceAccountKeys), held.KeysUnloaded, want)
-		}
+	if held := answers(); len(held.ServiceAccountKeys) != 0 {
+		t.Errorf("the answer over another owner's keys has %d, want none", len(held.ServiceAccountKeys))
 	}
 }

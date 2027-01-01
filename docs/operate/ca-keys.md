@@ -42,6 +42,7 @@ Of the rest keep only the newest copy: an older one brings back a CA or a key th
 
 Whoever has this copy has the cluster.
 Encrypt it, and keep it outside the management cluster.
+If it leaks, [rotate everything](../guides/rotate-credentials.md#everything-leaked).
 
 ## What each one is for
 
@@ -53,7 +54,7 @@ Encrypt it, and keep it outside the management cluster.
 | `cakey-client` | [a rotation](../runbooks/ca-key.md#cakey-client) replaces it |
 | `cakey-etcd`, `cakey-front-proxy` | [a rotation](../runbooks/ca-key.md#cakey-etcd-and-cakey-front-proxy) replaces them |
 | `cakey-kubeconfig-requests` | Lodia makes a new one, and the kubeconfigs already handed out work until they expire |
-| `kubelet-signer` | a new one takes its place after five minutes, as long as `client-ca` is there |
+| `kubelet-signer` | a new one signs after five minutes or more, as long as `client-ca` is there |
 
 `client-ca` needs no copy: Lodia writes it again from the others.
 A rotation replaces what is lost only with [`ifLost: Replace`](../runbooks/ca-key.md#without-a-copy).
@@ -64,3 +65,7 @@ To put them back, see [A CA key is lost](../runbooks/ca-key.md) and [The encrypt
 
 Back up the etcd of the management cluster as well, with a snapshot and not with a tool that creates objects anew.
 Lodia knows its objects by their UIDs, and after a restore with new ones it accepts neither the old volumes nor the `Backup`s.
+
+After a restore [put back](../runbooks/ca-key.md#put-a-secret-back) your newest copy of `kubelet-signer`.
+Otherwise the nodes whose certificates a later one has signed stay cut off.
+Before Lodia starts there, delete each `CredentialRotation` that has been `Completed` since the snapshot: it would rotate again.

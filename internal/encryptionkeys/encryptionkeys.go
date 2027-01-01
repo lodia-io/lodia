@@ -28,7 +28,7 @@ const (
 )
 
 // The scheme and the codecs are kube-apiserver's own
-// (k8s.io/apiserver@v0.37.3 pkg/server/options/encryptionconfig/config.go#L141-L145).
+// (k8s.io/apiserver@v0.37.4 pkg/server/options/encryptionconfig/config.go#L141-L145).
 var scheme, codecs = func() (*runtime.Scheme, serializer.CodecFactory) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(apiserver.AddToScheme(scheme))
@@ -36,18 +36,17 @@ var scheme, codecs = func() (*runtime.Scheme, serializer.CodecFactory) {
 	return scheme, serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
 
-// Read takes a file of Write's shape that kube-apiserver loads, which Lodia runs with reload on
-// (k8s.io/apiserver@v0.37.3 pkg/server/options/encryptionconfig/config.go#L519-L535).
-// The first provider writes, and all of them read.
+// Read gives the providers of a file, of which the first one writes, and all of them read.
+// It refuses what kube-apiserver refuses, since a person may have made the file by docs/runbooks/encryption-key.md
+// (k8s.io/apiserver@v0.37.4 pkg/server/options/encryptionconfig/config.go#L519-L535).
 func Read(file []byte) ([]apiserverv1.ProviderConfiguration, bool) {
 	decoded, err := runtime.Decode(codecs.UniversalDecoder(), file)
 	internal, ok := decoded.(*apiserver.EncryptionConfiguration)
-	if err != nil || !ok || len(internal.Resources) != 1 || !slices.Equal(internal.Resources[0].Resources, []string{"secrets"}) ||
-		len(validation.ValidateEncryptionConfiguration(internal, true)) > 0 {
+	if err != nil || !ok || len(internal.Resources) != 1 || len(validation.ValidateEncryptionConfiguration(internal, true)) > 0 {
 		return nil, false
 	}
-	cfg := &apiserverv1.EncryptionConfiguration{}
-	if err := scheme.Convert(internal, cfg, nil); err != nil {
+	cfg := apiserverv1.EncryptionConfiguration{}
+	if err := scheme.Convert(internal, &cfg, nil); err != nil {
 		return nil, false
 	}
 	return cfg.Resources[0].Providers, true

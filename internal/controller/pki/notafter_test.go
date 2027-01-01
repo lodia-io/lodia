@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -161,11 +160,6 @@ func TestARequestCANotWrittenLeavesItsNotAfter(t *testing.T) {
 	for range 3 {
 		reconcileFails(t, r, cp)
 	}
-	for _, name := range []string{"dev-kubelet-signer", "dev-apiserver-kubelet-client"} {
-		if c := parseTLS(t, secretOf(t, cp, name)).Cert; !c.NotAfter.After(old.NotAfter) {
-			t.Fatalf("%s ends at %s, want it renewed past %s", name, c.NotAfter, old.NotAfter)
-		}
-	}
 	if c := parseTLS(t, secretOf(t, cp, "dev-cakey-kubeconfig-requests")).Cert; !c.NotAfter.Equal(old.NotAfter) {
 		t.Fatalf("the request CA was renewed: it ends at %s, want %s", c.NotAfter, old.NotAfter)
 	}
@@ -188,61 +182,11 @@ func TestASignerNotWrittenLeavesItsNotAfter(t *testing.T) {
 	for range 3 {
 		reconcileFails(t, r, cp)
 	}
-	for _, name := range []string{"dev-cakey-kubeconfig-requests", "dev-apiserver-kubelet-client", "dev-etcd-server-2"} {
-		if c := parseTLS(t, secretOf(t, cp, name)).Cert; !c.NotAfter.After(old.NotAfter) {
-			t.Fatalf("%s ends at %s, want it renewed past %s", name, c.NotAfter, old.NotAfter)
-		}
-	}
 	if c := parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Cert; !c.NotAfter.Equal(old.NotAfter) {
 		t.Fatalf("the kubelet signer was replaced: it ends at %s, want %s", c.NotAfter, old.NotAfter)
 	}
 	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
 	expectNotAfter(t, cp, old.NotAfter)
-}
-
-func TestARestoreThatFindsSecretsWritesNoNotAfter(t *testing.T) {
-	ctx := t.Context()
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-not-after-restore", restoring)
-	publishEndpoint(t, cp)
-	seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
-	ca, err := certs.NewCA("restored", time.Now(), time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := ca.Issue(certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{"lodia:kubelet-api-admins"}, Usages: clientAuth}, time.Now(), time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM, err := certs.CertPEM(leaf.Cert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPEM, err := certs.KeyPEM(leaf.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	planted := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev-apiserver-kubelet-client", Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}},
-		Type:       corev1.SecretTypeTLS,
-		Data:       map[string][]byte{lodiav1alpha1.TLSCertKey: certPEM, lodiav1alpha1.TLSPrivateKeyKey: keyPEM},
-	}
-	if err := k8s.Create(ctx, planted); err != nil {
-		t.Fatal(err)
-	}
-
-	reconcile(t, r, cp)
-	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSecretsExist)
-	if notAfter := freshControlPlane(t, cp).Status.CertificatesNotAfter; notAfter != nil {
-		t.Errorf("a restore that adopts nothing wrote status.certificatesNotAfter %s", notAfter)
-	}
-
-	if err := k8s.Delete(ctx, planted); err != nil {
-		t.Fatal(err)
-	}
-	reconcile(t, r, cp)
-	expectCertificatesReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	expectNotAfter(t, cp, parseTLS(t, secretOf(t, cp, "dev-apiserver-kubelet-client")).Cert.NotAfter)
 }
 
 func expectNotAfter(t *testing.T, cp *lodiav1alpha1.ControlPlane, want time.Time) {

@@ -7,7 +7,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
+
+func rotatableOf(name lodiav1alpha1.RotationCredential) rotatable {
+	return rotatables[slices.IndexFunc(rotatables, func(c rotatable) bool { return c.name == name })]
+}
 
 type walkStep[S comparable] struct {
 	what string

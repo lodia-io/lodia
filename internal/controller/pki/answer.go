@@ -6,8 +6,6 @@ package pki
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -49,14 +47,10 @@ type Answer struct {
 	RestartTimes map[lodiav1alpha1.Secret]time.Time
 	// Unusable are the names of the Secrets that no pod can start on.
 	Unusable []string
-	// ServiceAccountKeys are the public ones, and KeysUnloaded says why there are none.
-	// It is empty, too, while no Secret holds any.
+	// ServiceAccountKeys are the public ones, and none while their Secret is lost or another owner's.
 	ServiceAccountKeys []sakeys.Key
-	KeysUnloaded       string
 
 	notAfter *metav1.Time
-	// blocked says that another owner has a Secret of the part's: the run has written none, and certificatesNotAfter stays as on record.
-	blocked bool
 }
 
 // Lay puts the answer over next, a copy of the ControlPlane, and nothing where the part could not look.
@@ -65,9 +59,7 @@ func (a *Answered) Lay(next *lodiav1alpha1.ControlPlane) {
 		return
 	}
 	meta.SetStatusCondition(&next.Status.Conditions, a.Answer.Certificates)
-	if !a.Answer.blocked {
-		next.Status.CertificatesNotAfter = a.Answer.notAfter
-	}
+	next.Status.CertificatesNotAfter = a.Answer.notAfter
 }
 
 // Seen is what the pass has found of a ControlPlane before its run.
@@ -97,28 +89,21 @@ type Memory struct {
 
 // inputs are what a run goes by.
 type inputs struct {
-	controlPlane *lodiav1alpha1.ControlPlane
-	noEtcdYet    bool
-	etcd         contract.EtcdMembers
-	backup       version
-	rotations    map[string]version
-	secrets      map[string]version
-	// issuers are nil where the run went by none, so that a change of them brings no other.
-	issuers *Issuers
+	ControlPlane       *lodiav1alpha1.ControlPlane
+	NoEtcdYet          bool
+	Etcd               contract.EtcdMembers
+	Issuers            Issuers
+	Backup             version
+	Rotations, Secrets map[string]version
 }
 
 type version struct {
-	uid             types.UID
-	resourceVersion string
+	UID             types.UID
+	ResourceVersion string
 }
 
 func versionOf(obj metav1.Object) version {
-	return version{uid: obj.GetUID(), resourceVersion: obj.GetResourceVersion()}
-}
-
-func (i inputs) equal(other inputs) bool {
-	return equality.Semantic.DeepEqual(i.controlPlane, other.controlPlane) && i.noEtcdYet == other.noEtcdYet && i.etcd == other.etcd && (i.issuers == nil || equality.Semantic.DeepEqual(i.issuers, other.issuers)) && i.backup == other.backup &&
-		maps.Equal(i.rotations, other.rotations) && maps.Equal(i.secrets, other.secrets)
+	return version{UID: obj.GetUID(), ResourceVersion: obj.GetResourceVersion()}
 }
 
 // reads is all that a run takes from the ControlPlane, with the hosts of endpoint.
@@ -135,16 +120,12 @@ func reads(cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus
 		c.Status.Addons = &lodiav1alpha1.AddonsStatus{TrustTime: addons.TrustTime.DeepCopy(), ClusterCATime: addons.ClusterCATime.DeepCopy()}
 	}
 	if components := cp.Status.Components; components != nil {
-		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
-			APIServer:         lodiav1alpha1.ComponentStatus{Version: components.APIServer.Version, RestartTime: components.APIServer.RestartTime.DeepCopy()},
-			ControllerManager: lodiav1alpha1.ComponentStatus{RestartTime: components.ControllerManager.RestartTime.DeepCopy()},
-		}
-	}
-	if held := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld); held != nil {
-		c.Status.Conditions = []metav1.Condition{{Type: held.Type, Status: held.Status}}
+		c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{
+			Version: components.APIServer.Version, RestartTime: components.APIServer.RestartTime.DeepCopy(),
+		}}
 	}
 	if own := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady); own != nil {
-		c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: own.Type, Status: own.Status, LastTransitionTime: own.LastTransitionTime})
+		c.Status.Conditions = []metav1.Condition{{Type: own.Type, Status: own.Status, LastTransitionTime: own.LastTransitionTime}}
 	}
 	c.Status.Restore, c.Status.Encryption = cp.Status.Restore, cp.Status.Encryption
 	c.Status.Encryption.Complete = ""
@@ -169,26 +150,23 @@ func (r *Part) Answer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpo
 			return &Answered{Err: fmt.Errorf("read Backup %s: %w", from.BackupRef.Name, err), Answer: memory.answer}
 		}
 	}
-	found := inputs{controlPlane: t.cp, noEtcdYet: seen.NoEtcdYet, etcd: seen.Etcd, issuers: &seen.Issuers, backup: versionOf(t.backup), rotations: map[string]version{}, secrets: map[string]version{}}
+	found := inputs{ControlPlane: t.cp, NoEtcdYet: seen.NoEtcdYet, Etcd: seen.Etcd, Issuers: seen.Issuers, Backup: versionOf(t.backup), Rotations: map[string]version{}, Secrets: map[string]version{}}
 	for i := range objects {
-		found.rotations[objects[i].Name] = versionOf(&objects[i])
+		found.Rotations[objects[i].Name] = versionOf(&objects[i])
 	}
 	for i := range seen.Secrets {
 		s := &seen.Secrets[i]
 		if _, ok := t.reserved(s.Name); ok {
-			found.secrets[s.Name] = versionOf(s)
+			found.Secrets[s.Name] = versionOf(s)
 		}
 	}
 	// A Secret that comes without Lodia's label under a name that is free brings no run: the next one that is due finds it.
-	if memory.settled && memory.inputs.equal(found) && !now.Before(memory.ran) && now.Before(memory.due) {
+	if memory.settled && equality.Semantic.DeepEqual(memory.inputs, found) && !now.Before(memory.ran) && now.Before(memory.due) {
 		return &Answered{Again: until(now, memory.due), Answer: memory.answer, stands: true}
 	}
 	answer, err := r.run(ctx, t, objects)
 	// As the run has read them, so that a change since, its own writes among them, brings the next one.
-	found.secrets = t.labelled
-	if !t.issuersCount {
-		found.issuers = nil
-	}
+	found.Secrets = t.labelled
 	memory.inputs, memory.ran, memory.due = found, now, t.wake
 	memory.settled = err == nil && answer.Certificates.Status == metav1.ConditionTrue
 	if answer == nil {
@@ -206,14 +184,14 @@ func until(now, due time.Time) time.Duration {
 func (t *tenant) answer(certificates metav1.Condition) *Answer {
 	certificates.ObservedGeneration, certificates.LastTransitionTime = t.cp.Generation, metav1.NewTime(t.now)
 	if certificates.Status != metav1.ConditionTrue {
-		// A Secret that somebody puts back without Lodia's label brings no event.
+		// A Secret without Lodia's label comes and goes without an event.
 		t.wakeAt(t.now.Add(time.Minute))
 	}
 	out := &Answer{
 		Generation: t.cp.Generation, Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
-		EtcdGeneration: t.completeEtcdGeneration(),
+		EtcdGeneration: t.completeEtcdGeneration(), notAfter: t.notAfter(),
 	}
-	if ca := readCA(t.existing[t.name("cakey-"+clusterCA)]); ca != nil && len(t.pending) == 0 {
+	if ca := readRecord(t.existing[t.name("cakey-"+clusterCA)]).own; ca != nil && len(t.pending) == 0 {
 		out.ClusterCAIssued = ca.Cert.NotBefore.Add(certs.Backdate)
 	}
 	for _, s := range timed {
@@ -222,13 +200,22 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		}
 	}
 	out.Unusable = t.unusable()
-	out.ServiceAccountKeys, out.KeysUnloaded = t.serviceAccountKeys()
+	if keys := t.existing[t.secret(lodiav1alpha1.ServiceAccountKeysSecret)]; keys != nil {
+		if set, err := sakeys.Load(keys.Data); err == nil {
+			out.ServiceAccountKeys = set.Keys
+		}
+	}
 	return out
 }
 
-// unusable has a Secret that is missing, and one that is there and has nothing that serves (signers.content).
+// unusable has a Secret that is missing, and one that is there and has nothing that serves (signer.content).
 func (t *tenant) unusable() []string {
-	out := slices.Clone(t.unreadable)
+	var out []string
+	for _, c := range rotatables {
+		if t.lost[c.name] != "" {
+			out = append(out, t.secret(c.secret))
+		}
+	}
 	for _, suffix := range names(t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{})) {
 		s := t.existing[t.name(suffix)]
 		if s == nil {
@@ -237,27 +224,8 @@ func (t *tenant) unusable() []string {
 			out = append(out, s.Name)
 		}
 	}
-	if t.lackedKey != "" {
-		out = append(out, t.secret(lodiav1alpha1.EncryptionConfigSecret))
-	}
 	if t.etcdPairAwaited {
 		out = append(out, t.secret(lodiav1alpha1.APIServerEtcdClientSecret))
 	}
 	return out
-}
-
-func (t *tenant) serviceAccountKeys() ([]sakeys.Key, string) {
-	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
-	if slices.Contains(t.unadopted, name) || slices.ContainsFunc(t.foreign, func(f foreign) bool { return f.name == name }) {
-		return nil, "Secret " + name + " is not this ControlPlane's, as CertificatesReady says"
-	}
-	s := t.existing[name]
-	if s == nil {
-		return nil, ""
-	}
-	set, err := sakeys.Load(s.Data)
-	if err != nil {
-		return nil, fmt.Sprintf("Secret %s does not load: %v", name, err)
-	}
-	return set.Keys, ""
 }

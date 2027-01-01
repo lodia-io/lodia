@@ -245,12 +245,21 @@ func caKey(t *testing.T, ns, cp string, issued time.Time) *corev1.Secret {
 func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	t.Parallel()
 	const old = "old"
-	adopted := func(t *testing.T, issuedBefore time.Duration) (string, time.Time) {
+	owned := func(t *testing.T, ns, cp string, issued time.Time) *corev1.Secret {
+		t.Helper()
+		key := caKey(t, ns, cp, issued)
+		key.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(getControlPlane(t, ns, cp), lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))}
+		return key
+	}
+	copied := func(t *testing.T, issuedBefore time.Duration) (string, time.Time) {
 		t.Helper()
 		ns, issued := namespace(t), time.Now().Add(-issuedBefore)
 		createClass(t, newClass(ns, "Retain"))
-		create(t, caKey(t, ns, old, issued))
-		create(t, controlPlane(ns, old, ns))
+		cp := controlPlane(ns, old, ns)
+		cp.Spec.Paused = new(true)
+		create(t, cp)
+		create(t, owned(t, ns, old, issued))
+		setPaused(t, ns, old, false)
 		return ns, issued
 	}
 	predates := func(t *testing.T, ns string, issued time.Time) {
@@ -282,33 +291,27 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		}
 	}
 	t.Run("issued before", func(t *testing.T) {
-		ns, issued := adopted(t, 2*time.Minute)
+		ns, issued := copied(t, 2*time.Minute)
 		predates(t, ns, issued)
 		noEtcd(t, ns)
 		rewrite(t, ns, caKey(t, ns, old, time.Now()).Data)
 		waitEtcd(t, ns, old, nil)
 	})
 	t.Run("its key lost since", func(t *testing.T) {
-		ns, issued := adopted(t, 2*time.Minute)
+		ns, issued := copied(t, 2*time.Minute)
 		predates(t, ns, issued)
-		const lost = "the first Etcd waits for the cluster CA: CertificatesReady says what is missing"
 		rewrite(t, ns, map[string][]byte{lodiav1alpha1.TLSCertKey: []byte("unreadable"), lodiav1alpha1.TLSPrivateKeyKey: []byte("unreadable")})
-		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, lost)
+		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "the first Etcd waits for the cluster CA: CertificatesReady says what is missing")
 		noEtcd(t, ns)
-		putBack := takeSecret(t, ns, "old-cakey-cluster")
-		settle(t, ns, old)
-		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, lost)
-		noEtcd(t, ns)
-		putBack()
-		rewrite(t, ns, caKey(t, ns, old, time.Now()).Data)
+		takeSecret(t, ns, "old-cakey-cluster")
 		waitEtcd(t, ns, old, nil)
 	})
 	t.Run("issued by a clock that is behind the API server's", func(t *testing.T) {
-		ns, _ := adopted(t, 30*time.Second)
+		ns, _ := copied(t, 30*time.Second)
 		waitEtcd(t, ns, old, nil)
 	})
 	t.Run("over the ControlPlane's claims", func(t *testing.T) {
-		ns, issued := adopted(t, 2*time.Minute)
+		ns, issued := copied(t, 2*time.Minute)
 		predates(t, ns, issued)
 		setPaused(t, ns, old, true)
 		create(t, classed(claim(ns, "old-etcd-old-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(getControlPlane(t, ns, old).UID)}), ns))
@@ -317,9 +320,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	})
 	t.Run("restoreFrom", func(t *testing.T) {
 		r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }})
-		key := caKey(t, r.ns, restoredCP, time.Now().Add(-time.Hour))
-		key.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(r.controlPlane(t), lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))}
-		create(t, key)
+		create(t, owned(t, r.ns, restoredCP, time.Now().Add(-time.Hour)))
 		setPaused(t, r.ns, restoredCP, false)
 		waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "has no backup store")
 	})

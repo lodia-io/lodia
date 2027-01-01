@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -160,7 +161,7 @@ type fullEtcd struct {
 
 func fullAt(t *testing.T, endpoint, name string) *fullEtcd {
 	t.Helper()
-	cp, etcd := sampledControlPlane(name, types.UID("uid-of-"+name))
+	cp, etcd := sampledControlPlane(name, uuid.NewUUID())
 	etcd.Spec.Etcd.Quota = resource.NewQuantity(spaceQuota, resource.BinarySI)
 	f := &fullEtcd{client: etcdClient(t, endpoint), cache: fakeCache(cp, etcd), clock: clocktesting.NewFakeClock(sampledAt), key: client.ObjectKeyFromObject(cp)}
 	f.starts(dialURL(endpoint))

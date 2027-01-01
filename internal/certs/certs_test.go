@@ -137,50 +137,38 @@ func TestACASignsAKeyItDoesNotHoldWithinItsOwnLifetime(t *testing.T) {
 	}
 }
 
-func TestACertifiedSignerVerifiesWhatItSignedUnderTheNewCAUntilItsEnd(t *testing.T) {
+func TestACertifiedCAVerifiesWhatItSignedUnderTheOtherUntilTheSoonerEnd(t *testing.T) {
 	now := time.Now()
-	old, err := certs.NewCA("client-ca@1", now.Add(-time.Hour), 48*time.Hour)
-	if err != nil {
-		t.Fatal(err)
+	ca := func(name string, lifetime time.Duration) *certs.Certificate {
+		t.Helper()
+		c, err := certs.NewCA(name, now.Add(-time.Hour), lifetime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
 	}
-	signer, err := old.Issue(certs.Profile{CommonName: "kubelet-signer@1", CA: true}, now.Add(-time.Hour), 24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	node, err := signer.Issue(certs.Profile{CommonName: "system:node:a", Organizations: []string{"system:nodes"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, now, 24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca, err := certs.NewCA("client-ca@2", now, 48*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certified, err := ca.Certify(signer.Cert, now.Add(2*time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(certified.RawSubject, signer.Cert.RawSubject) || !bytes.Equal(certified.SubjectKeyId, signer.Cert.SubjectKeyId) ||
-		!certified.NotBefore.Equal(signer.Cert.NotBefore) || !certified.MaxPathLenZero || !certified.IsCA || certified.SerialNumber.Cmp(signer.Cert.SerialNumber) == 0 {
-		t.Errorf("the certificate is not the signer's own under a new serial: %+v", certified)
-	}
-	if !certified.NotAfter.Equal(now.Add(2 * time.Hour).Truncate(time.Second)) {
-		t.Errorf("the certificate ends at %s, want %s", certified.NotAfter, now.Add(2*time.Hour))
-	}
-	if err := certs.Verify(certified, ca.Cert, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := certs.Verify(node.Cert, certified, now); err != nil {
-		t.Errorf("a node the signer signed does not verify under its certificate of the new CA: %v", err)
-	}
-	if err := certs.Verify(node.Cert, certified, now.Add(3*time.Hour)); err == nil {
-		t.Error("a node verified past the certificate's end")
-	}
-	capped, err := ca.Certify(signer.Cert, now.Add(100*time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !capped.NotAfter.Equal(ca.Cert.NotAfter) {
-		t.Errorf("the certificate ends at %s, want the CA's end %s", capped.NotAfter, ca.Cert.NotAfter)
+	short, long := ca("client-ca@1", 24*time.Hour), ca("client-ca@2", 48*time.Hour)
+	for _, c := range []struct{ by, of *certs.Certificate }{{short, long}, {long, short}} {
+		link, err := c.by.Certify(c.of.Cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(link.RawSubject, c.of.Cert.RawSubject) || !bytes.Equal(link.SubjectKeyId, c.of.Cert.SubjectKeyId) || !link.NotBefore.Equal(c.of.Cert.NotBefore) || !link.IsCA || link.SerialNumber.Cmp(c.of.Cert.SerialNumber) == 0 {
+			t.Errorf("the certificate is not that of %s under a new serial: %+v", c.of.Cert.Subject.CommonName, link)
+		}
+		if !link.NotAfter.Equal(short.Cert.NotAfter) {
+			t.Errorf("the certificate of %s ends at %s, want %s", c.of.Cert.Subject.CommonName, link.NotAfter, short.Cert.NotAfter)
+		}
+		leaf, err := c.of.Issue(certs.Profile{CommonName: "lodia:operator", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, now, 47*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := certs.Verify(leaf.Cert, c.by.Cert, now, link); err != nil {
+			t.Errorf("what %s signed does not verify under %s: %v", c.of.Cert.Subject.CommonName, c.by.Cert.Subject.CommonName, err)
+		}
+		if err := certs.Verify(leaf.Cert, c.by.Cert, short.Cert.NotAfter.Add(time.Second), link); err == nil {
+			t.Error("a certificate verified past the end of the link")
+		}
 	}
 }
 

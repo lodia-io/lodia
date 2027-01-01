@@ -31,7 +31,7 @@ const (
 // ObjectsControlledElsewhere is an object under a writer's names that another owner keeps, the object and its owner named in the message.
 // Under either, AuthenticationInvalid or SecretNotFound a readiness condition keeps the status of what exists and serves, True with the refusal's reason or False with its own, the refusal ending the message and the condition staying at the generation it describes, and is False with the refusal's while what it reports is missing.
 // The exceptions: CertificatesReady is False as soon as one Secret cannot be written, and another owner's object turns it, DatastoreReady over the Etcd, APIServerReady over a Deployment or, outside loadBalancer mode, a Service, RoutesReady and LoadBalancerReady False.
-// A writer held for the running operator revision tries the grant's writes by dry run while its condition is not True or holds a refusal, and the builder, under a refusal, those that any other wait keeps back: a dry run refused is Refused, and RefusedBeforeHold, True and of a held writer alone, is a refusal that no dry run can try, since an admission webhook does not support dry run, named in the message with the webhook.
+// A writer held for the running operator revision tries the grant's writes by dry run while its condition is not True or holds a refusal, and the builder, under a refusal, those that any other wait keeps back: a dry run refused is Refused, and RefusedBeforeHold, True, of a held writer and until its next write, is a refusal that no dry run can try, since an admission webhook does not support dry run, named in the message with the webhook.
 // APIServerReady's DiscoveryUnsupported and TooManyIssuers are no refusals: they say why the API server keeps signing with an issuer the spec does not ask for, hold nothing, and are the reason, True, while the condition would read Ready, and the end of the message under any other.
 const (
 	ReasonReconciling                = "Reconciling"
@@ -56,10 +56,8 @@ const (
 const (
 	ReasonIssued                     = "Issued"
 	ReasonIssuing                    = "Issuing"
-	ReasonCAMissing                  = "CAMissing"
+	ReasonKeyMissing                 = "KeyMissing"
 	ReasonSecretsControlledElsewhere = "SecretsControlledElsewhere"
-	ReasonSecretUnreadable           = "SecretUnreadable"
-	ReasonSecretsExist               = "SecretsExist"
 )
 
 // AccessReady.
@@ -169,13 +167,12 @@ const (
 	ReasonPolicyNotEnforced = "PolicyNotEnforced"
 )
 
-// A CredentialRotation's Ready: Preparing, Prepared and Completing are the stages, False, and Completed, True, is the end; Paused, WaitingForCertificates, ControlPlaneNotFound and PolicyNotEnforced as above; RotationInProgress is an object that waits for the end of another rotation of its credential, and RecordLost one that Lodia has acted on or refused and that no Secret names.
+// A CredentialRotation's Ready: Preparing, Prepared and Completing are the stages, False, and Completed, True, is the end; Paused, WaitingForCertificates, ControlPlaneNotFound and PolicyNotEnforced as above; RotationInProgress is an object that waits for the end of another rotation of its credential.
 const (
 	ReasonPreparing          = "Preparing"
 	ReasonPrepared           = "Prepared"
 	ReasonCompleting         = "Completing"
 	ReasonRotationInProgress = "RotationInProgress"
-	ReasonRecordLost         = "RecordLost"
 )
 
 // ControllerManagerHeld.
@@ -237,7 +234,6 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonRefusedBeforeHold:          WarningRefusal,
 	ReasonObjectsControlledElsewhere: WarningRefusal,
 	ReasonSecretsControlledElsewhere: WarningRefusal,
-	ReasonSecretsExist:               WarningRefusal,
 	ReasonDatastoreClassNotFound:     WarningRefusal,
 	ReasonBackupNotFound:             WarningRefusal,
 	ReasonGatewayNotFound:            WarningRefusal,
@@ -279,7 +275,5 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonNodesSilent:                 WarningLoss,
 	ReasonExternalProbeFailed:         WarningLoss,
 	ReasonInternalProbeFailed:         WarningLoss,
-	ReasonCAMissing:                   WarningLoss,
-	ReasonSecretUnreadable:            WarningLoss,
-	ReasonRecordLost:                  WarningLoss,
+	ReasonKeyMissing:                  WarningLoss,
 }

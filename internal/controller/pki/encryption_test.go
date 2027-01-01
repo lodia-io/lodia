@@ -28,7 +28,7 @@ import (
 
 const (
 	encryptionConfig = "dev-encryption-config"
-	allIssued        = "every certificate verifies and is valid beyond its renewal time"
+	allIssued        = "every certificate verifies"
 )
 
 var newKeyName = regexp.MustCompile(`^key-[0-9]+$`)
@@ -303,7 +303,7 @@ func TestAChangeOfTheProviderTakesADayUnlessAnObjectBesideItAsksForLess(t *testi
 	e.holds(t, "in the grace of a change that no object asks for", second, first, third)
 	o := newRotation(t, e.cp, "beside", 90000, ofEncryptionKey)
 	e.pass(t)
-	e.says(t, o, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the encryption key is under way, which no CredentialRotation asks for, with a grace until "+stampOf(over)+"; the rotation for this object starts by itself after that", time.Time{})
+	e.says(t, o, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the encryption key that no CredentialRotation drives is under way, with a grace until "+stampOf(over)+"; the rotation for this object starts by itself, at the latest after that", time.Time{})
 	lowerGrace(t, o, 0)
 	e.pass(t)
 	e.holds(t, "beside an object without a grace", third, second, first)
@@ -322,18 +322,18 @@ func TestAnObjectStartsBehindOneThatASecretHoldsOnceThatIsDeleted(t *testing.T) 
 	o := newRotation(t, e.cp, "next", 3600, ofEncryptionKey)
 	e.finds(t, loadedButRefused)
 	e.pass(t)
-	turn := func(more string) {
+	turn := func(grace string) {
 		t.Helper()
-		e.says(t, o, lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation held is rotating the encryption key, with a grace until "+stampOf(over)+"; the rotation for this object starts by itself after that"+more, time.Time{})
+		e.says(t, o, lodiav1alpha1.ReasonRotationInProgress, "CredentialRotation held is rotating the encryption key"+grace+"; the rotation for this object starts by itself after that", time.Time{})
 	}
-	turn("")
+	turn(", with a grace until " + stampOf(over))
 	e.clock.SetTime(over)
 	e.pass(t)
 	e.holds(t, "after the grace", second, first)
 	for _, found := range []func(string) lodiav1alpha1.EncryptionStatus{notLoaded, loadedButRefused} {
 		e.finds(t, found)
 		e.pass(t)
-		turn("; that waits for " + found("").WaitsFor + "; to delete the CredentialRotation under way is safe, and starts this one")
+		turn("")
 	}
 	if err := k8s.Delete(t.Context(), held); err != nil {
 		t.Fatal(err)
@@ -371,8 +371,8 @@ func TestNothingIsRotatedWhileTheFileLacksAKey(t *testing.T) {
 	for range 2 {
 		e.pass(t)
 		e.holds(t, "without the second key", first)
-		if c := certificatesReady(t, e.cp); c.Status != "False" || c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != lacks+wayBack(e.cp) {
-			t.Errorf("CertificatesReady is %s, %s: %q, want False, SecretUnreadable: %q", c.Status, c.Reason, c.Message, lacks+wayBack(e.cp))
+		if c := certificatesReady(t, e.cp); c.Status != "False" || c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != lacks {
+			t.Errorf("CertificatesReady is %s, %s: %q, want False, KeyMissing: %q", c.Status, c.Reason, c.Message, lacks)
 		}
 		for _, object := range []*lodiav1alpha1.CredentialRotation{o, late} {
 			e.says(t, object, lodiav1alpha1.ReasonWaitingForCertificates, lacks, time.Time{})
@@ -619,8 +619,8 @@ func TestALostFileOfEncryptionKeysIsMadeAnewOnlyWhereThereIsNoEtcd(t *testing.T)
 			if secretsOf(t, cp)[encryptionConfig] != nil {
 				t.Fatal("a file of encryption keys was made beside an Etcd")
 			}
-			if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSecretUnreadable || !strings.Contains(c.Message, encryptionConfig) {
-				t.Errorf("CertificatesReady is %s %s: %q, want False %s naming %s", c.Status, c.Reason, c.Message, lodiav1alpha1.ReasonSecretUnreadable, encryptionConfig)
+			if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(c.Message, encryptionConfig) {
+				t.Errorf("CertificatesReady is %s %s: %q, want False %s naming %s", c.Status, c.Reason, c.Message, lodiav1alpha1.ReasonKeyMissing, encryptionConfig)
 			}
 
 			attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
@@ -644,7 +644,7 @@ func TestALostFileOfEncryptionKeysIsReplacedForNoObject(t *testing.T) {
 		t.Fatal("a lost file of encryption keys was replaced")
 	}
 	for _, o := range []*lodiav1alpha1.CredentialRotation{before, after} {
-		e.says(t, o, lodiav1alpha1.ReasonWaitingForCertificates, "Secret dev-encryption-config is lost or cannot be read: put its newest copy back", time.Time{})
+		e.says(t, o, lodiav1alpha1.ReasonWaitingForCertificates, "Secret dev-encryption-config is lost or cannot be read: put its newest copy back, since Lodia makes no other in its place, see https://docs.lodia.io/runbooks/encryption-key/", time.Time{})
 	}
 	putBack(t, e.cp, file)
 	e.finds(t, loaded)

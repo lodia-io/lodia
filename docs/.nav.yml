@@ -19,7 +19,10 @@ nav:
       - Clone a cluster: guides/clone.md
       - Rotate credentials: guides/rotate-credentials.md
       - Rotate the cluster CA: guides/rotate-cluster-ca.md
-      - Rotate the internal CAs: guides/rotate-internal-cas.md
+      - Rotate the kubelet signer: guides/rotate-kubelet-signer.md
+      - Rotate the client CA: guides/rotate-client-ca.md
+      - "Rotate etcd's CA": guides/rotate-etcd-ca.md
+      - Rotate the front-proxy CA: guides/rotate-front-proxy-ca.md
       - Rotate the ServiceAccount key: guides/rotate-serviceaccount-key.md
       - Rotate the encryption key: guides/rotate-encryption-key.md
       - Record an audit log: guides/audit.md
