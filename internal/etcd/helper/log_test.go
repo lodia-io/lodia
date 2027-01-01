@@ -213,6 +213,23 @@ func TestALogThatCannotBeReadIsNotOneWithoutData(t *testing.T) {
 			}
 			l.spoil(func(raw []byte, entry int) { clear(raw[entry:512]) })
 		}},
+		{"zeros in place of the head of a long first entry, before another", func(l *logged) {
+			l.entry(1, 100_000)
+			l.entry(2, 10)
+			l.spoil(func(raw []byte, entry int) { clear(raw[entry:512]) })
+		}},
+		{"a changed count of the padding of its metadata, before entries", func(l *logged) {
+			l.tenEntries()
+			l.spoil(func(raw []byte, _ int) { raw[23] ^= 4 })
+		}},
+		{"a changed count of the padding of its first snapshot's record, before entries", func(l *logged) {
+			l.tenEntries()
+			l.spoil(func(raw []byte, _ int) { raw[55] ^= 2 })
+		}},
+		{"a changed sign of the padding of its first snapshot's record, before entries", func(l *logged) {
+			l.tenEntries()
+			l.spoil(func(raw []byte, _ int) { raw[55] ^= 0x80 })
+		}},
 		{"a changed bit in the length of its only entry", func(l *logged) {
 			l.entry(1, 10)
 			l.spoil(func(raw []byte, entry int) { raw[entry+4] ^= 1 })

@@ -98,6 +98,10 @@ func clusterIn(file string, last bool) (*etcdpage.ID, error) {
 
 // dataBehind is an error where damage ended a log before its data.
 func dataBehind(f *os.File, end int64) error {
+	// The CRC leaves out the byte that counts a record's padding, so a changed one goes unseen and moves all that follows.
+	if end%8 != 0 {
+		return errors.New("a record ends beside a multiple of eight bytes")
+	}
 	info, err := f.Stat()
 	if err != nil {
 		return err
