@@ -189,6 +189,61 @@ func TestAReaderThatFailsLeavesNothing(t *testing.T) {
 	}
 }
 
+type closer struct {
+	io.Reader
+	closed chan struct{}
+}
+
+func (c *closer) Close() error {
+	close(c.closed)
+	return nil
+}
+
+func TestAReaderIsClosedAsSoonAsItIsReadNoMore(t *testing.T) {
+	refuse := storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}
+	for _, c := range []struct {
+		name   string
+		size   int
+		faults map[string]storetest.Fault
+		before string
+	}{
+		{"before its last part is sent", 100, nil, "UploadPart"},
+		{"before the upload that failed is ended", partSize + 1, map[string]storetest.Fault{"UploadPart": refuse}, "AbortMultipartUpload"},
+		{"where no upload began", partSize + 1, map[string]storetest.Fault{"CreateMultipartUpload": refuse}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := storetest.New(t, bucket)
+			h := handle(t, f)
+			for operation, fault := range c.faults {
+				f.Next(operation, fault)
+			}
+			r := &closer{Reader: bytes.NewReader(content(c.size)), closed: make(chan struct{})}
+			hold, ended := make(chan struct{}), make(chan error, 1)
+			if c.before != "" {
+				f.Next(c.before, storetest.Fault{Hold: hold})
+			}
+			go func() { ended <- h.Put(t.Context(), savedKey, r) }()
+			if c.before != "" {
+				f.Await(t, c.before, 1)
+				select {
+				case <-r.closed:
+				default:
+					t.Errorf("the reader is open as the store is asked for %s", c.before)
+				}
+			}
+			close(hold)
+			if err := <-ended; (err == nil) != (c.faults == nil) {
+				t.Errorf("the put ended with %v", err)
+			}
+			select {
+			case <-r.closed:
+			default:
+				t.Error("the put left its reader open")
+			}
+		})
+	}
+}
+
 func TestAReaderWithoutAByteBeginsNothing(t *testing.T) {
 	f := storetest.New(t, bucket)
 	if err := handle(t, f).Put(t.Context(), savedKey, strings.NewReader("")); err == nil {

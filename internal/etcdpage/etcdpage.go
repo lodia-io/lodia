@@ -16,6 +16,7 @@ const (
 	PortClients = 2379
 	PortPeers   = 2380
 	PortHelper  = 2381
+	PortAgent   = 2382
 	PortHTTP    = 2383
 	PortMetrics = 2386
 )
