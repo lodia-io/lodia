@@ -385,6 +385,31 @@ func TestToldToEndTheAgentLetsGoOfEtcdAtOnceAndLeavesNothing(t *testing.T) {
 	}
 }
 
+func TestAnUploadThatTheLastLookEndsIsNotLeft(t *testing.T) {
+	w, etcd := beside(t, nil)
+	etcd.database = random(40 << 20)
+	part, look := make(chan struct{}), make(chan struct{})
+	w.store.Next("UploadPart", storetest.Fault{Hold: part, Bytes: 64 << 20})
+	w.store.Next("ListMultipartUploads", storetest.Fault{}, storetest.Fault{Hold: look})
+	w.start()
+	w.store.Await(t, "UploadPart", 1)
+	w.told()
+	w.store.Await(t, "ListMultipartUploads", 2)
+	close(part)
+	for deadline := time.Now().Add(5 * time.Second); len(w.uploads()) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the late part brought no upload back")
+		}
+	}
+	close(look)
+	w.stop()
+	w.mustHaveNothing()
+	lines := strings.Split(strings.TrimSpace(w.log.String()), "\n")
+	if last := lines[len(lines)-1]; !strings.Contains(last, `"uploadsLeft":0`) {
+		t.Errorf("the store has no upload, and the log ends with %s", last)
+	}
+}
+
 func reversed[E any](all []E) []E {
 	all = slices.Clone(all)
 	slices.Reverse(all)

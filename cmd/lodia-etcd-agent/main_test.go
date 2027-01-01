@@ -279,6 +279,28 @@ func TestATermInTheMiddleOfASaveEndsTheAgentWith0AndLeavesNothing(t *testing.T) 
 	}
 }
 
+func TestATermBesideAStoreThatHangsEndsTheAgentWithin15Seconds(t *testing.T) {
+	t.Parallel()
+	p := podOf(t, 40<<20)
+	hold := make(chan struct{})
+	defer close(hold)
+	for _, operation := range []string{"UploadPart", "AbortMultipartUpload", "ListMultipartUploads"} {
+		p.store.Next(operation, storetest.Fault{Hold: hold}, storetest.Fault{Hold: hold})
+	}
+	agent := start(t, p.flags...)
+	p.store.Await(t, "UploadPart", 1)
+	begun := time.Now()
+	if code := agent.ends(t, syscall.SIGTERM); code != 0 {
+		t.Errorf("the agent ends with %d, want 0", code)
+	}
+	if took := time.Since(begun); took > 15*time.Second {
+		t.Errorf("the agent took %s to end", took)
+	}
+	if last := agent.lastLine(); !strings.Contains(last, `"uploadsLeft":1`) {
+		t.Errorf("the last line is %s, want the upload that nobody could end", last)
+	}
+}
+
 func TestTheNextAgentGoesOnFromWhatAKilledOneLeft(t *testing.T) {
 	p := podOf(t, 1<<20)
 	kill := func(operation string, calls int) {

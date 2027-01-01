@@ -349,10 +349,11 @@ func (f *failure) page() *etcdpage.Failure {
 	return &etcdpage.Failure{Words: f.words, Since: f.since.Truncate(time.Second), Count: f.count}
 }
 
+// leave has eight seconds: the store's handle may have taken five to end a save, and the program is to be gone within fifteen.
 func (a *Agent) leave(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	// The second look shows what the first has ended.
+	// A part that was on its way can bring an upload back behind the first look.
 	for range 2 {
 		if len(a.left) > 0 {
 			_ = a.sweep(ctx)

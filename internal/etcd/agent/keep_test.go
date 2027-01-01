@@ -194,6 +194,7 @@ func TestAListingOfTheUploadsThatFailsStopsNeitherASaveNorTheRetention(t *testin
 	w.store.StartUpload(foreign)
 	w.store.Next("UploadPart", storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
 	w.start()
+	w.await("the member leads", func(p etcdpage.Saves) bool { return p.Leads })
 	w.ask("one")
 	w.await("the retention went through", func(p etcdpage.Saves) bool { return p.Failed.Retention == nil && len(w.objects()) == 3 })
 	w.await("the uploads were listed in vain", func(p etcdpage.Saves) bool { return p.Failed.Uploads != nil })

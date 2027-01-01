@@ -134,7 +134,7 @@ type leftover struct {
 	key string
 	// seen is when it broke off, or when a listing named it last.
 	seen time.Time
-	// stands is false once the last listing did not name it.
+	// stands is false once it was ended, or the last listing did not name it.
 	stands bool
 }
 
@@ -170,7 +170,17 @@ func (a *Agent) sweep(ctx context.Context) error {
 		return !slices.ContainsFunc(a.left, func(l leftover) bool { return l.names(u) })
 	})
 	a.left = slices.DeleteFunc(a.left, func(l leftover) bool { return !l.stands && a.now().Sub(l.seen) >= gone })
-	return a.endAll(ctx, b, uploads)
+	for _, upload := range uploads {
+		if err := a.endUpload(ctx, b, upload); err != nil {
+			return err
+		}
+		for i := range a.left {
+			if l := &a.left[i]; l.names(upload) {
+				l.stands = false
+			}
+		}
+	}
+	return nil
 }
 
 func (a *Agent) endAbandoned(ctx context.Context, cluster etcdpage.ID) error {
@@ -183,15 +193,21 @@ func (a *Agent) endAbandoned(ctx context.Context, cluster etcdpage.ID) error {
 		return b.says(err)
 	}
 	now := a.wall()
-	return a.endAll(ctx, b, slices.DeleteFunc(uploads, func(u objectstore.Upload) bool { return now.Sub(u.Started) <= abandoned }))
+	for _, upload := range uploads {
+		if now.Sub(upload.Started) <= abandoned {
+			continue
+		}
+		if err := a.endUpload(ctx, b, upload); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (a *Agent) endAll(ctx context.Context, b *bucket, uploads []objectstore.Upload) error {
-	for _, upload := range uploads {
-		if err := b.End(ctx, upload); err != nil {
-			return says("an upload that broke off was not ended: " + b.says(err).Error())
-		}
-		a.log.InfoContext(ctx, "ended an upload that broke off", "object", upload.Key)
+func (a *Agent) endUpload(ctx context.Context, b *bucket, upload objectstore.Upload) error {
+	if err := b.End(ctx, upload); err != nil {
+		return says("an upload that broke off was not ended: " + b.says(err).Error())
 	}
+	a.log.InfoContext(ctx, "ended an upload that broke off", "object", upload.Key)
 	return nil
 }
