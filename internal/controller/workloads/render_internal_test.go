@@ -30,9 +30,10 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -876,10 +877,10 @@ func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 		}
 		beyond := append(network.Public(), network.APIServerEgress...)
 		want := map[string][]networkingv1.NetworkPolicyEgressRule{
-			deploymentName(cp.Name, apiServer):         append(append(network.DNS(), apiServers, etcddruid.ClientEgress(cp)), beyond...),
+			deploymentName(cp.Name, apiServer):         append(append(network.DNS(), apiServers, etcd.ClientEgress(cp)), beyond...),
 			deploymentName(cp.Name, controllerManager): append(network.DNS(), apiServers),
 			deploymentName(cp.Name, scheduler):         append(network.DNS(), apiServers),
-			copyName(cp.Name):                          append(network.DNSOverUDP(), etcddruid.ClientEgress(cp)),
+			copyName(cp.Name):                          append(network.DNSOverUDP(), etcd.ClientEgress(cp)),
 		}
 		policies := append(networkPolicies(cp, network), copyPolicy(cp, "lodia-system", network))
 		if len(policies) != len(want) {
@@ -911,7 +912,7 @@ func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 
 func TestNoTwoClustersGiveAPolicyOneName(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	names := etcddruid.PolicyNames(cp.Name)
+	names := []string{contract.EtcdName(cp.Name)}
 	for _, p := range append(networkPolicies(cp, platformNetwork()), copyPolicy(cp, "lodia-system", platformNetwork())) {
 		names = append(names, p.Name)
 	}

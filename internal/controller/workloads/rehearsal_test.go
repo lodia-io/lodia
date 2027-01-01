@@ -50,6 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
+	engine "go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
@@ -552,7 +553,7 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 	if from := policy.Spec.Ingress[0].From[0]; from.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] != operatorNamespace {
 		t.Errorf("the copy's NetworkPolicy admits %+v", from)
 	}
-	if want := append(network.DNSOverUDP(), etcddruid.ClientEgress(get(t, cp))); !equality.Semantic.DeepEqual(policy.Spec.Egress, want) ||
+	if want := append(network.DNSOverUDP(), engine.ClientEgress(get(t, cp))); !equality.Semantic.DeepEqual(policy.Spec.Egress, want) ||
 		!slices.Equal(policy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
 		t.Errorf("the copy's NetworkPolicy has types %v and egress %+v, want Ingress, Egress and %+v", policy.Spec.PolicyTypes, policy.Spec.Egress, want)
 	}

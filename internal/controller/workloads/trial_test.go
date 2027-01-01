@@ -29,7 +29,6 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -119,8 +118,8 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
-	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))-2-len(etcddruid.PolicyNames(cp.Name))); n != want {
-		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object but the two Services, which LoadBalancerReady reports, and etcd's policies, which DatastoreReady does", n, want)
+	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))-3); n != want {
+		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object but the two Services, which LoadBalancerReady reports, and etcd's policy, which DatastoreReady does", n, want)
 	}
 }
 
@@ -278,8 +277,8 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(unpaused(), next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	const servicesAndThePolicy = 3
-	want := int32(len(objectsOf(t, cp)) - servicesAndThePolicy - len(etcddruid.PolicyNames(cp.Name)))
+	const servicesAndThePolicies = 4
+	want := int32(len(objectsOf(t, cp)) - servicesAndThePolicies)
 	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-controller-manager"}}
 	file := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-egress-selector"}}
 	for _, missing := range []client.Object{policy, file} {

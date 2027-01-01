@@ -106,9 +106,8 @@ spec:
     to:
     - podSelector:
         matchLabels:
-          app.kubernetes.io/component: etcd-statefulset
-          app.kubernetes.io/managed-by: etcd-druid
-          app.kubernetes.io/part-of: dev-etcd
+          app.kubernetes.io/name: etcd
+          lodia.io/control-plane: dev
   - to:
     - ipBlock:
         cidr: 0.0.0.0/5
@@ -653,7 +652,7 @@ spec:
         - --etcd-certfile=/etc/lodia/etcd-client/tls.crt
         - --etcd-healthcheck-timeout=10s
         - --etcd-keyfile=/etc/lodia/etcd-client/tls.key
-        - --etcd-servers=https://dev-etcd-client:2379
+        - --etcd-servers=https://dev-etcd-client.team-a.svc:2379
         - --feature-gates=UnknownVersionInteroperabilityProxy=false
         - --kubelet-client-certificate=/etc/lodia/kubelet-client/tls.crt
         - --kubelet-client-key=/etc/lodia/kubelet-client/tls.key

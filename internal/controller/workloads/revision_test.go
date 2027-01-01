@@ -35,7 +35,6 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/envoygateway"
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -140,10 +139,10 @@ func editEveryObject(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			}
 		})
 	}
-	for _, name := range etcddruid.PolicyNames(cp.Name) {
-		p := &networkingv1.NetworkPolicy{ObjectMeta: named(name)}
-		byHand(t, p, func() { p.Spec.PodSelector = metav1.LabelSelector{MatchLabels: map[string]string{"app": "edited"}} })
-	}
+	etcdPolicy := &networkingv1.NetworkPolicy{ObjectMeta: named(contract.EtcdName(cp.Name))}
+	byHand(t, etcdPolicy, func() {
+		etcdPolicy.Spec.PodSelector = metav1.LabelSelector{MatchLabels: map[string]string{"app": "edited"}}
+	})
 	for _, component := range componentNames {
 		p := &networkingv1.NetworkPolicy{ObjectMeta: named(cp.Name + "-" + component)}
 		byHand(t, p, func() { p.Spec.PodSelector.MatchLabels[lodiav1alpha1.ComponentLabel] = "edited" })
