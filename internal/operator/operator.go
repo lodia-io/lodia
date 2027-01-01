@@ -295,7 +295,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		return nil, err
 	}
 	secrets := secretcache.New(mgr.GetCache(), mgr.GetAPIReader())
-	druid := &etcddruid.Engine{Namespace: in.EtcdDruidNamespace, Deployment: in.EtcdDruidDeployment, Version: in.EtcdDruidVersion, Poll: druidPoll}
+	druid := &etcddruid.Engine{Namespace: in.EtcdDruidNamespace, Deployment: in.EtcdDruidDeployment, Version: in.EtcdDruidVersion, Poll: druidPoll, DialContext: in.Dial}
 	dialEtcd := func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
 		return druid.Dial(ctx, secrets, etcd)
 	}
