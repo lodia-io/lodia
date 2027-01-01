@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package etcdtest stands in for the StatefulSet controller and the kubelet of a tenant's etcd, for test files alone.
-// It runs lodia-etcd and etcd's release binary by the command of the pod, on directories that stand for the pod's volumes.
+// StandIn runs lodia-etcd and etcd's release binary by the command of the pod, on directories that stand for the pod's volumes.
+// Serve runs nothing, and writes what those two and the members' controller leave of an etcd.
 package etcdtest
 
 import (
