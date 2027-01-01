@@ -29,3 +29,22 @@ func TestEtcdCertificateSecretNamesParseBack(t *testing.T) {
 		t.Error("an importer changed the etcd certificate roles")
 	}
 }
+
+func TestAClaimBelongsToTheMemberThatItIsNamedFor(t *testing.T) {
+	for ordinal, claim := range map[int]string{0: "data-dev-etcd-0", 7: "data-dev-etcd-7", 10: "data-dev-etcd-10", 12: "data-dev-etcd-12"} {
+		if got := contract.EtcdClaimName("dev", ordinal); got != claim {
+			t.Errorf("the claim of member %d is %s, want %s", ordinal, got, claim)
+		}
+		if got, ok := contract.EtcdClaimOrdinal("dev", claim); !ok || got != ordinal {
+			t.Errorf("%s belongs to member %d %t, want %d", claim, got, ok, ordinal)
+		}
+	}
+	for _, claim := range []string{
+		"data-prod-etcd-0", "data-dev-etcd-etcd-0", "data-dev-0", "dev-etcd-0", "dev-etcd-dev-etcd-0", "wal-dev-etcd-0", "0",
+		"data-dev-etcd-", "data-dev-etcd-01", "data-dev-etcd--1", "data-dev-etcd-+1", "data-dev-etcd-1-1", "data-dev-etcd-x",
+	} {
+		if got, ok := contract.EtcdClaimOrdinal("dev", claim); ok {
+			t.Errorf("%s is taken for the claim of member %d", claim, got)
+		}
+	}
+}

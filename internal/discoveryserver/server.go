@@ -36,12 +36,11 @@ import (
 	"go.lodia.io/lodia/internal/discovery"
 )
 
-const (
-	cacheControl = "public, max-age=3600"
-	liveRetry    = time.Second
-)
+const liveRetry = time.Second
 
 var (
+	cacheControl = "public, max-age=" + strconv.Itoa(int(discovery.KeptFor.Seconds()))
+
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 10 * time.Second
 	writeTimeout      = 10 * time.Second
