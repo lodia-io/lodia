@@ -21,8 +21,8 @@ Decided 2026-12-27.
   `etcd-readiness` stays, which gives etcd two.
 - **The startup probe gives a start an hour at least.**
 - **The Deployments wait until the `ControlPlane`'s own `Etcd` has served once and no restore is ahead of it,** and then for nothing about etcd.
-  So none reads [a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
-  An `Etcd` that was deleted and made again has to serve once more.
+  So no API server reads [a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
+  An `Etcd` that is made again has to serve once more.
 
 ## Why
 
