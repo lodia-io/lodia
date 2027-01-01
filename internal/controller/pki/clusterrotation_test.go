@@ -427,6 +427,13 @@ func expectPrepared(t *testing.T, o *lodiav1alpha1.CredentialRotation, since tim
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); message != want {
 		t.Errorf("Prepared says %q, want %q", message, want)
 	}
+	day := stampOf(since)
+	if _, after, ok := strings.Cut(cut, "on "); ok {
+		day, _, _ = strings.Cut(after, " they are cut off")
+	}
+	if end := freshRotation(t, o).Status.GraceEndTime; end == nil || stampOf(end.Time) != day {
+		t.Errorf("graceEndTime is %v, and the message says that %s", end, cut)
+	}
 }
 
 func expectCutOff(t *testing.T, o *lodiav1alpha1.CredentialRotation, before time.Time) {

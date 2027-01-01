@@ -255,7 +255,11 @@ func (r *Part) verdict(t *tenant, c rotatable, o *lodiav1alpha1.CredentialRotati
 	case left.names(*o):
 		status := answer(c.waits(r, t))
 		if !left.since.IsZero() {
-			status.graceEnd = &metav1.Time{Time: left.graceEnd()}
+			end := left.graceEnd()
+			if c.name == lodiav1alpha1.RotationCredentialClusterCA {
+				end, _ = t.clusterCut(left)
+			}
+			status.graceEnd = &metav1.Time{Time: end}
 		}
 		if status.ready.Reason == lodiav1alpha1.ReasonCompleted {
 			status.ready.Status, status.completion = metav1.ConditionTrue, &metav1.Time{Time: t.now.UTC()}
