@@ -25,7 +25,8 @@ FLEET_DELAY ?= 0s
 FLEET_DIR ?= $(CURDIR)/work/fleet
 GETTING_STARTED_PAGE ?= released
 ETCD_DIR ?= $(CURDIR)/work/etcd
-ETCD_BINARY = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))"
+ENGINE_ETCD_VERSION = v3.7.5
+ETCD_BINARIES = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))" LODIA_ENGINE_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR) $(ENGINE_ETCD_VERSION))"
 # The suites skip themselves where KUBEBUILDER_ASSETS is empty, so a recipe ends where setup-envtest fails.
 envtest = assets="$$(go tool setup-envtest use $(1) -p path)" && KUBEBUILDER_ASSETS="$$assets"
 KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
@@ -108,8 +109,9 @@ kube-api-linter: ## kube-api-linter on api/, with the rules .kube-api-linter.yml
 	cd api && $(KUBE_API_LINTER) run --config ../.kube-api-linter.yml ./...
 
 .PHONY: etcd
-etcd: ## fetch etcd's release binary at the version etcd-wrapper runs into ETCD_DIR, after checking it against the SHA-256 versions.EtcdArchives pins, unless it is there, and print its path
+etcd: ## fetch etcd's release binary at the version etcd-wrapper runs and at versions.EngineEtcdVersion into ETCD_DIR, after checking each against the SHA-256 that internal/versions pins, unless it is there, and print their paths
 	go run ./test/etcdbinary $(ETCD_DIR)
+	go run ./test/etcdbinary $(ETCD_DIR) $(ENGINE_ETCD_VERSION)
 
 .PHONY: kube-scheduler
 kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig into KUBE_SCHEDULER_DIR, unless a binary is there whose build info names every module at the version its module's go.mod gives it, each in caches of its own that it then deletes and only from a module that go mod tidy leaves as it is, and print the directory
@@ -119,8 +121,8 @@ kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig
 test: test-suites test-rest ## every test that needs no kind cluster
 
 .PHONY: test-suites
-test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RACE_PACKAGES; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
-	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 30m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
+test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RACE_PACKAGES; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd and of lodia-etcd run the binaries that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARIES) $(KUBE_SCHEDULER_BINARIES) go test -timeout 30m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
 
 # The tests of health hold a pass to its Timeout and at most 150 ms more, so no other suite runs beside them.
 .PHONY: test-rest
@@ -130,13 +132,13 @@ test-rest: etcd kube-scheduler ## the tests of RACE_PACKAGES with the race detec
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) go test -count=1 -run '^(TestAStatefulSetCreatedBetweenTheTwoReadsOfAPassKeepsItsBirth|TestARenderForNoneStoredConflictsWithAStatefulSetThatStands)$$' ./internal/etcd
-	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(ETCD_BINARY) go test -count=1 -run '^TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer$$' ./internal/controller/datastore
+	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(ETCD_BINARIES) go test -count=1 -run '^TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer$$' ./internal/controller/datastore
 	cd api && go test ./...
 
 .PHONY: fleet
 fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; with FLEET_DELAY each request of the operator to the API server but a watch waits about that long, and the fleet is only created; the report and the logs go to FLEET_DIR
 	mkdir -p $(FLEET_DIR)
-	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_DELAY=$(FLEET_DELAY) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARIES) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_DELAY=$(FLEET_DELAY) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
 
 .PHONY: getting-started
