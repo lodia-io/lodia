@@ -8,12 +8,12 @@ Decided 2026-12-10.
 
 | Secret | It gets a new time | What restarts |
 |---|---|---|
-| `<cp>-client-ca` | when a certificate that still counts leaves it | the API server |
+| `<cp>-client-ca` | when a CA that still counts leaves it | the API server |
 | `<cp>-etcd-ca`, `<cp>-front-proxy-ca` | when a CA leaves it, or a new one has no link | the API server |
 | `<cp>-sa-keys` | when [a key leaves](the-serviceaccount-key-in-three-steps.md) | the API server |
 | `<cp>-konnectivity-server` | with every change | the API server, where konnectivity is older than v0.37.3 |
 | `<cp>-ca-bundle` | with every change | the controller manager |
-| `<cp>-apiserver-serving` | when [a CA without a link](the-cluster-ca-waits-for-no-node.md) takes it over | the API server, and the scheduler before 1.36 |
+| `<cp>-apiserver-serving` | when [a CA without a link](the-cluster-ca-waits-for-no-node.md) takes it over | the API server |
 
 A new time is later than each that the ControlPlane's Secrets and pod templates carry.
 
@@ -47,12 +47,9 @@ Tenant then reports the later of their times in `status.addons.trustTime`, and a
 
 - A pod template never takes an earlier restart time.
   But an older copy of a bundle or of the keys, put back, restarts its component once, which waits for that copy.
-- **What counts is a root, expired or not, and any other certificate that has not expired.**
-  A request CA that Lodia itself replaced does not count: it leaves 25 hours later, when nothing it signed is valid.
-  So the routine renewal of a kubelet signer or the request CA restarts nothing.
+- **Each CA counts, expired or not, but for a kubelet signer or a request CA that Lodia itself replaced.**
+  Those leave when nothing that they signed is valid, so their routine renewal restarts nothing.
   The end of a requested rotation always counts, and so does a lost bundle, since nobody can tell what it held.
-- **Each certificate in the bundle is trusted by itself**, a root or not ([dynamic_cafile_content.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281), [verify.go](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/verify.go#L742-L791)).
-  A kubelet signer that stays there is trusted without its CA.
 - Tenant compares those files with the bundles on every pass, so what somebody else adds goes.
 - An etcd member back from a snapshot has lost Tenant's writes, so Tenant passes at once when the API server has restarted for the restore.
 - A policy of the tenant's can refuse the write.

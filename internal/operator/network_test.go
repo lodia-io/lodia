@@ -37,6 +37,9 @@ func TestTheStartTriesTheNetworkSectionByDryRun(t *testing.T) {
 		change(&n)
 		return n
 	}
+	to := func(cidr string) []networkingv1.NetworkPolicyEgressRule {
+		return []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: cidr}}}}}
+	}
 	for _, row := range []struct {
 		name    string
 		network egress.Network
@@ -47,9 +50,10 @@ func TestTheStartTriesTheNetworkSectionByDryRun(t *testing.T) {
 		{"a malformed store rule", with(func(n *egress.Network) {
 			n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"not a key": "x"}}}}}}
 		}), "podSelector.matchLabels"},
-		{"a store CIDR with bits beyond its prefix", with(func(n *egress.Network) {
-			n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.1/8"}}}}}
-		}), "must not have bits set beyond the prefix length"},
+		{"bits beyond the prefix in apiServerEgress", with(func(n *egress.Network) { n.APIServerEgress = to("10.0.0.1/8") }), `ipBlock.cidr: Invalid value: "10.0.0.1/8": must not have bits set beyond the prefix length`},
+		{"bits beyond the prefix in storeEgress", with(func(n *egress.Network) { n.StoreEgress = to("2001:db8::1/32") }), `ipBlock.cidr: Invalid value: "2001:db8::1/32": must not have bits set beyond the prefix length`},
+		{"an IPv4-mapped address in apiServerEgress", with(func(n *egress.Network) { n.APIServerEgress = to("::ffff:10.0.0.0/104") }), `ipBlock.cidr: Invalid value: "::ffff:10.0.0.0/104": must not have an IPv4-mapped IPv6 address`},
+		{"an IPv4-mapped address in storeEgress", with(func(n *egress.Network) { n.StoreEgress = to("::ffff:10.0.0.0/104") }), `ipBlock.cidr: Invalid value: "::ffff:10.0.0.0/104": must not have an IPv4-mapped IPv6 address`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			webhook, err := operator.TryNetwork(t.Context(), env.Config, namespace, row.network)

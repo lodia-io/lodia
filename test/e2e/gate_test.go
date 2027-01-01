@@ -827,6 +827,28 @@ func relay(conn net.Conn, forwarder *portforward.PortForwarder) error {
 
 func bootstrapToken(ctx context.Context, t *testing.T, c client.Client) string {
 	t.Helper()
+	token := createBootstrapToken(ctx, t, c)
+	id, _, _ := strings.Cut(token, ".")
+	until(ctx, t, time.Minute, "the bootstrap signer signed cluster-info for token "+id, func(ctx context.Context) error {
+		return clusterInfoSigned(ctx, c, token)
+	})
+	return token
+}
+
+func clusterInfoSigned(ctx context.Context, c client.Client, token string) error {
+	id, _, _ := strings.Cut(token, ".")
+	info := &corev1.ConfigMap{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: metav1.NamespacePublic, Name: bootstrapapi.ConfigMapClusterInfo}, info); err != nil {
+		return err
+	}
+	if _, signed := info.Data[bootstrapapi.JWSSignatureKeyPrefix+id]; !signed {
+		return fmt.Errorf("cluster-info has no %s%s", bootstrapapi.JWSSignatureKeyPrefix, id)
+	}
+	return nil
+}
+
+func createBootstrapToken(ctx context.Context, t *testing.T, c client.Client) string {
+	t.Helper()
 	token, err := bootstraputil.GenerateBootstrapToken()
 	if err != nil {
 		t.Fatal(err)
@@ -843,16 +865,6 @@ func bootstrapToken(ctx context.Context, t *testing.T, c client.Client) string {
 			bootstrapapi.BootstrapTokenUsageSigningKey:     "true",
 			bootstrapapi.BootstrapTokenExtraGroupsKey:      "system:bootstrappers:kubeadm:default-node-token",
 		},
-	})
-	until(ctx, t, time.Minute, "the bootstrap signer signed cluster-info for token "+id, func(ctx context.Context) error {
-		info := &corev1.ConfigMap{}
-		if err := c.Get(ctx, client.ObjectKey{Namespace: metav1.NamespacePublic, Name: bootstrapapi.ConfigMapClusterInfo}, info); err != nil {
-			return err
-		}
-		if _, signed := info.Data[bootstrapapi.JWSSignatureKeyPrefix+id]; !signed {
-			return fmt.Errorf("cluster-info has no %s%s", bootstrapapi.JWSSignatureKeyPrefix, id)
-		}
-		return nil
 	})
 	return token
 }

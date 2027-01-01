@@ -74,6 +74,9 @@ func TestTwoBuildsAgreeOnTheStatesThePathAndThePorts(t *testing.T) {
 		{"PortClients", etcdpage.PortClients, 2379},
 		{"PortPeers", etcdpage.PortPeers, 2380},
 		{"PortHelper", etcdpage.PortHelper, 2381},
+		{"PortAgent", etcdpage.PortAgent, 2382},
+		{"SavesPath", etcdpage.SavesPath, "/lodia/saves"},
+		{"AsScheduled", etcdpage.AsScheduled, "scheduled"},
 		{"PortHTTP", etcdpage.PortHTTP, 2383},
 		{"PortMetrics", etcdpage.PortMetrics, 2386},
 	} {

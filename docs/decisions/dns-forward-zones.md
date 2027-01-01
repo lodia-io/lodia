@@ -13,14 +13,14 @@ Decided 2026-12-26.
 
 ## Why
 
-- `kubernetes` runs before `forward` in every version that Lodia installs ([v1.13.1](https://github.com/coredns/coredns/blob/v1.13.1/plugin.cfg#L63-L69), [v1.15.0](https://github.com/coredns/coredns/blob/v1.15.0/plugin.cfg#L71-L77)).
+- `kubernetes` runs before `forward` in every version that Lodia installs ([v1.14.2](https://github.com/coredns/coredns/blob/v1.14.2/plugin.cfg#L66-L72), [v1.15.0](https://github.com/coredns/coredns/blob/v1.15.0/plugin.cfg#L71-L77)).
   It answers for the cluster's domain and the addresses of [its Services and endpoints](https://github.com/coredns/coredns/blob/v1.15.0/plugin/kubernetes/reverse.go#L30-L55), and passes on the rest.
 - Several `forward` in one block are [tried in the order written](https://github.com/coredns/coredns/blob/v1.15.0/plugin/forward/README.md#examples).
 - A DNS server that hangs would otherwise fill the memory of CoreDNS, and take DNS from the whole cluster.
   A query takes [about 2 KB](https://github.com/coredns/coredns/blob/v1.15.0/plugin/forward/README.md#syntax), so 32 full zones hold about 64 MB of the 170 MiB.
 - Only the schema can tell the owner of a mistake.
   With a Corefile that it cannot load, a running CoreDNS [logs an error and keeps the old one](https://github.com/coredns/coredns/blob/v1.15.0/plugin/reload/reload.go#L131-L137), and a new one [exits](https://github.com/coredns/coredns/blob/v1.15.0/coremain/run.go#L84-L88).
-- CoreDNS 1.13 [does not load](https://github.com/coredns/coredns/blob/v1.13.1/plugin/pkg/parse/host.go#L45-L57) an IPv6 address in brackets without a port, so the schema takes none.
+- An address has one spelling, so the schema takes an IPv6 address in brackets only beside a port.
 
 ## Rejected
 

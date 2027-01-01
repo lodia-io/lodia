@@ -17,7 +17,7 @@ Decided 2026-12-08.
 - Lodia cannot know which machines still belong to a tenant.
   The platform that owns them can.
 - A flag of upstream's needs no care from minor to minor, and a field would.
-- After a rotation of the client CA, the old signers work on for 30 days ([a-new-ca-signs-at-once](a-new-ca-signs-at-once.md)).
+- After a rotation of the kubelet signer, the old one is trusted for 30 days unless somebody asks for less ([a-new-ca-signs-at-once](a-new-ca-signs-at-once.md)).
   A certificate that lived longer could stop working before its kubelet renews it.
 - The flag is the only place for a lifetime: a kubelet asks for none, and an approver cannot change a request ([strategy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/certificates/certificates/strategy.go#L104-L110)).
 
@@ -35,8 +35,8 @@ Decided 2026-12-08.
 - An approval cannot be taken back ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L301-L309)).
   So beside the automatic approver, a platform's could refuse only by being faster.
 - With `csrapproving` off and no approver at work, no node joins, and running ones fall out as their certificates end.
-- After a kubelet signer or a node's certificate leaked, the approval stays off until the [rotation with `Revoke`](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) is over and the requests filed meanwhile are gone.
-  Until then a node with an old certificate would get one of the new signer.
+- After a kubelet signer leaked, the approval stays on: [the new signer signs](a-new-ca-signs-at-once.md) only once no API server takes a certificate of the old one.
+  A request filed before that and approved later still gets one, so [the guide](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again) has the open ones deleted.
 - A node whose certificate ends while Health [holds the controller manager](controller-manager-hold.md) cannot come back before that ends, since the controller manager is what signs.
   The shorter the life, the shorter the cut that a node survives.
 

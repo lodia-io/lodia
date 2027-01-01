@@ -211,7 +211,7 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("the builder starts the example's rotation of its ControlPlane's client CA", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the builder starts the example's rotation once its ControlPlane has an Etcd", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rotation := &lodiav1alpha1.CredentialRotation{}
 			if err := decoder.DecodeFile(os.DirFS(examples), "credentialrotation.yaml", rotation); err != nil {
 				t.Fatal(err)
@@ -221,8 +221,8 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 				if err := cl.Get(ctx, client.ObjectKeyFromObject(rotation), rotation); err != nil {
 					return err
 				}
-				if c := meta.FindStatusCondition(rotation.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Reason != lodiav1alpha1.ReasonPreparing {
-					return fmt.Errorf("Ready is %+v", c)
+				if c := meta.FindStatusCondition(rotation.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Reason != lodiav1alpha1.ReasonPreparing || c.ObservedGeneration != rotation.Generation {
+					return fmt.Errorf("Ready of generation %d is %+v", rotation.Generation, c)
 				}
 				return nil
 			})

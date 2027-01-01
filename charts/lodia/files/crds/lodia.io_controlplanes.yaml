@@ -523,17 +523,15 @@ spec:
                                     properties:
                                       group:
                                         description: group is the resources' API group,
-                                          empty for the core group.
+                                          empty for the core group and * for every
+                                          group.
                                         maxLength: 253
                                         type: string
                                         x-kubernetes-validations:
-                                        - message: must be empty, for the core group,
-                                            or a lowercase DNS subdomain
+                                        - message: must be empty for the core group,
+                                            * for every group, or a lowercase DNS
+                                            subdomain, such as apps
                                           rule: self == '' || self == '*' || self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')
-                                        - message: '* matches every group only from
-                                            Kubernetes 1.36, and kube-apiserver 1.35
-                                            refuses it: name each group'
-                                          rule: self != '*'
                                       resourceNames:
                                         description: resourceNames are the names of
                                           the objects the rule matches, which need
@@ -2417,7 +2415,7 @@ spec:
                   trustTime:
                     description: |-
                       trustTime is the later lodia.io/restart-time of the two bundles that kube-system/extension-apiserver-authentication in the tenant holds, that of the client CAs in client-ca-file and that of the front proxy's CA in requestheader-client-ca-file.
-                      Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it.
+                      Extension API servers learn from it whose certificates to accept; a CredentialRotation of the kubelet signer, the client CA, the front-proxy CA or the request CA ends with it.
                     format: date-time
                     type: string
                   version:
@@ -3179,9 +3177,8 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: the name must be at most 32 lowercase letters, digits and dashes,
-            begin with a letter and not end in a dash
-          rule: self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+        - message: the name must have at most 32 characters and no dot
+          rule: self.metadata.name.size() <= 32 && !self.metadata.name.contains('.')
         - fieldPath: .spec.version
           message: the minor version cannot go below that of status.target.version,
             which the cluster runs or is being upgraded to

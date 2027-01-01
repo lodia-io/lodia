@@ -292,7 +292,7 @@ func TestControlPlaneValidation(t *testing.T) {
 		mutate func(*testing.T, *unstructured.Unstructured)
 		want   string
 	}{
-		{"version without v", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "1.35.2", "spec", "version") }, "spec.version"},
+		{"version without v", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "1.36.2", "spec", "version") }, "spec.version"},
 		{"major other than 1", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v2.0.0", "spec", "version") }, "spec.version"},
 		{"a minor with a leading zero", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.037.1", "spec", "version") }, "spec.version"},
 		{"a patch with a leading zero", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.37.01", "spec", "version") }, "spec.version"},
@@ -1337,9 +1337,10 @@ func TestControlPlaneNames(t *testing.T) {
 	ensureNamespaces(t, "team-a")
 	for _, c := range []struct{ name, want string }{
 		{strings.Repeat("a", 32), ""},
-		{strings.Repeat("a", 33), "at most 32 lowercase letters, digits and dashes"},
-		{"1a", "at most 32 lowercase letters, digits and dashes"},
-		{"a.b", "at most 32 lowercase letters, digits and dashes"},
+		{strings.Repeat("a", 33), "at most 32 characters and no dot"},
+		{"2027", ""},
+		{"2027-", "a lowercase RFC 1123 subdomain"},
+		{"a.b", "at most 32 characters and no dot"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			expect(t, k8s.Create(context.Background(), example(t, "controlplane-single.yaml", c.name), client.DryRunAll), c.want)

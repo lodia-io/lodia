@@ -160,6 +160,41 @@ func TestTheEndOfAnUploadHasABoundOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestTheEndOfAnUploadIsGivenUpSoonOnceThePutsContextHasEnded(t *testing.T) {
+	defer objectstore.SetLeaving(200 * time.Millisecond)()
+	for name, c := range map[string]struct {
+		part    storetest.Fault
+		endedAt string
+	}{
+		"while a part was sent":      {storetest.Fault{Hold: make(chan struct{})}, "UploadPart"},
+		"while the upload was ended": {storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}, "AbortMultipartUpload"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t, bucket)
+			h := handle(t, f)
+			f.Next("UploadPart", c.part)
+			f.Next("AbortMultipartUpload", storetest.Fault{Hold: make(chan struct{})})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() { ended <- h.Put(ctx, savedKey, bytes.NewReader(content(100))) }()
+			f.Await(t, c.endedAt, 1)
+			cancel()
+			select {
+			case err := <-ended:
+				if err == nil || !strings.Contains(err.Error(), "was not ended") {
+					t.Errorf("the put failed with %v, want the upload that is left", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("5 s after its context ended the put goes on")
+			}
+			if asked(f, "AbortMultipartUpload") != 1 {
+				t.Errorf("the store was asked for %v, want the end of the upload", f.Operations())
+			}
+		})
+	}
+}
+
 func TestAReaderThatTakesItsTimeIsNotTheStoresFault(t *testing.T) {
 	defer objectstore.SetPatience(200 * time.Millisecond)()
 	f := storetest.New(t, bucket)

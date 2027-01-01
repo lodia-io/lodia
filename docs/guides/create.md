@@ -49,7 +49,7 @@ These cannot change later:
 Keep the ranges apart from each other and from your nodes' network.
 Every node takes a /24 of the pods' range, so a /16 is enough for 256 nodes.
 
-The name has at most 32 characters and starts with a letter.
+The name has at most 32 characters and no dot.
 
 Behind a Gateway, or a load balancer whose IP address you did not name, the cluster's pods find their API at `240.0.0.1`.
 If your network uses that address, or the first range for Services is IPv6, set another one in `apiServer.advertiseAddress`.

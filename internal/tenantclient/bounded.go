@@ -17,7 +17,7 @@ const (
 	MaxResponseBytes = 8 << 20
 
 	// net/http reads up to 10 MiB of status line and headers otherwise.
-	// A kube-apiserver's are under 512 bytes (envtest, 1.35.0).
+	// A kube-apiserver's are under 512 bytes (envtest, 1.38.0).
 	MaxResponseHeaderBytes = 64 << 10
 
 	// Every pass of a tenant at rest uses this one again.

@@ -114,9 +114,14 @@ func Start(t testing.TB, cfg Config) *Member {
 // StartEngine starts the etcd of versions.EngineEtcdVersion.
 func StartEngine(t testing.TB, cfg Config) *Member {
 	t.Helper()
+	return StartEngineCluster(t, 1, func(_ int, c *Config) { *c = cfg }).Members[0]
+}
+
+func StartEngineCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Cluster {
+	t.Helper()
 	c := newCluster(t)
 	c.env, c.wanted = EngineBinaryEnv, versions.EngineEtcdVersion
-	return c.start(1, func(_ int, c *Config) { *c = cfg }).Members[0]
+	return c.start(n, configure)
 }
 
 // EngineBinary is the path of the etcd of versions.EngineEtcdVersion, for a test that lets lodia-etcd start it.
@@ -229,6 +234,16 @@ func (m *Member) Kill() {
 	_ = m.proc.cmd.Process.Kill()
 	<-m.proc.done
 	m.proc.cancel()
+}
+
+// Signal is for SIGSTOP and SIGCONT, and a member that stands still has to go on before the test ends.
+func (m *Member) Signal(signal os.Signal) {
+	m.cluster.t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.proc.cmd.Process.Signal(signal); err != nil {
+		m.cluster.t.Fatal(err)
+	}
 }
 
 // Restart starts the member on the data that it has, so that a Token in cfg changes nothing.

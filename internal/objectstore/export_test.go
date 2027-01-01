@@ -27,6 +27,12 @@ func SetEnding(d time.Duration) func() {
 	return func() { ending = was }
 }
 
+func SetLeaving(d time.Duration) func() {
+	was := leaving
+	leaving = d
+	return func() { leaving = was }
+}
+
 func (h *Handle) TrustRoots(pool *x509.CertPool) {
 	h.client.Options().HTTPClient.(*patient).client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
 }

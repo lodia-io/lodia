@@ -13,7 +13,7 @@ import (
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=cp
-// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 32 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="the name must be at most 32 lowercase letters, digits and dashes, begin with a letter and not end in a dash"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 32 && !self.metadata.name.contains('.')",message="the name must have at most 32 characters and no dot"
 // +kubebuilder:validation:XValidation:rule="!has(self.status) || !has(self.status.target) || !has(self.status.target.version) || int(self.spec.version.split('.')[1]) >= int(self.status.target.version.split('.')[1])",message="the minor version cannot go below that of status.target.version, which the cluster runs or is being upgraded to",fieldPath=".spec.version"
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=".spec.version"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
@@ -1032,7 +1032,7 @@ type AddonsStatus struct {
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
 	// trustTime is the later lodia.io/restart-time of the two bundles that kube-system/extension-apiserver-authentication in the tenant holds, that of the client CAs in client-ca-file and that of the front proxy's CA in requestheader-client-ca-file.
-	// Extension API servers learn from it whose certificates to accept; a CredentialRotation of the client CA, the request CA or the internal CAs ends with it.
+	// Extension API servers learn from it whose certificates to accept; a CredentialRotation of the kubelet signer, the client CA, the front-proxy CA or the request CA ends with it.
 	// +optional
 	TrustTime *metav1.Time `json:"trustTime,omitempty"`
 

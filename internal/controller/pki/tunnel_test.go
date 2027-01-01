@@ -130,6 +130,7 @@ func TestAGatewayControlPlaneGetsTheTunnelsCertificate(t *testing.T) {
 }
 
 func TestAGatewayEndpointWithoutItsTunnelStillWaits(t *testing.T) {
+	t.Parallel()
 	r := longLived()
 	cp := controlPlaneAt(t, "pki-tunnel-partial", gatewayEndpoint())
 	applyStatus(t, cp, map[string]any{"endpoint": map[string]any{
@@ -152,6 +153,7 @@ func TestAGatewayEndpointWithoutItsTunnelStillWaits(t *testing.T) {
 }
 
 func TestAnEndpointThatNamesATunnelInAnotherModeChangesNoSecret(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlaneAt(t, "pki-other-mode", lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
 	endpoint := map[string]any{"apiServer": hostPort(endpointHost, 31443), "konnectivity": hostPort(endpointHost, 8132), "inCluster": hostPort(endpointHost, 31443)}
@@ -177,7 +179,6 @@ func TestACertificateOfAnotherProfileIsIssuedAgain(t *testing.T) {
 		"a client for servers too": {"dev-front-proxy-client", "dev-cakey-front-proxy", "dev-cakey-front-proxy", client, certs.Profile{CommonName: client.CommonName, Usages: both}},
 		"a client in a group":      {"dev-front-proxy-client", "dev-cakey-front-proxy", "dev-cakey-front-proxy", client, certs.Profile{CommonName: client.CommonName, Organizations: []string{"lodia:cluster-admins"}, Usages: clientAuth}},
 		"a client of another name": {"dev-front-proxy-client", "dev-cakey-front-proxy", "dev-cakey-front-proxy", client, certs.Profile{CommonName: "someone", Usages: clientAuth}},
-		"a client that is a CA":    {"dev-front-proxy-client", "dev-cakey-front-proxy", "dev-cakey-front-proxy", client, certs.Profile{CommonName: client.CommonName, Usages: clientAuth, CA: true}},
 		"a client of another CA":   {"dev-front-proxy-client", "dev-cakey-cluster", "dev-cakey-front-proxy", client, client},
 		"a server of another SAN":  {"dev-tunnel-serving", "dev-cakey-cluster", "dev-cakey-cluster", serving, certs.Profile{CommonName: serving.CommonName, DNSNames: []string{tunnelHost, apiHost}, Usages: serverAuth}},
 		"a server for clients too": {"dev-tunnel-serving", "dev-cakey-cluster", "dev-cakey-cluster", serving, certs.Profile{CommonName: serving.CommonName, DNSNames: serving.DNSNames, Usages: both}},

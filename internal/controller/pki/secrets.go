@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -85,22 +84,18 @@ type tenant struct {
 	// labelled are the versions of the Secrets under PKI's names with the ControlPlane's label, another owner's too, as the run has read them.
 	labelled map[string]version
 	// existing are PKI's Secrets as the run read them, with what it has written since.
-	// In foreign are another owner's, and in unadopted those that a restore finds and does not adopt.
-	existing    map[string]*corev1.Secret
-	foreign     []foreign
-	unadopted   []string
+	existing map[string]*corev1.Secret
+	// foreign are the owners of the Secrets under PKI's names that are not the ControlPlane's, each nil where no other controls it: PKI adopts none.
+	foreign     map[string]*metav1.OwnerReference
 	generations map[int]bool
 	now         time.Time
 	wake        time.Time
 	// newTime is what the run gives to each of timed that needs a new one.
 	newTime time.Time
 	seen    Seen
-	// issuersCount says that the run has gone by the issuers.
-	issuersCount bool
-	missingCAs   []string
-	unreadable   []string
-	// lackedKey is one that a Secret in etcd needs and the file of encryption keys lacks.
-	lackedKey        string
+	// queues are the objects of each credential, and lost says what a person can do about one that is lost.
+	queues           map[lodiav1alpha1.RotationCredential]queue
+	lost             map[lodiav1alpha1.RotationCredential]string
 	backupProviders  []apiserverv1.ProviderConfiguration
 	backupUID        types.UID
 	waitingForBackup string
@@ -108,35 +103,21 @@ type tenant struct {
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
-	// The queues are the objects of each credential, cluster and client are the records after the run, and signers is the kubelet signer's Secret.
-	clusterQueue, internalQueue, clientQueue, requestQueue, keyQueue, encryptionQueue queue
-	cluster, client                                                                   record
-	// internal are the records of internalCAs after the run.
-	internal map[string]record
-	signers  signers
-	// With signerLost no signer can sign, and promotion is when the next one does, if the run knows it.
-	signerLost bool
-	promotion  time.Time
+	// cluster, client, signer and, by its name, each of internalCAs are the records after the run.
+	cluster, client record
+	signer          signer
+	internal        map[string]record
 	// etcdPairAwaited says that the API servers' pair is lost or has ended, and that the new CA may not sign it yet.
 	etcdPairAwaited bool
 	// etcdAwaits says what a renewal of etcd's certificates that is due waits for.
 	etcdAwaits string
-	// signerWithoutBundle says that a tenant that has run has lost both its kubelet signer and its client CA bundle.
-	signerWithoutBundle bool
-	// After writeErr the run writes no more Secrets, and in apart are the failures that stopped no other write (applyApart).
-	// What it had to change and did not write is pending.
+	// After writeErr the run writes no more Secrets, and what it had to change and did not write is pending.
 	writeErr error
-	apart    []error
 	pending  []string
 }
 
-type foreign struct {
-	name  string
-	owner metav1.OwnerReference
-}
-
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
-	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, internal: map[string]record{}}
+	t := &tenant{cp: cp, backup: &lodiav1alpha1.Backup{}, labelled: map[string]version{}, existing: map[string]*corev1.Secret{}, foreign: map[string]*metav1.OwnerReference{}, generations: map[int]bool{}, now: now, queues: map[lodiav1alpha1.RotationCredential]queue{}, lost: map[lodiav1alpha1.RotationCredential]string{}, internal: map[string]record{}}
 	e := cp.Status.Endpoint
 	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -173,7 +154,7 @@ func (t *tenant) reserved(name string) (int, bool) {
 	return reserved(t.cp.Name, name, t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}))
 }
 
-// read finds PKI's Secrets by name, labelled or not, and lists whole only the labelled ones, so that no list carries the data of every Secret in the namespace.
+// read lists whole only the labelled Secrets, so that no list carries the data of every Secret in the namespace, and the names of all for another owner's.
 func (r *Part) read(ctx context.Context, t *tenant) error {
 	ns := t.cp.Namespace
 	var labelled corev1.SecretList
@@ -185,39 +166,25 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	if err := r.Reader.List(ctx, all, client.InNamespace(ns)); err != nil {
 		return fmt.Errorf("list the Secrets of the namespace: %w", err)
 	}
-	whole := make(map[string]*corev1.Secret, len(labelled.Items))
 	for i := range labelled.Items {
 		s := &labelled.Items[i]
-		whole[s.Name] = s
-		if _, ok := t.reserved(s.Name); ok {
-			t.labelled[s.Name] = versionOf(s)
+		g, ok := t.reserved(s.Name)
+		if !ok {
+			continue
+		}
+		t.labelled[s.Name] = versionOf(s)
+		if t.owns(s) {
+			t.existing[s.Name] = s
+			if g > 0 {
+				t.generations[g] = true
+			}
 		}
 	}
 	for i := range all.Items {
-		m := &all.Items[i]
-		g, ok := t.reserved(m.Name)
-		if !ok || t.held(m) {
-			continue
-		}
-		s := whole[m.Name]
-		if s == nil {
-			s = &corev1.Secret{}
-			if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: m.Name}, s); err != nil {
-				if apierrors.IsNotFound(err) {
-					continue
-				}
-				return fmt.Errorf("read Secret %s: %w", m.Name, err)
+		if m := &all.Items[i]; !t.owns(m) {
+			if _, ok := t.reserved(m.Name); ok {
+				t.foreign[m.Name] = ownership.ControlledElsewhere(m, t.cp)
 			}
-			if s.Labels[lodiav1alpha1.ControlPlaneLabel] == t.cp.Name {
-				t.labelled[s.Name] = versionOf(s)
-			}
-		}
-		if t.held(s) {
-			continue
-		}
-		t.existing[s.Name] = s
-		if g > 0 {
-			t.generations[g] = true
 		}
 	}
 	// Later than every time that a component may have restarted for: one from a clock that is ahead would pass for the restart that is asked for now.
@@ -229,17 +196,8 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// held records what the run may not use. A restore adopts nothing (docs/decisions/restore-replaces-the-source.md).
-func (t *tenant) held(obj metav1.Object) bool {
-	if owner := ownership.ControlledElsewhere(obj, t.cp); owner != nil {
-		t.foreign = append(t.foreign, foreign{name: obj.GetName(), owner: *owner})
-		return true
-	}
-	if t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && !metav1.IsControlledBy(obj, t.cp) {
-		t.unadopted = append(t.unadopted, obj.GetName())
-		return true
-	}
-	return false
+func (t *tenant) owns(obj metav1.Object) bool {
+	return obj.GetLabels()[lodiav1alpha1.ControlPlaneLabel] == t.cp.Name && metav1.IsControlledBy(obj, t.cp)
 }
 
 func stamp(prefix string, at time.Time) string {
@@ -293,10 +251,6 @@ func data(s *corev1.Secret, key string) []byte {
 	return s.Data[key]
 }
 
-func isImmutable(s *corev1.Secret) bool {
-	return s.Immutable != nil && *s.Immutable
-}
-
 func (t *tenant) current(c, ca *certs.Certificate, p certs.Profile) bool {
 	return signedBy(c.Cert, ca.Cert) && !t.now.Before(c.Cert.NotBefore) && certs.Matches(c.Cert, p) && t.now.Before(certs.RenewalTime(c.Cert))
 }
@@ -310,12 +264,14 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	if err := r.clusterCA(ctx, t); err != nil {
 		return err
 	}
+	if err := r.kubeletSigner(ctx, t); err != nil {
+		return err
+	}
 	if err := r.clientCA(ctx, t); err != nil {
 		return err
 	}
-	wishes := t.internalStates().wishes(&t.internalQueue, t.cp)
 	for _, c := range internalCAs {
-		if err := r.internalCA(ctx, t, c, wishes[c.name]); err != nil {
+		if err := r.internalCA(ctx, t, c); err != nil {
 			return err
 		}
 	}
@@ -330,11 +286,6 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		}
 	}
 
-	if t.client.own != nil {
-		if err := r.kubeletSigner(ctx, t); err != nil {
-			return err
-		}
-	}
 	if err := r.clientBundle(ctx, t); err != nil {
 		return err
 	}
@@ -347,10 +298,11 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	}
 
 	for _, c := range internalCAs {
-		if t.internal[c.name].own == nil {
+		rec := t.internal[c.name]
+		if rec.own == nil {
 			continue
 		}
-		if err := r.internalBundle(ctx, t, c); err != nil {
+		if err := r.bundle(ctx, t, c.bundle, rec.trusted(), rec.restarts(roots(t.existing[t.secret(c.bundle)]), t.now)); err != nil {
 			return err
 		}
 		if err := r.internalPair(ctx, t, c); err != nil {
@@ -371,53 +323,39 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 			return err
 		}
 	}
-	if !consistency.Overtaken(t.writeErr) {
-		t.writeErr = errors.Join(append(t.apart, t.writeErr)...)
-	}
 	return nil
-}
-
-// fresh says that nobody has been told of a CA yet, nor of any other.
-func (t *tenant) fresh(name string, bundle lodiav1alpha1.Secret) bool {
-	return t.seen.NoEtcdYet && t.existing[t.name("cakey-"+name)] == nil && t.existing[t.secret(bundle)] == nil
 }
 
 // completeEtcdGeneration is the newest one that an Etcd may name.
 func (t *tenant) completeEtcdGeneration() int {
 	newest := 0
-	for name := range t.existing {
-		g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name)
-		if ok && g > newest && t.etcdComplete(g) && !slices.ContainsFunc(contract.EtcdCertificateRoles(), func(role contract.EtcdCertificateRole) bool {
-			s := t.existing[t.etcdName(role, g)]
-			return s.Labels[lodiav1alpha1.ControlPlaneLabel] != t.cp.Name || !metav1.IsControlledBy(s, t.cp)
-		}) {
+	for g := range t.generations {
+		if g > newest && t.etcdComplete(g) {
 			newest = g
 		}
 	}
 	return newest
 }
 
-func readCA(s *corev1.Secret) *certs.Certificate {
-	c, err := certs.Parse(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey))
-	if err != nil || !c.Cert.IsCA || c.Cert.CheckSignatureFrom(c.Cert) != nil {
+func readCA(s *corev1.Secret, certKey, keyKey string) *certs.Certificate {
+	c, err := certs.Parse(data(s, certKey), data(s, keyKey))
+	if err != nil {
 		return nil
 	}
 	return c
 }
 
-func (r *Part) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.Secret, kept, past []*x509.Certificate) error {
+// bundle has others told to trust kept, and a component restart for that.
+// The time stands beside the CAs, too, for a component that waits for them.
+func (r *Part) bundle(ctx context.Context, t *tenant, secret lodiav1alpha1.Secret, kept set, restarts bool) error {
 	pem, err := certs.Bundle(kept...)
 	if err != nil {
 		return err
 	}
-	r.applyBundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), pem, t.restartTime(stored, t.reduces(stored, kept, past)))
+	name := t.secret(secret)
+	at := t.restartTime(t.existing[name], restarts)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem, volumewatch.TimeFile: []byte(at[lodiav1alpha1.RestartTimeAnnotation])}, at)
 	return nil
-}
-
-// applyBundle writes the time beside the CAs, too, for a component that waits for them.
-func (r *Part) applyBundle(ctx context.Context, t *tenant, name string, pem []byte, at map[string]string) {
-	content := map[string][]byte{lodiav1alpha1.CACertKey: pem, volumewatch.TimeFile: []byte(at[lodiav1alpha1.RestartTimeAnnotation])}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, at, false)
 }
 
 // restartTime is the annotation of one of timed: the stored time, or a new one where that is none or a component has to restart for the write.
@@ -430,26 +368,10 @@ func (t *tenant) restartTime(stored *corev1.Secret, restarts bool) map[string]st
 	return map[string]string{lodiav1alpha1.RestartTimeAnnotation: value}
 }
 
-// restartOnChange is restartTime for a Secret whose every change restarts a component, and nil for one that is not among timed.
-func (t *tenant) restartOnChange(name string, content map[string][]byte) map[string]string {
-	if !slices.ContainsFunc(timed, func(s lodiav1alpha1.Secret) bool { return t.secret(s) == name }) {
-		return nil
-	}
-	stored := t.existing[name]
-	return t.restartTime(stored, stored != nil && !maps.EqualFunc(stored.Data, content, bytes.Equal))
-}
-
-// reduces says whether a bundle loses a certificate that still counts once the run writes kept
+// reduces says whether a bundle loses a CA once the run writes kept, expired or not, but for those in past, which have outlived all that they signed
 // (docs/decisions/trust-ends-with-a-restart.md).
-// A root counts, expired or not.
-// Any other certificate counts until it expires, since the controller manager ends all that a signer signs at the signer's own end
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/certificates/authority/policies.go#L99-L101).
-// A request CA past its day does not.
-func (t *tenant) reduces(stored *corev1.Secret, kept, past []*x509.Certificate) bool {
-	previous, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
-	return slices.ContainsFunc(previous, func(c *x509.Certificate) bool {
-		return (bytes.Equal(c.RawIssuer, c.RawSubject) || !t.now.After(c.NotAfter)) && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
-	})
+func (t *tenant) reduces(kept, past set) bool {
+	return slices.ContainsFunc(roots(t.existing[t.secret(lodiav1alpha1.ClientCASecret)]), func(c *x509.Certificate) bool { return !kept.has(c) && !past.has(c) })
 }
 
 // appliedAt is when s last changed, to the second, also where a person has put a copy back: the pods get that content as late as PKI's.
@@ -478,20 +400,15 @@ func tlsContent(c *certs.Certificate, links ...*x509.Certificate) (map[string][]
 // clusterBundle leaves the certificates as they are while the CA's key is lost.
 // One that a person has put back gets its time all the same, since each new controller manager waits for it.
 func (r *Part) clusterBundle(ctx context.Context, t *tenant) error {
-	name := t.secret(lodiav1alpha1.CABundleSecret)
-	stored := t.existing[name]
-	told := data(stored, lodiav1alpha1.CACertKey)
-	pem := told
+	told := roots(t.existing[t.secret(lodiav1alpha1.CABundleSecret)])
+	kept := told
 	if t.cluster.own != nil {
-		var err error
-		if pem, err = certs.Bundle(t.cluster.trusted()...); err != nil {
-			return err
-		}
+		kept = t.cluster.trusted()
 	}
-	if len(pem) > 0 {
-		r.applyBundle(ctx, t, name, pem, t.restartTime(stored, !bytes.Equal(told, pem)))
+	if len(kept) == 0 {
+		return nil
 	}
-	return nil
+	return r.bundle(ctx, t, lodiav1alpha1.CABundleSecret, kept, !kept.same(told))
 }
 
 func (t *tenant) servingProfile() certs.Profile {
@@ -538,7 +455,7 @@ func (t *tenant) tunnelServingProfile() certs.Profile {
 type kubeconfig struct {
 	secret lodiav1alpha1.Secret
 	user   string
-	// embed is for a kubeconfig that no pod mounts. The others name files beside them, which client-go reloads.
+	// embed is for a kubeconfig that no pod mounts. The others name files beside them, which client-go reloads, the CA from 0.36.
 	embed bool
 }
 
@@ -594,7 +511,7 @@ func (r *Part) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
 	if !k.embed {
 		content[lodiav1alpha1.CACertKey], content[lodiav1alpha1.TLSCertKey], content[lodiav1alpha1.TLSPrivateKeyKey] = ca, cert, key
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, nil, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil)
 	return nil
 }
 
@@ -606,14 +523,14 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 		return nil
 	}
 	name := from.BackupRef.Name
-	restored, backup := t.cp.Status.Restore, t.backup
+	backup := t.backup
 	// Never replaced once it is there: a lost status.restore is rebuilt while the API server runs.
 	if s := t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)]; s != nil {
 		uid, ok := s.Labels[backupUIDLabel]
 		if !ok {
 			return nil
 		}
-		if restored != (lodiav1alpha1.RestoreStatus{}) {
+		if restored := t.cp.Status.Restore; restored != (lodiav1alpha1.RestoreStatus{}) {
 			if uid != string(restored.BackupRef.UID) {
 				t.waitingForBackup = fmt.Sprintf("Secret %s holds the keys of Backup %s (UID %s), and the restored data needs those of UID %s; create the ControlPlane again from another Backup",
 					s.Name, name, uid, restored.BackupRef.UID)
@@ -628,12 +545,6 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 	}
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	switch {
-	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID == "":
-		t.waitingForBackup = fmt.Sprintf("Backup %s (UID %s), which was restored, is gone, and the keys of the restored data with it; create the ControlPlane again from another Backup", name, restored.BackupRef.UID)
-		return nil
-	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.BackupRef.UID:
-		t.waitingForBackup = fmt.Sprintf("Backup %s is a new one (UID %s), and the restored data needs the keys of UID %s; create the ControlPlane again from another Backup", name, backup.UID, restored.BackupRef.UID)
-		return nil
 	case backup.UID == "":
 		t.waitingForBackup = "no Backup " + name
 		return nil
@@ -653,67 +564,50 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 	if err := client.IgnoreNotFound(r.Reader.Get(ctx, client.ObjectKey{Namespace: t.cp.Namespace, Name: keys}, s)); err != nil {
 		return fmt.Errorf("read Secret %s: %w", keys, err)
 	}
-	if !metav1.IsControlledBy(s, backup) || !isImmutable(s) {
-		t.waitingForBackup = fmt.Sprintf("Secret %s, the keys of Backup %s, does not exist or is not that Backup's; create the ControlPlane again from another Backup", keys, name)
-		return nil
-	}
 	providers, ok := encryptionkeys.Read(s.Data[lodiav1alpha1.EncryptionConfigKey])
-	if !ok {
-		t.restoreFailed = fmt.Sprintf("Secret %s, the keys of Backup %s, cannot be read, and nothing writes them again; create the ControlPlane again from another Backup", keys, name)
+	if !ok || !metav1.IsControlledBy(s, backup) {
+		t.waitingForBackup = fmt.Sprintf("Secret %s, the keys of Backup %s, does not exist or is not that Backup's; create the ControlPlane again from another Backup", keys, name)
 		return nil
 	}
 	t.backupProviders, t.backupUID = providers, backup.UID
 	return nil
 }
 
-// remove says whether s is gone: only then may the run forget it. After a failed write it deletes nothing.
-func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
+// remove deletes nothing after a failed write.
+func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) {
 	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
-		return false
+		return
 	}
 	err := consistency.Locked(r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},
 		client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion}))
 	if client.IgnoreNotFound(err) != nil {
 		t.writeErr = fmt.Errorf("delete Secret %s: %w", s.Name, err)
-		return false
+		return
 	}
-	return true
+	delete(t.existing, s.Name)
 }
 
 func (t *tenant) secret(s lodiav1alpha1.Secret) string {
 	return s.Name(t.cp.Name)
 }
 
-func (r *Part) applySecret(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels, annotations map[string]string, immutable bool) {
-	cp := t.cp
-	labels = maps.Clone(labels)
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	labels[lodiav1alpha1.ControlPlaneLabel] = cp.Name
-	s := t.existing[name]
-	changes := s == nil || s.Type != typ || !maps.EqualFunc(s.Data, content, bytes.Equal)
-	if !changes && t.owns(s) && holds(s.Labels, labels) && holds(s.Annotations, annotations) && (!immutable || isImmutable(s)) {
+func (r *Part) applySecret(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, annotations map[string]string) {
+	r.apply(ctx, t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: annotations}, Type: typ, Data: content})
+}
+
+func (r *Part) apply(ctx context.Context, t *tenant, want *corev1.Secret) {
+	s := t.existing[want.Name]
+	changes := s == nil || !maps.EqualFunc(s.Data, want.Data, bytes.Equal)
+	if !changes && holds(s.Annotations, want.Annotations) {
 		return
 	}
 	if t.writeErr == nil {
-		if t.writeErr = r.write(ctx, t, name, typ, content, labels, annotations, immutable); t.writeErr == nil && changes && s != nil {
-			logReplaced(ctx, s, content)
+		if t.writeErr = r.write(ctx, t, want); t.writeErr == nil && changes && s != nil {
+			logReplaced(ctx, s, want.Data)
 		}
 	}
-	// An etcd generation, which alone is immutable, counts only under its label and its owner.
-	if t.writeErr != nil && (changes || immutable) {
-		t.pending = append(t.pending, name)
-	}
-}
-
-// applyApart is applySecret for one whose failure, as on a quota, stops no other write of a tenant that has run, but for those that rest on it.
-// Before that it stops the first etcd generation, with which the Etcd can come, after which no key is made any more (docs/decisions/lost-keys-are-put-back.md).
-func (r *Part) applyApart(ctx context.Context, t *tenant, name string, content map[string][]byte) {
-	stopped := t.writeErr != nil || t.seen.NoEtcdYet
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
-	if !stopped && t.writeErr != nil && !consistency.Overtaken(t.writeErr) {
-		t.apart, t.writeErr = append(t.apart, t.writeErr), nil
+	if t.writeErr != nil && changes {
+		t.pending = append(t.pending, want.Name)
 	}
 }
 
@@ -732,50 +626,34 @@ func logReplaced(ctx context.Context, s *corev1.Secret, content map[string][]byt
 }
 
 // write names the version that the run has read or last written, and so puts no old key over one that came since.
-// Of the labels, the annotations and the owners it touches Lodia's alone.
-func (r *Part) write(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels, annotations map[string]string, immutable bool) error {
-	cp, stored := t.cp, t.existing[name]
-	wanted := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace}}
-	if stored != nil {
-		wanted = stored.DeepCopy()
-	}
-	wanted.Type, wanted.Data = typ, content
-	for k, v := range labels {
-		metav1.SetMetaDataLabel(&wanted.ObjectMeta, k, v)
-	}
-	for k, v := range annotations {
-		metav1.SetMetaDataAnnotation(&wanted.ObjectMeta, k, v)
-	}
-	if !t.owns(wanted) {
-		wanted.OwnerReferences = append(wanted.OwnerReferences, metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: kind, Name: cp.Name, UID: cp.UID, Controller: new(true), BlockOwnerDeletion: new(true)})
-	}
-	if immutable {
-		wanted.Immutable = new(true)
-	}
+func (r *Part) write(ctx context.Context, t *tenant, want *corev1.Secret) error {
 	var err error
 	// A Secret that is there after all, or gone, is another write that came before, as a conflict is.
 	var overtaken bool
-	if stored == nil {
-		err = r.Create(ctx, wanted, client.FieldOwner(contract.BuilderFieldManager))
+	if stored := t.existing[want.Name]; stored == nil {
+		want.Namespace = t.cp.Namespace
+		metav1.SetMetaDataLabel(&want.ObjectMeta, lodiav1alpha1.ControlPlaneLabel, t.cp.Name)
+		want.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(t.cp, lodiav1alpha1.GroupVersion.WithKind(kind))}
+		err = r.Create(ctx, want, client.FieldOwner(contract.BuilderFieldManager))
 		overtaken = apierrors.IsAlreadyExists(err)
 	} else {
-		err = r.Patch(ctx, wanted, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}), client.FieldOwner(contract.BuilderFieldManager))
+		next := stored.DeepCopy()
+		next.Data = want.Data
+		for k, v := range want.Annotations {
+			metav1.SetMetaDataAnnotation(&next.ObjectMeta, k, v)
+		}
+		want = next
+		err = r.Patch(ctx, want, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}), client.FieldOwner(contract.BuilderFieldManager))
 		overtaken = apierrors.IsNotFound(err)
 	}
 	if overtaken && !apistatus.Refused(err) {
-		err = apierrors.NewConflict(corev1.Resource("secrets"), name, err)
+		err = apierrors.NewConflict(corev1.Resource("secrets"), want.Name, err)
 	}
 	if err != nil {
-		return fmt.Errorf("apply Secret %s: %w", name, consistency.Locked(err))
+		return fmt.Errorf("apply Secret %s: %w", want.Name, consistency.Locked(err))
 	}
-	t.existing[name] = wanted
+	t.existing[want.Name] = want
 	return nil
-}
-
-func (t *tenant) owns(s *corev1.Secret) bool {
-	return slices.ContainsFunc(s.OwnerReferences, func(o metav1.OwnerReference) bool {
-		return o.UID == t.cp.UID && o.Controller != nil && *o.Controller
-	})
 }
 
 func holds(stored, want map[string]string) bool {

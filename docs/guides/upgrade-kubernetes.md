@@ -49,7 +49,9 @@ These changes, which Lodia starts by itself, wait for the cluster's window:
 - a change of the `DatastoreClass` or of the chart's values;
 - a patch version, if you let Lodia take them.
 
-The [renewal of certificates](rotate-credentials.md) does not wait.
+The renewal of certificates does not wait.
+About every eight months it restarts etcd, and a single one takes the API with it for 20 seconds.
+With konnectivity before v0.37.3, as on Kubernetes 1.36, the API server restarts, too.
 
 ```yaml
 spec:

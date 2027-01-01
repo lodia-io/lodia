@@ -10,8 +10,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -38,40 +36,24 @@ type clusterFacts struct {
 }
 
 func (rec record) clusterStep(told set, w *wish, f clusterFacts, now time.Time, issue func(there set) (*certs.Certificate, error)) (record, error) {
-	if f.first {
-		if !rec.clusterStarts(told, w, f) {
-			return rec, nil
+	if w != nil && !f.open && (rec.own != nil || w.replace) && (f.first || rec.starts(told)) {
+		if f.first {
+			// A link, or the older one in the bundle, would lead the nodes of an earlier cluster of the name into this empty one
+			// (docs/decisions/etcd-data-belongs-to-a-uid.md).
+			rec, told = record{}, nil
 		}
-		return rec.alone(*w, told, issue)
-	}
-	behind := len(rec.replaced) > 0 && len(told) > 0 && !told.has(rec.own.Cert)
-	rec = rec.beside(told)
-	if rec.clusterStarts(told, w, f) {
-		begun, err := rec.begin(*w, told, issue)
-		if err == nil && begun.clusterSigns(told, now) {
-			begun.grace = nil
-		}
-		return begun, err
+		return rec.begin(*w, told, issue)
 	}
 	if rec.own == nil {
 		return rec, nil
 	}
-	if behind {
-		// Whoever joined since then does not know the CA.
-		rec.since = time.Time{}
-	}
-	written := told.same(rec.trusted())
 	switch signs := rec.clusterSigns(told, now); {
-	case written && signs && f.shown && f.taken:
+	case signs && f.shown && f.taken:
 		rec.authority = rec.drop()
-	case written && f.taken && !signs && rec.since.IsZero():
+	case told.same(rec.trusted()) && f.taken && !signs && rec.since.IsZero():
 		rec.grace, rec.since = shorter(rec.grace, new(clusterGrace)), now.Add(joinWithin).UTC().Truncate(time.Second)
 	}
 	return rec, nil
-}
-
-func (rec record) clusterStarts(told set, w *wish, f clusterFacts) bool {
-	return w != nil && !f.open && (f.first || rec.starts(told))
 }
 
 // clusterSigns says whether the CA signs what the servers show.
@@ -152,37 +134,36 @@ func (t *tenant) clusterShown(ca *x509.Certificate) time.Time {
 // konnectivityRestarted says whether konnectivity-server, which runs beside the API server, has read the certificate that its Secret holds.
 // @todo: goes once every konnectivity-server that a tenant can run reloads its certificate (todo.md).
 func (t *tenant) konnectivityRestarted() bool {
-	apiServer := t.components().APIServer
-	images, _ := versions.For(apiServer.Version)
+	images, _ := versions.For(t.apiServer().Version)
 	if a := t.cp.Spec.Addons; a != nil && a.Konnectivity != nil {
 		images = versions.PinKonnectivity(images, a.Konnectivity.Version)
 	}
-	return images.KonnectivityReloads() || restartedFor(apiServer, t.existing[t.secret(lodiav1alpha1.KonnectivityServerSecret)])
+	return images.KonnectivityReloads() || t.restartedFor(t.existing[t.secret(lodiav1alpha1.KonnectivityServerSecret)])
 }
 
-func (t *tenant) components() lodiav1alpha1.ComponentsStatus {
+func (t *tenant) apiServer() lodiav1alpha1.ComponentStatus {
 	if c := t.cp.Status.Components; c != nil {
-		return *c
+		return c.APIServer
 	}
-	return lodiav1alpha1.ComponentsStatus{}
+	return lodiav1alpha1.ComponentStatus{}
 }
 
-func restartedFor(component lodiav1alpha1.ComponentStatus, s *corev1.Secret) bool {
-	return s != nil && component.RestartTime != nil && !component.RestartTime.Time.Before(contract.RestartTime(s.Annotations))
+// restartedFor says whether every API server has started since s asked for that.
+func (t *tenant) restartedFor(s *corev1.Secret) bool {
+	at := t.apiServer().RestartTime
+	return s != nil && at != nil && !at.Time.Before(contract.RestartTime(s.Annotations))
 }
 
 // clusterCA takes the record of the cluster CA a step on, before anything that is derived from it is written.
 func (r *Part) clusterCA(ctx context.Context, t *tenant) error {
-	rec, asked := t.asks(clusterCA, lodiav1alpha1.CABundleSecret, &t.clusterQueue)
-	facts := clusterFacts{open: t.clusterQueue.open, first: t.seen.NoEtcdYet, taken: t.clusterTaken()}
+	rec, q := t.clusterRecord(), t.queues[lodiav1alpha1.RotationCredentialClusterCA]
+	rec.lower(q.lowest)
+	var shown time.Time
 	if rec.own != nil {
-		shown := t.clusterShown(rec.own.Cert)
-		facts.shown = come(shown, t.now)
-		if len(rec.replaced) > 0 {
-			t.wakeAt(shown)
-		}
+		shown = t.clusterShown(rec.own.Cert)
 	}
-	rec, err := rec.clusterStep(t.clusterTold(), asked, facts, t.now, r.newCA(t, clusterCA))
+	facts := clusterFacts{open: q.open != "", first: t.seen.NoEtcdYet, taken: t.clusterTaken(), shown: come(shown, t.now)}
+	rec, err := rec.clusterStep(t.clusterTold(), q.wish, facts, t.now, r.newCA(t, clusterCA))
 	if err != nil {
 		return err
 	}
@@ -191,13 +172,14 @@ func (r *Part) clusterCA(ctx context.Context, t *tenant) error {
 		t.wakeAt(rec.graceEnd())
 	}
 	t.cluster = rec
-	return r.applyRecord(ctx, t, clusterCA, rec)
+	return r.keep(ctx, t, lodiav1alpha1.RotationCredentialClusterCA, "cakey-"+clusterCA, rec, shown, t.clusterCost())
 }
 
 // clusterRecord is the cluster CA's record as it counts, and lost where an old copy lies in its place.
 func (t *tenant) clusterRecord() record {
 	rec := readRecord(t.existing[t.name("cakey-"+clusterCA)])
 	if t.seen.NoEtcdYet {
+		// A bundle that is behind names a CA that nobody trusts.
 		return rec
 	}
 	return rec.beside(t.clusterTold())
@@ -206,9 +188,9 @@ func (t *tenant) clusterRecord() record {
 func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) error {
 	name, ca := t.secret(l.secret), t.cluster.own
 	stored := t.existing[name]
-	leaf, err := certs.Parse(data(stored, lodiav1alpha1.TLSCertKey), data(stored, lodiav1alpha1.TLSPrivateKeyKey))
+	kept, err := certs.Parse(data(stored, lodiav1alpha1.TLSCertKey), data(stored, lodiav1alpha1.TLSPrivateKeyKey))
 	// One that is lost was of the CA before, if there is any.
-	ofOwn := len(t.cluster.replaced) == 0
+	leaf, ofOwn := kept, len(t.cluster.replaced) == 0
 	if err == nil {
 		ofOwn = signedBy(leaf.Cert, ca.Cert)
 	}
@@ -221,90 +203,56 @@ func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) e
 		if leaf, err = ca.Issue(l.profile, t.now, r.LeafLifetime); err != nil {
 			return err
 		}
-		t.wakeAt(certs.RenewalTime(leaf.Cert))
 	}
 	content, err := tlsContent(leaf, leaf.Links...)
 	if err != nil {
 		return err
 	}
+	// Whoever trusts only an older CA is refused from now on, and not once its connection breaks.
+	refuses := l.secret == lodiav1alpha1.APIServerServingSecret && !ofOwn && len(ca.Links) == 0
 	var annotations map[string]string
-	switch {
-	case l.secret != lodiav1alpha1.APIServerServingSecret:
-		annotations = t.restartOnChange(name, content)
-	case !ofOwn && len(ca.Links) == 0 && signedBy(leaf.Cert, ca.Cert):
-		// Whoever trusts only an older CA is refused from now on, and not once its connection breaks.
+	if leaf != kept && (refuses || l.secret == lodiav1alpha1.KonnectivityServerSecret) {
 		annotations = t.restartTime(stored, true)
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, annotations, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, annotations)
 	return nil
 }
 
-func (r *Part) clusterStands(t *tenant) standing {
-	left := t.clusterRecord()
-	return standing{
-		left:  left,
-		waits: func() rotationStatus { return t.clusterWaits(left) },
-		stalled: func(o *lodiav1alpha1.CredentialRotation) (string, string) {
-			switch told := t.clusterTold(); {
-			case left.own == nil && !t.replaces(o):
-				return lostSay(t.name("cakey-"+clusterCA), t.clusterCost())
-			case t.clusterQueue.open || !t.seen.NoEtcdYet && len(told) > 0 && !left.starts(told):
-				return lodiav1alpha1.ReasonRotationInProgress, t.clusterQueue.turn(left, "the cluster CA")
-			case t.writeErr == nil:
-				return "", ""
-			}
-			return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
-		},
-	}
-}
-
-func (t *tenant) clusterWaits(left record) rotationStatus {
+func (r *Part) clusterWaits(t *tenant) (reason, message string) {
 	const noneYet = "the key of the old cluster CA is lost; replace no node and no kubeconfig "
-	name := t.secret(lodiav1alpha1.CABundleSecret)
-	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}}
-	if !left.since.IsZero() {
-		status.graceEnd = &metav1.Time{Time: left.graceEnd()}
-	}
-	told := t.clusterTold()
-	waits, shown := len(left.replaced) > 0 && !left.clusterSigns(told, t.now), t.clusterShown(left.own.Cert)
+	left, name := t.clusterRecord(), t.secret(lodiav1alpha1.CABundleSecret)
+	waits := len(left.replaced) > 0 && !left.clusterSigns(t.clusterTold(), t.now)
+	// The controller manager writes kube-root-ca.crt, and no condition tells that a webhook or a policy of the tenant refuses it.
+	behind := "; if that takes long, the conditions of ControlPlane " + t.cp.Name + " or the log of Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " say why"
 	switch {
 	case waits && left.since.IsZero():
-		status.ready.Reason = lodiav1alpha1.ReasonPreparing
-		status.ready.Message = noneYet + "yet: a date follows once the tenant has " + name + t.clusterBehind()
+		return lodiav1alpha1.ReasonPreparing, noneYet + "yet: a date follows once the tenant has " + name + behind
 	case waits && t.now.Before(left.since):
-		status.ready.Reason = lodiav1alpha1.ReasonPreparing
-		status.ready.Message = noneYet + "before " + rfc3339(left.since) + ": a node that joins earlier may trust the old one alone"
+		return lodiav1alpha1.ReasonPreparing, noneYet + "before " + rfc3339(left.since) + ": a node that joins earlier may trust the old one alone"
 	case waits:
-		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = "set spec.health.holdControllerManager to false, then replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it: " + t.clusterCut(left) + ", see " + lostClusterCA
-	case len(left.replaced) > 0 && !come(shown, t.now):
-		status.ready.Message = "the old cluster CA leaves " + name + " once every server of the control plane shows a certificate of the new one"
-		if !shown.IsZero() {
-			status.ready.Message += ", at " + rfc3339(shown)
+		_, cut := t.clusterCut(left)
+		return lodiav1alpha1.ReasonPrepared, "set spec.health.holdControllerManager to false, then replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it: " + cut + ", see " + lostClusterCA
+	case len(left.replaced) > 0 || !t.clusterTold().same(left.trusted()):
+		at := ""
+		if shown := t.clusterShown(left.own.Cert); !shown.IsZero() {
+			at = ", at " + rfc3339(shown)
 		}
-		status.ready.Message += ", and the tenant has it"
-	case len(left.replaced) > 0 && !t.clusterTaken():
-		status.ready.Message = "the old cluster CA leaves " + name + " once the tenant has the new one" + t.clusterBehind()
-	case len(left.replaced) > 0, !told.same(left.trusted()):
-		status.ready.Message = "the old cluster CA leaves " + name + " next"
+		return lodiav1alpha1.ReasonCompleting, "the old cluster CA leaves " + name + " once every server of the control plane shows a certificate of the new one" + at + ", and the tenant has it" + behind
 	case !t.clusterTaken():
-		status.ready.Message = "the old cluster CA has left " + name + ", and the rotation ends once the tenant has that" + t.clusterBehind()
-	default:
-		status.completion = &metav1.Time{Time: t.now.UTC()}
-		status.ready.Status, status.ready.Reason = metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted
-		if len(left.own.Links) == 0 {
-			since := later(left.since, made(left.own.Cert))
-			status.ready.Message = "every node that joined before " + rfc3339(since) + " and was not replaced is cut off, and so are kubeconfigs, join commands and MachinePools from before it, see " + lostClusterCA
-		} else {
-			status.ready.Message = "every node that joined before " + rfc3339(t.now.Add(joinWithin)) + " and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work, see " + afterClusterCA
-		}
+		return lodiav1alpha1.ReasonCompleting, "the old cluster CA has left " + name + ", and the rotation ends once the tenant has that" + behind
+	case len(left.own.Links) == 0:
+		return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(later(left.since, made(left.own.Cert))) + " and was not replaced is cut off, and so are kubeconfigs, join commands and MachinePools from before it, see " + lostClusterCA
 	}
-	return status
+	next := ""
+	if links := left.own.Links; len(links) == maxLinks {
+		next = "; the next rotation cuts off those from before " + rfc3339(made(links[maxLinks-1]).Add(joinWithin))
+	}
+	return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(t.now.Add(joinWithin)) + " and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work" + next + ", see " + afterClusterCA
 }
 
-// clusterCut says when whoever trusts only an older CA is refused.
+// clusterCut is when whoever trusts only an older CA is refused, and the words for it.
 // That is at the end of the grace, or before it, where a certificate that nobody can renew ends.
-func (t *tenant) clusterCut(left record) string {
+func (t *tenant) clusterCut(left record) (at time.Time, says string) {
 	at, already := left.graceEnd(), ""
 	for _, l := range t.clusterLeaves() {
 		if l.secret == lodiav1alpha1.TunnelServingSecret {
@@ -313,34 +261,25 @@ func (t *tenant) clusterCut(left record) string {
 		}
 		switch leaf := t.ownCertificate(l.secret); {
 		case leaf != nil && !signedBy(leaf, left.own.Cert):
-			at = earlier(at, leavesBefore(leaf))
+			if sooner := leavesBefore(leaf); sooner.Before(at) {
+				at = sooner
+			}
 		case l.secret == lodiav1alpha1.APIServerServingSecret:
-			return "they are cut off already, since " + t.secret(l.secret) + " is of the new CA alone"
+			if leaf != nil && made(leaf).Before(at) {
+				at = made(leaf)
+			}
+			return at, "they are cut off already, since " + t.secret(l.secret) + " is of the new CA alone"
 		default:
 			already = ", and logs, exec and webhooks may fail on them already"
 		}
 	}
-	return "on " + rfc3339(at) + " they are cut off" + already
-}
-
-// clusterBehind says what may keep the tenant from the bundle: cluster-info, which Tenant writes, or kube-root-ca.crt, which the controller manager does.
-func (t *tenant) clusterBehind() string {
-	if meta.IsStatusConditionTrue(t.cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) {
-		return "; its kube-root-ca.crt waits for the controller manager, which is held: ControllerManagerHeld of ControlPlane " + t.cp.Name + " says why"
-	}
-	said := t.says()
-	if restartedFor(t.components().ControllerManager, t.existing[t.secret(lodiav1alpha1.CABundleSecret)]) {
-		said += ", or the log of Deployment " + t.cp.Name + "-" + lodiav1alpha1.ControllerManagerComponent + " names the webhook or the policy of the tenant that refuses kube-root-ca.crt in kube-system"
-	}
-	return said
+	return at, "on " + rfc3339(at) + " they are cut off" + already
 }
 
 func (t *tenant) clusterCost() string {
-	const cuts = ", which cuts off every node and kubeconfig "
+	const cuts = "cuts off every node and kubeconfig "
 	name := t.secret(lodiav1alpha1.APIServerServingSecret)
 	switch leaf := t.ownCertificate(lodiav1alpha1.APIServerServingSecret); {
-	case t.seen.NoEtcdYet:
-		return ""
 	case leaf == nil || !t.now.Before(leavesBefore(leaf)):
 		return cuts + "at once, since " + name + " is lost or has ended, too"
 	case len(t.clusterTold()) == 0:
@@ -352,14 +291,9 @@ func (t *tenant) clusterCost() string {
 }
 
 func (t *tenant) clusterNote() string {
-	left := t.clusterRecord()
-	switch waits := len(left.replaced) > 0 && !left.clusterSigns(t.clusterTold(), t.now); {
-	case waits && !come(left.since, t.now):
-		return "; the key of the old cluster CA is lost: every node and every kubeconfig has to be replaced, but none yet, see " + lostClusterCA
-	case waits:
-		return "; the key of the old cluster CA is lost: replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it, " + t.clusterCut(left) + ", see " + lostClusterCA
-	case t.clusterQueue.unattended(left):
-		return "; a rotation of the cluster CA that no CredentialRotation drives runs to its end"
+	if left := t.clusterRecord(); len(left.replaced) > 0 && !left.clusterSigns(t.clusterTold(), t.now) && come(left.since, t.now) {
+		_, cut := t.clusterCut(left)
+		return "; the key of the old cluster CA is lost: replace every node that joined before " + rfc3339(left.since) + ", and every kubeconfig from before it, " + cut + ", see " + lostClusterCA
 	}
 	return ""
 }

@@ -95,6 +95,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-table")
@@ -113,6 +114,7 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		return c
 	}
 	cluster, clientCA, frontProxy, etcd, requests := ca("cluster"), ca("client"), ca("front-proxy"), ca("etcd"), ca("kubeconfig-requests")
+	signer := parseTLS(t, secrets["dev-kubelet-signer"]).Cert
 	ns, n := cp.Namespace, "dev-etcd"
 	forms := func(names ...string) []string {
 		var out []string
@@ -130,7 +132,7 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		usages         []x509.ExtKeyUsage
 		isCA           bool
 	}{
-		{"dev-kubelet-signer", clientCA, "kubelet-signer@", nil, nil, nil, nil, true},
+		{"dev-kubelet-signer", signer, "kubelet-signer@", nil, nil, nil, nil, true},
 		{"dev-apiserver-serving", cluster, "kube-apiserver", nil,
 			[]string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local",
 				"dev-kube-apiserver", "dev-kube-apiserver." + ns, "dev-kube-apiserver." + ns + ".svc", "localhost", certSAN},
@@ -173,8 +175,8 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 			if !slices.Equal(c.Cert.ExtKeyUsage, row.usages) {
 				t.Errorf("extended key usages %v, want %v", c.Cert.ExtKeyUsage, row.usages)
 			}
-			if c.Cert.IsCA != row.isCA || (row.isCA && (!c.Cert.MaxPathLenZero || c.Cert.MaxPathLen != 0)) {
-				t.Errorf("CA:%t with path length %d (zero: %t), want CA:%t with path length 0", c.Cert.IsCA, c.Cert.MaxPathLen, c.Cert.MaxPathLenZero, row.isCA)
+			if c.Cert.IsCA != row.isCA {
+				t.Errorf("CA:%t, want CA:%t", c.Cert.IsCA, row.isCA)
 			}
 			if c.Cert.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
 				t.Error("no digitalSignature key usage")
@@ -193,7 +195,6 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		}
 	}
 
-	signer := parseTLS(t, secrets["dev-kubelet-signer"]).Cert
 	for _, bundle := range []struct {
 		secret string
 		certs  []*x509.Certificate
@@ -283,6 +284,7 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 }
 
 func TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-cakeys")
 	publishEndpoint(t, cp)
@@ -335,6 +337,7 @@ func TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey(t *testing.T) {
 }
 
 func TestAnUnchangedControlPlaneWritesNothing(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-unchanged")
 	publishEndpoint(t, cp)
@@ -359,6 +362,7 @@ func TestAnUnchangedControlPlaneWritesNothing(t *testing.T) {
 }
 
 func TestAMovedEndpointReissuesExactlyWhatNamesIt(t *testing.T) {
+	t.Parallel()
 	r := newReconciler(time.Hour)
 	cp := discoveredControlPlane(t, "pki-endpoint")
 	publishDiscovered(t, cp, endpointHost)
@@ -453,6 +457,7 @@ func TestLeavesRenewAtTwoThirdsOfTheirLifetime(t *testing.T) {
 }
 
 func TestALostCAIsNeverReplaced(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-lost-ca")
@@ -467,7 +472,7 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 	}
 	reconcile(t, r, cp)
 	c := certificatesReady(t, cp)
-	if c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "cluster, etcd") || strings.Contains(c.Message, "are gone") {
+	if c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(c.Message, clusterCALost) || !strings.HasSuffix(c.Message, "; "+internalCALost("etcd")) {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 	after, _ := resourceVersions(t, cp)
@@ -489,7 +494,7 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 	}
 	reconcile(t, r, cp)
 	c = certificatesReady(t, cp)
-	if c.Reason != lodiav1alpha1.ReasonCAMissing || !strings.Contains(c.Message, "cluster, client, etcd") {
+	if c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(c.Message, "; "+clientCALost) {
 		t.Fatalf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
 	if !bytes.Equal(secretOf(t, cp, "dev-cakey-client").Data[lodiav1alpha1.TLSPrivateKeyKey], []byte("not a key")) {
@@ -543,13 +548,6 @@ func (c failingApply) Create(ctx context.Context, obj client.Object, opts ...cli
 
 func (c failingApply) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 	return beforeApply{c.Client, c.refuse}.Patch(ctx, obj, patch, opts...)
-}
-
-func sameKeys(a, b *corev1.Secret) bool {
-	a, b = a.DeepCopy(), b.DeepCopy()
-	delete(a.Data, volumewatch.TimeFile)
-	delete(b.Data, volumewatch.TimeFile)
-	return maps.EqualFunc(a.Data, b.Data, bytes.Equal)
 }
 
 func replaceSecret(t *testing.T, s *corev1.Secret, content map[string][]byte) {
@@ -746,15 +744,16 @@ type secretRow struct {
 func secretTable(cp string) []secretRow {
 	tls := []string{lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
 	files := []string{lodiav1alpha1.CACertKey, lodiav1alpha1.KubeconfigKey, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
+	asked := []string{"rotation-grace-seconds", "rotation-since"}
 	rows := []secretRow{
 		{cp + "-cakey-cluster", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-front-proxy", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-etcd", corev1.SecretTypeTLS, tls, false},
-		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, tls, false},
+		{cp + "-cakey-kubeconfig-requests", corev1.SecretTypeTLS, slices.Concat(asked, tls), false},
 		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
-		{cp + "-kubelet-signer", corev1.SecretTypeTLS, tls, false},
+		{cp + "-kubelet-signer", corev1.SecretTypeTLS, slices.Concat(asked, tls), false},
 		{cp + "-apiserver-serving", corev1.SecretTypeTLS, tls, false},
 		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
@@ -766,7 +765,7 @@ func secretTable(cp string) []secretRow {
 		{cp + "-controller-manager-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-scheduler-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-lodia-kubeconfig", corev1.SecretTypeOpaque, []string{lodiav1alpha1.KubeconfigKey}, false},
-		{cp + "-sa-keys", corev1.SecretTypeOpaque, []string{volumewatch.TimeFile, lodiav1alpha1.SigningKeyKey}, false},
+		{cp + "-sa-keys", corev1.SecretTypeOpaque, slices.Concat([]string{volumewatch.TimeFile}, asked, []string{lodiav1alpha1.SigningKeyKey}), false},
 		{cp + "-encryption-config", corev1.SecretTypeOpaque, []string{lodiav1alpha1.EncryptionConfigKey}, false},
 	}
 	rows = append(rows, secretRow{cp + "-etcd-ca-1", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, true})
@@ -897,6 +896,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, status map[string
 }
 
 func TestAGatewayControlPlaneWaitsForItsEndpoint(t *testing.T) {
+	t.Parallel()
 	cp := controlPlaneAt(t, "pki-gateway", gatewayEndpoint())
 	reconcile(t, newReconciler(time.Hour), cp)
 	expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)

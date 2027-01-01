@@ -6,14 +6,13 @@ description: "The Kubernetes versions that Lodia runs, when each loses support, 
 
 ## Kubernetes of your clusters
 
-Lodia runs the minor versions that the Kubernetes project maintains, in any of their patches:
+Lodia runs these minor versions, in any of their patches:
 
 | Version | End of support | CoreDNS | konnectivity |
 |---|---|---|---|
 | 1.38 | 2028-02-28 | 1.15 | 0.37 |
 | 1.37 | 2027-10-28 | 1.14 | 0.37 |
 | 1.36 | 2027-06-28 | 1.14 | 0.36 |
-| 1.35 | 2027-02-28 | 1.13 | 0.35 |
 
 All of them run on etcd 3.5.
 
@@ -25,7 +24,7 @@ It never upgrades a minor version by itself.
 
 ## The management cluster
 
-Kubernetes 1.35 or newer.
+Kubernetes 1.36 or newer.
 
 ## Lodia
 

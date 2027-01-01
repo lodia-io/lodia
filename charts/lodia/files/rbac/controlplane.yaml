@@ -126,7 +126,6 @@ rules:
   - lodia.io
   resources:
   - controlplanes
-  - credentialrotations
   verbs:
   - get
   - list
@@ -148,6 +147,7 @@ rules:
 - apiGroups:
   - lodia.io
   resources:
+  - credentialrotations
   - datastoreclasses
   verbs:
   - get
