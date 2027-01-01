@@ -31,11 +31,13 @@ import (
 
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc"
 	"gopkg.in/natefinch/lumberjack.v2"
 	"k8s.io/client-go/rest"
 
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/testetcd"
+	"go.lodia.io/lodia/internal/versions"
 	"go.lodia.io/lodia/internal/volumewatch"
 )
 
@@ -672,10 +674,23 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshake(t *testing.T) {
 	expectRun(t, log, ran, "kube-apiserver", 30*time.Second, command...)
 }
 
+type startCluster func(testing.TB, int, func(int, *testetcd.Config)) *testetcd.Cluster
+
+func atBothVersions(t *testing.T, test func(*testing.T, startCluster)) {
+	t.Helper()
+	for version, start := range map[string]startCluster{versions.EtcdVersion: testetcd.StartCluster, versions.EngineEtcdVersion: testetcd.StartEngineCluster} {
+		t.Run(version, func(t *testing.T) { test(t, start) })
+	}
+}
+
 func TestWaitEtcdRunsItsCommandOnceTheQuorumAnswersItsCertificateAlsoInAFullEtcd(t *testing.T) {
+	atBothVersions(t, runsOnceTheQuorumAnswers)
+}
+
+func runsOnceTheQuorumAnswers(t *testing.T, start startCluster) {
 	served, foreign := testetcd.NewTLS(t), testetcd.NewTLS(t)
 	cfg := testetcd.Config{TLS: served, QuotaBackendBytes: 2 << 20}
-	cluster := testetcd.StartCluster(t, 2, func(_ int, c *testetcd.Config) { *c = cfg })
+	cluster := start(t, 2, func(_ int, c *testetcd.Config) { *c = cfg })
 	signed, err := served.Client()
 	if err != nil {
 		t.Fatal(err)
@@ -741,10 +756,13 @@ func anyCA(t *testing.T) []byte {
 }
 
 func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *testing.T) {
+	atBothVersions(t, runsWithTheBundlesAskedFor)
+}
+
+func runsWithTheBundlesAskedFor(t *testing.T, start startCluster) {
 	const etcdAsked, clientAsked = "2026-12-29T11:00:00Z", "2026-12-30T09:00:00Z"
 	t.Setenv(volumewatch.TimesEnv, "client-ca-file="+clientAsked+",etcd-cafile="+etcdAsked+",keys-dir=2028-01-01T00:00:00Z")
-	etcd := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer etcd.Close()
+	etcd := start(t, 1, nil).Members[0]
 	for name, c := range map[string]struct{ client, etcd, waits string }{
 		"an older etcd CA":     {clientAsked, "2026-12-29T10:59:59Z", "the kubelet has yet to bring the --etcd-cafile of 2026-12-29T11:00:00Z, and the one here is of 2026-12-29T10:59:59Z"},
 		"an older client CA":   {"2026-12-30T08:59:59Z", etcdAsked, "the kubelet has yet to bring the --client-ca-file of 2026-12-30T09:00:00Z, and the one here is of 2026-12-30T08:59:59Z"},
@@ -758,7 +776,7 @@ func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *tes
 			if c.client != "" {
 				bring(t, clients, c.client)
 			}
-			command := []string{"sh", "--client-ca-file=" + filepath.Join(clients, "ca.crt"), "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=" + etcd.URL}
+			command := []string{"sh", "--client-ca-file=" + filepath.Join(clients, "ca.crt"), "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=" + etcd.ClientURL}
 			log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
 			if c.waits != "" {
 				eventually(t, "the time that the wait goes by", func() bool { return strings.Contains(log.String(), c.waits) })
@@ -771,6 +789,71 @@ func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *tes
 				bring(t, clients, clientAsked)
 			}
 			expectRun(t, log, ran, "etcd", 20*time.Second, command...)
+		})
+	}
+}
+
+func etcdFlags(files *testetcd.TLS, servers ...string) []string {
+	return []string{"sh", "--etcd-cafile=" + files.CACert, "--etcd-certfile=" + files.Cert, "--etcd-keyfile=" + files.Key, "--etcd-servers=" + strings.Join(servers, ",")}
+}
+
+func TestWaitEtcdNeedsNoHTTPAtTheClientPort(t *testing.T) {
+	files := testetcd.NewTLS(t)
+	etcd := testetcd.StartEngine(t, testetcd.Config{TLS: files, GRPCAlone: true})
+	signed, err := files.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: signed}}).Get(etcd.ClientURL + "/readyz"); err == nil {
+		t.Fatalf("the client port answers HTTP, with %s", answer.Status)
+	}
+	command := etcdFlags(files, etcd.ClientURL)
+	log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
+	expectRun(t, log, ran, "etcd", 20*time.Second, command...)
+}
+
+func TestWaitEtcdAsksEachAddressOfTheFlag(t *testing.T) {
+	files := testetcd.NewTLS(t)
+	etcd := testetcd.StartEngine(t, testetcd.Config{TLS: files})
+	silent, _ := forwarding(t, "")
+	for name, dead := range map[string]string{"the first refuses connections": "127.0.0.1:1", "the first never answers": silent} {
+		t.Run(name, func(t *testing.T) {
+			command := etcdFlags(files, "https://"+dead, etcd.ClientURL)
+			log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
+			expectRun(t, log, ran, "etcd", 10*time.Second, command...)
+		})
+	}
+}
+
+func TestATryAtAnEtcdThatDoesNotAnswerSaysWhy(t *testing.T) {
+	served, foreign := testetcd.NewTLS(t), testetcd.NewTLS(t)
+	cluster := testetcd.StartEngineCluster(t, 2, func(_ int, c *testetcd.Config) { c.TLS = served })
+	cluster.Members[1].Stop()
+	etcd := cluster.Members[0].ClientURL
+	silent, _ := forwarding(t, "")
+	for name, c := range map[string]struct {
+		files  *testetcd.TLS
+		server string
+		within time.Duration
+		want   string
+	}{
+		"nobody listens":               {served, "https://127.0.0.1:1", 5 * time.Second, "connect to https://127.0.0.1:1: .*connection refused.*"},
+		"its CA is another one":        {foreign, etcd, 5 * time.Second, "connect to " + etcd + ": .*certificate signed by unknown authority.*"},
+		"it refuses the certificate":   {&testetcd.TLS{CACert: served.CACert, Cert: foreign.Cert, Key: foreign.Key}, etcd, 5 * time.Second, "connect to " + etcd + ": .*remote error: tls: .*certificate.*"},
+		"it has lost its quorum":       {served, etcd, 15 * time.Second, "read through the quorum of " + etcd + ": etcdserver: request timed out"},
+		"it accepts and never answers": {served, "https://" + silent, time.Second, "https://" + silent + " accepts the connection and does not answer, as an etcd does until it has a quorum"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), c.within)
+			defer cancel()
+			start := time.Now()
+			err := askEtcd(ctx, flagsOf(etcdFlags(c.files, c.server)))
+			if took := time.Since(start); took > c.within+time.Second {
+				t.Errorf("the try ended after %s, want %s at most", took, c.within)
+			}
+			if err == nil || !regexp.MustCompile("^"+c.want+"$").MatchString(err.Error()) {
+				t.Errorf("the try ends with %v, want %s", err, c.want)
+			}
 		})
 	}
 }
@@ -876,6 +959,95 @@ func TestATryThatNobodyAnswersEndsAfterTwentySeconds(t *testing.T) {
 			t.Errorf("the try ended after %s, want 20s", took)
 		}
 	})
+}
+
+func forwarding(t *testing.T, to string) (address string, closed <-chan struct{}) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	ends := make(chan struct{}, 8)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				sink := io.Discard
+				if to != "" {
+					upstream, err := net.Dial("tcp", to)
+					if err != nil {
+						return
+					}
+					defer func() { _ = upstream.Close() }()
+					go func() { _, _ = io.Copy(conn, upstream) }()
+					sink = upstream
+				}
+				_, _ = io.Copy(sink, conn)
+				ends <- struct{}{}
+			}()
+		}
+	}()
+	return listener.Addr().String(), ends
+}
+
+func TestWaitEtcdLeavesAnEtcdThatNeverAnswersAtTheEndOfEachTry(t *testing.T) {
+	previous := waitTimeout
+	waitTimeout = time.Second
+	t.Cleanup(func() { waitTimeout = previous })
+	mute := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		<-stream.Context().Done()
+		return nil
+	}))
+	t.Cleanup(mute.Stop)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = mute.Serve(listener) }()
+	for name, c := range map[string]struct{ to, says string }{
+		"the connection": {"", "accepts the connection and does not answer"},
+		"the read":       {listener.Addr().String(), "context deadline exceeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			address, closed := forwarding(t, c.to)
+			start := time.Now()
+			log, ran := waiting(t, "wait-etcd", "sh", "--etcd-servers=http://"+address)
+			for try := 1; try <= 2; try++ {
+				select {
+				case <-closed:
+				case got := <-ran:
+					t.Fatalf("wait-etcd ran %q without an answer: %s", got, log.String())
+				case <-time.After(10 * time.Second):
+					mute.Stop()
+					t.Fatalf("try %d still has its connection 10s later, want it closed after 1s: %s", try, log.String())
+				}
+			}
+			if took := time.Since(start); took < 2500*time.Millisecond {
+				t.Errorf("two tries ended after %s, want 1s for each and half a second between them", took)
+			}
+			if got := strings.Count(log.String(), c.says); got != 1 {
+				t.Errorf("wait-etcd logged %q %d times, want once: %s", c.says, got, log.String())
+			}
+		})
+	}
+}
+
+func TestWaitEtcdHandsNoConnectionToItsCommand(t *testing.T) {
+	etcd := testetcd.StartEngine(t, testetcd.Config{})
+	address, closed := forwarding(t, strings.TrimPrefix(etcd.ClientURL, "http://"))
+	command := []string{"sh", "--etcd-servers=http://" + address}
+	log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
+	expectRun(t, log, ran, "etcd", 20*time.Second, command...)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("the command has run for five seconds, and the connection to etcd is open still")
+	}
 }
 
 func TestATryLeavesNoConnectionOpen(t *testing.T) {
