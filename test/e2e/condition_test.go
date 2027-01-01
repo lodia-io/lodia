@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build e2e && (gateway || loadbalancer || restore)
+//go:build e2e && (gateway || loadbalancer || restore || rotation)
 
 package e2e
 

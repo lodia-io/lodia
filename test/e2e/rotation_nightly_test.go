@@ -21,10 +21,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,8 +64,6 @@ const (
 	rejoinGrace    = 2 * time.Hour
 	etcdClientPort = 2379
 )
-
-var outageCommands = regexp.MustCompile("(?s)\n## When the operator is down\n.*?\n```sh\n(.*?\n)```\n")
 
 type streamEnd struct {
 	at  time.Time
@@ -426,18 +421,7 @@ func TestCARotations(t *testing.T) {
 			if err := readsItsNode(ctx, kubelets[1], staying); err != nil {
 				t.Errorf("after the grace the certificate of %s, which joined again in it, is answered %v", staying, err)
 			}
-			until(ctx, t, 3*time.Minute, "node "+cutOff+" is not Ready any more", func(ctx context.Context) error {
-				node := &corev1.Node{}
-				if err := person.client.Get(ctx, client.ObjectKey{Name: cutOff}, node); err != nil {
-					return err
-				}
-				if slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
-					return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
-				}) {
-					return errors.New("it is still Ready")
-				}
-				return nil
-			})
+			notReadyAnyMore(ctx, t, person, cutOff)
 			stayedReady(ctx, t, person, nodes[1:], rejoined)
 			return ctx
 		}).
@@ -850,20 +834,9 @@ func asLodia(ctx context.Context, t *testing.T, k8s client.Client, key client.Ob
 
 func signedByTheRunbook(ctx context.Context, t *testing.T, cfg *envconf.Config, key client.ObjectKey) *tenantAccess {
 	t.Helper()
-	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "runbooks", "ca-key.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	commands := outageCommands.FindSubmatch(page)
-	if commands == nil {
-		t.Fatal("docs/runbooks/ca-key.md gives no commands for when the operator is down")
-	}
-	shell := exec.CommandContext(ctx, "bash", "-c", "set -euxo pipefail\n"+strings.NewReplacer("team-a", key.Namespace, "prod-eu", key.Name).Replace(string(commands[1])))
-	shell.Dir, shell.Env = t.TempDir(), append(os.Environ(), "KUBECONFIG="+cfg.KubeconfigFile())
-	if out, err := shell.CombinedOutput(); err != nil {
-		t.Fatalf("the runbook's commands stopped: %v\n%s", err, out)
-	}
-	kubeconfig, err := clientcmd.LoadFromFile(filepath.Join(shell.Dir, "me.kubeconfig"))
+	dir, run := shellFolder(t, cfg)
+	run(ctx, pageBlocks(t, key, keysPage, "When the operator is down", "sh")[0])
+	kubeconfig, err := clientcmd.LoadFromFile(filepath.Join(dir, "me.kubeconfig"))
 	if err != nil {
 		t.Fatal(err)
 	}
