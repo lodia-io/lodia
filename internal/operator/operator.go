@@ -13,7 +13,6 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -50,9 +49,7 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/metrics"
-	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectwrite"
-	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/secretcache"
 )
 
@@ -132,10 +129,7 @@ func Kinds(served Served) ([]consistency.Kind, error) {
 		{Object: metadataOf(corev1.SchemeGroupVersion.WithKind("Secret")), Selector: labelled},
 		{Object: &networkingv1.NetworkPolicy{}, Selector: labelled},
 		{Object: &policyv1.PodDisruptionBudget{}, Selector: labelled},
-		{Object: &batchv1.Job{}, Selector: labelled},
 		{Object: druid.StoreObject(), Selector: labelled},
-		{Object: druid.CopyTaskObject(), Selector: labelled},
-		{Object: druid.SnapshotTaskObject(), Selector: labelled},
 		{Object: druid.RolloutObject(), Selector: etcddruid.Labelled()},
 		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
 		{Object: &corev1.Pod{}, Selector: labelled.Add(*rehearsals)},
@@ -224,7 +218,7 @@ func transform(obj any) (any, error) {
 		if o.GetAPIVersion() == "v1" && o.GetKind() == "Secret" {
 			unstructured.RemoveNestedField(o.Object, "data")
 		}
-	// Only the Jobs of the rehearsals read more of the spec of etcd's, live.
+	// Nothing reads more of the spec of etcd's.
 	case *appsv1.StatefulSet:
 		o.Spec = appsv1.StatefulSetSpec{Replicas: o.Spec.Replicas}
 	}
@@ -275,16 +269,6 @@ type controllers struct {
 	sources         *Sources
 }
 
-// storeCalls is for the builder and the backup reconciler together.
-// It is below the default workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
-const storeCalls = 3
-
-// restoreLooks leaves some of the builder's default workers beside storeCalls, too, when the etcds of restored tenants hang.
-const restoreLooks = 3
-
-// encryptionRewrites is below the default workers, too, so that tenants whose webhooks hang leave some for the others.
-const encryptionRewrites = 5
-
 const druidPoll = 15 * time.Second
 
 const signerPropagation = 5 * time.Minute
@@ -304,13 +288,13 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		return druid.Dial(ctx, secrets, etcd)
 	}
 	latches := datastore.NewLatches()
-	store := objectstore.New(storeCalls)
 	c := &controllers{
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second, SignerPropagation: signerPropagation},
 		credentials: &pki.ComponentCredentialReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
+		backup:      &datastore.BackupReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Druid: druid},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		space:       &datastore.SpaceReconciler{Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
-		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial, Rewrites: encryptionRewrites},
+		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
 			PKI: &pki.Part{
@@ -322,7 +306,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 			},
 			Datastore: &datastore.Part{
 				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
-				EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches, Store: store, RestoreLooks: restoreLooks,
+				Clock: clock.RealClock{}, Latches: latches,
 			},
 			Parts: &workloads.Parts{
 				SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
@@ -330,21 +314,13 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 				DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace,
 			},
 		},
-		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
+		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: time.Minute, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(secrets, in.Config.Health),
 		nodes:     newNodes(secrets, in.Config.Health),
 		rehearsal: newRehearsal(secrets, druid, in),
 	}
-	// One for both, since the limit is the fleet's.
-	places := &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}
-	c.backup = &datastore.BackupReconciler{
-		Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store,
-		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
-	}
-	c.backupRehearsal = &datastore.BackupRehearsalReconciler{
-		Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{},
-		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
-	}
+	c.backupRehearsal = &datastore.BackupRehearsalReconciler{Druid: druid}
+	c.backupRehearsal.Record, c.backupRehearsal.Client, _ = recorded()
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
 	for _, each := range []struct {
 		record **consistency.Record
@@ -356,7 +332,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		{&c.health.Record, &c.health.Client, &c.health.Reader},
 		{&c.nodes.Record, &c.nodes.Client, &c.nodes.Reader},
 		{&c.rehearsal.Record, &c.rehearsal.Client, &c.rehearsal.Reader},
-		{&c.backupRehearsal.Record, &c.backupRehearsal.Client, &c.backupRehearsal.Reader},
 		{&c.encryption.Record, &c.encryption.Client, &c.encryption.Reader},
 		{&c.space.Record, &c.space.Client, &c.space.Reader},
 	} {

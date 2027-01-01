@@ -4,10 +4,14 @@
 package versions_test
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/mod/modfile"
 
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -213,4 +217,25 @@ func TestTheSchedulerRereadsItsCAFrom136(t *testing.T) {
 			t.Errorf("kube-scheduler %s reads its CA file again: %t, want %t", tag, got, want)
 		}
 	}
+}
+
+func TestLodiaEtcdReadsALogWithThePackagesOfTheEtcdThatItsTestsRun(t *testing.T) {
+	const server = "go.etcd.io/etcd/server/v3"
+	raw, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := modfile.Parse("go.mod", raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, require := range module.Require {
+		if require.Mod.Path == server {
+			if require.Mod.Version != versions.EngineEtcdVersion {
+				t.Errorf("go.mod has %s %s and versions.EngineEtcdVersion is %s: raise both", server, require.Mod.Version, versions.EngineEtcdVersion)
+			}
+			return
+		}
+	}
+	t.Errorf("go.mod has no %s", server)
 }

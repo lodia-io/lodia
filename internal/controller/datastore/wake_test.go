@@ -18,6 +18,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -59,9 +61,9 @@ func TestAMessageBringsTheBuilderAPassOnlyFromAConditionThatItDoesNotWrite(t *te
 func TestAMessageOfItsOwnBringsNoPassOverABackup(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	runBackupReconciler(t, &source{ns: ns})
-	backup := createBackup(t, ns, "spoken-of", nil)
-	awaitBackup(t, ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
+	runBackupReconciler(t, ns)
+	backup := createBackup(t, ns, "spoken-of")
+	awaitBackup(t, ns, backup.Name, notReady(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
 
 	spoken, said := &lodiav1alpha1.Backup{}, 0
 	testenv.Eventually(t, func() error {
@@ -74,7 +76,7 @@ func TestAMessageOfItsOwnBringsNoPassOverABackup(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Second)
-		return readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, answer)(getBackup(t, ns, backup.Name))
+		return notReady(lodiav1alpha1.ReasonControlPlaneNotFound, answer)(getBackup(t, ns, backup.Name))
 	})
 
 	patch := client.MergeFrom(spoken.DeepCopy())
@@ -82,7 +84,7 @@ func TestAMessageOfItsOwnBringsNoPassOverABackup(t *testing.T) {
 	if err := k8s.Patch(t.Context(), spoken, patch); err != nil {
 		t.Fatal(err)
 	}
-	awaitBackup(t, ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
+	awaitBackup(t, ns, backup.Name, notReady(lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
 }
 
 func TestADenialInOtherWordsAtEachTryIsRetriedByTheBackOffAlone(t *testing.T) {
@@ -90,8 +92,10 @@ func TestADenialInOtherWordsAtEachTryIsRetriedByTheBackOffAlone(t *testing.T) {
 	t.Run("the builder", func(t *testing.T) {
 		ns := namespace(t)
 		const name = "counted"
-		denials := countDenials(t, "etcds", &druidv1alpha1.Etcd{
-			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}, Spec: druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}},
+		denials := countDenials(t, ns, admissionregistrationv1.Create, druidv1alpha1.SchemeGroupVersion, "etcds", func() error {
+			return k8s.Create(t.Context(), &druidv1alpha1.Etcd{
+				ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}, Spec: druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}},
+			}, client.DryRunAll)
 		})
 		createClass(t, newClass("counts", "Retain"))
 		create(t, controlPlane(ns, name, "counts"))
@@ -104,31 +108,30 @@ func TestADenialInOtherWordsAtEachTryIsRetriedByTheBackOffAlone(t *testing.T) {
 		})
 	})
 	t.Run("the Backup controller", func(t *testing.T) {
-		src := newSource(t, nil)
-		denials := countDenials(t, "etcdopstasks", &druidv1alpha1.EtcdOpsTask{
-			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: src.ns},
-			Spec:       druidv1alpha1.EtcdOpsTaskSpec{EtcdName: new("probe"), Config: druidv1alpha1.EtcdOpsTaskConfig{OnDemandSnapshot: &druidv1alpha1.OnDemandSnapshotConfig{Type: druidv1alpha1.OnDemandSnapshotTypeFull}}},
+		ns := namespace(t)
+		backup := createBackup(t, ns, "counted")
+		denials := countDenials(t, ns, admissionregistrationv1.Update, lodiav1alpha1.GroupVersion, "backups", func() error {
+			return k8s.Patch(t.Context(), backup.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"probe":"a"}}}`)), client.DryRunAll)
 		})
-		runBackupReconciler(t, src)
-		backup := createBackup(t, src.ns, "counted", nil)
+		runBackupReconciler(t, ns)
 		retriedMoreRarely(t, denials, func(last string) error {
-			return readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, last)(getBackup(t, src.ns, backup.Name))
+			return notReady(lodiav1alpha1.ReasonWaitingForDatastore, last)(getBackup(t, ns, backup.Name))
 		})
 	})
 }
 
-func countDenials(t *testing.T, resource string, probe client.Object) *atomic.Int32 {
+func countDenials(t *testing.T, ns string, operation admissionregistrationv1.OperationType, gv schema.GroupVersion, resource string, probe func() error) *atomic.Int32 {
 	t.Helper()
 	denials := new(atomic.Int32)
 	hook := testenv.DenyingWith(t, http.StatusForbidden, func() string { return fmt.Sprintf("denial %d", denials.Add(1)) })
 	configuration := testenv.RefusingWebhook(hook, admissionregistrationv1.RuleWithOperations{
-		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
-		Rule:       admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{druidv1alpha1.SchemeGroupVersion.Version}, Resources: []string{resource}},
-	}, &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: probe.GetNamespace()}})
+		Operations: []admissionregistrationv1.OperationType{operation},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{gv.Group}, APIVersions: []string{gv.Version}, Resources: []string{resource}},
+	}, &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: ns}})
 	create(t, configuration)
 	t.Cleanup(func() { _ = client.IgnoreNotFound(k8s.Delete(context.Background(), configuration)) })
 	testenv.Eventually(t, func() error {
-		if err := k8s.Create(t.Context(), probe.DeepCopyObject().(client.Object), client.DryRunAll); !apierrors.IsForbidden(err) {
+		if err := probe(); !apierrors.IsForbidden(err) {
 			return fmt.Errorf("the webhook denies no %s yet: %w", resource, err)
 		}
 		return nil

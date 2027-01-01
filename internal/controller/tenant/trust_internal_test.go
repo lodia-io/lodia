@@ -209,7 +209,7 @@ func bothBundles(objects ...*corev1.Secret) client.Client {
 }
 
 func looker(at time.Time, copies, live client.Reader) *Reconciler {
-	return &Reconciler{Secrets: copies, Reader: live, Clock: clocktesting.NewFakePassiveClock(at), SignerPropagation: 5 * time.Minute, ApplyPeriod: time.Hour}
+	return &Reconciler{Secrets: copies, Reader: live, Clock: clocktesting.NewFakePassiveClock(at), ApplyPeriod: time.Hour}
 }
 
 func trustIn(t *testing.T, r *Reconciler, cp *lodiav1alpha1.ControlPlane) *trust {
@@ -239,20 +239,20 @@ func TestTheLookDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 		read, patch     http.HandlerFunc
 		want            metav1.Condition
 		fails, reported bool
-		after           time.Duration
+		missing         bool
 	}{
-		{"the read without an answer", []metav1.Condition{kept}, unanswered, nil, kept, true, false, 0},
-		{"the read without an answer over a False AccessReady", []metav1.Condition{binding}, unanswered, nil, boundNow, true, false, 0},
-		{"the read without an answer and no AccessReady", nil, unanswered, nil, boundNow, true, false, 0},
-		{"the read refused", []metav1.Condition{kept}, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden), nil, refusedNow, false, false, 0},
-		{"the ConfigMap missing", []metav1.Condition{kept}, answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), nil, boundNow, false, false, time.Hour},
-		{"the ConfigMap gone before the write", []metav1.Condition{kept}, answerFile(""), answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), boundNow, false, false, time.Hour},
-		{"the write without an answer", []metav1.Condition{kept}, answerFile(""), unanswered, kept, true, false, 0},
-		{"the write without an answer over a False AccessReady", []metav1.Condition{binding}, answerFile(""), unanswered, boundNow, true, false, 0},
-		{"the write without an answer and no AccessReady", nil, answerFile(""), unanswered, boundNow, true, false, 0},
-		{"the write refused", []metav1.Condition{kept}, answerFile(""), answerStatus(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid), refusedNow, false, false, 0},
-		{"the write made", []metav1.Condition{kept}, answerFile(""), answerFile(file), boundNow, false, true, 0},
-		{"the ConfigMap holding the bundle", []metav1.Condition{kept}, answerFile(file), nil, boundNow, false, true, 0},
+		{"the read without an answer", []metav1.Condition{kept}, unanswered, nil, kept, true, false, false},
+		{"the read without an answer over a False AccessReady", []metav1.Condition{binding}, unanswered, nil, boundNow, true, false, false},
+		{"the read without an answer and no AccessReady", nil, unanswered, nil, boundNow, true, false, false},
+		{"the read refused", []metav1.Condition{kept}, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden), nil, refusedNow, false, false, false},
+		{"the ConfigMap missing", []metav1.Condition{kept}, answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), nil, boundNow, false, false, true},
+		{"the ConfigMap gone before the write", []metav1.Condition{kept}, answerFile(""), answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), boundNow, false, false, true},
+		{"the write without an answer", []metav1.Condition{kept}, answerFile(""), unanswered, kept, true, false, false},
+		{"the write without an answer over a False AccessReady", []metav1.Condition{binding}, answerFile(""), unanswered, boundNow, true, false, false},
+		{"the write without an answer and no AccessReady", nil, answerFile(""), unanswered, boundNow, true, false, false},
+		{"the write refused", []metav1.Condition{kept}, answerFile(""), answerStatus(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid), refusedNow, false, false, false},
+		{"the write made", []metav1.Condition{kept}, answerFile(""), answerFile(file), boundNow, false, true, false},
+		{"the ConfigMap holding the bundle", []metav1.Condition{kept}, answerFile(file), nil, boundNow, false, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := standInWithFile(t, answerEmpty, c.read, c.patch)
@@ -269,8 +269,8 @@ func TestTheLookDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 			if wants := equality.Semantic.DeepEqual(c.want, refusedNow); (len(refused) == 1) != wants {
 				t.Errorf("the pass returned the refusals %v, want one: %t", joined(refused), wants)
 			}
-			if (look.stamp != nil) != c.reported || c.reported && !look.stamp.Time.Equal(stamp) || look.after != c.after {
-				t.Errorf("the look reports the stamp %v and comes back after %s, want a report: %t, and %s", look.stamp, look.after, c.reported, c.after)
+			if (look.stamp != nil) != c.reported || c.reported && !look.stamp.Time.Equal(stamp) || look.missing != c.missing {
+				t.Errorf("the look reports the stamp %v and a missing ConfigMap: %t, want a report: %t, and %t", look.stamp, look.missing, c.reported, c.missing)
 			}
 			if _, written := api.sent(); slices.ContainsFunc(written, func(f string) bool { return f != file }) {
 				t.Errorf("the look wrote %q into client-ca-file, want the bundle's certificates alone, %q", written, file)
@@ -299,13 +299,10 @@ func TestWhileTheLookWaitsTheBindingsAloneDecideAccessReady(t *testing.T) {
 				name        string
 				report, now time.Time
 				asks        bool
-				after       time.Duration
 			}{
-				{"the report behind the stamp, within five minutes of it", reported, stamp.Add(time.Minute), false, 4 * time.Minute},
-				{"the report behind the stamp", reported, stamp.Add(time.Hour), false, 0},
-				{"within five minutes of the stamp", stamp, stamp.Add(time.Minute), false, 4 * time.Minute},
-				{"a stamp ahead of the clock", stamp, stamp.Add(-time.Hour), false, 65 * time.Minute},
-				{"the look made", stamp, stamp.Add(time.Hour), true, 0},
+				{"the report behind the stamp", reported, stamp.Add(time.Hour), false},
+				{"the look made", stamp, stamp.Add(time.Minute), true},
+				{"a stamp ahead of the clock", stamp, stamp.Add(-time.Hour), true},
 			} {
 				cp := rolledFor(pass.report, c.kept)
 				secrets := secretsHolding(ownBundle(cp, stamp, file))
@@ -317,8 +314,8 @@ func TestWhileTheLookWaitsTheBindingsAloneDecideAccessReady(t *testing.T) {
 				if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, want) {
 					t.Errorf("%s: AccessReady is %+v, want %+v", pass.name, got, want)
 				}
-				if look.after != pass.after || (look.stamp != nil) != pass.asks {
-					t.Errorf("%s: the pass reports %v and comes back after %s, want a report: %t, and %s", pass.name, look.stamp, look.after, pass.asks, pass.after)
+				if (look.stamp != nil) != pass.asks {
+					t.Errorf("%s: the pass reports %v, want a report: %t", pass.name, look.stamp, pass.asks)
 				}
 				now, _ := api.sent()
 				if (now > asked) != pass.asks {

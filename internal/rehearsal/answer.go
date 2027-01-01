@@ -41,6 +41,13 @@ const (
 	None Answer = "none"
 )
 
+const (
+	// Deadline ends a Job that runs for long, also where the Job controller does not.
+	Deadline = time.Hour
+	// attempts are how often a pod that ends without an answer runs, and the ends with 4 that say that the copy does not start.
+	attempts = 3
+)
+
 // These end a Job that would hold its place for an hour and do nothing: one whose pod finds no node, and one that the Job controller does not start.
 const (
 	NoNodeWithin  = 5 * time.Minute

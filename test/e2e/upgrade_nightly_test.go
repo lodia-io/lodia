@@ -7,32 +7,19 @@ package e2e
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
-	"net/http"
-	"path"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/distribution/reference"
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/versions"
 )
-
-const highAvailabilityClass = "e2e-upgrade-ha"
 
 const nodeImage135 = "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
 
@@ -55,8 +42,7 @@ func TestMinorUpgradeChain(t *testing.T) {
 	f := features.New("nightly on kind: a chain of two minors through the table's latest, a Backup before each").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			plainStore.start(ctx, t, k8s)
-			createStoreTenant(ctx, t, k8s, key, class, from)
+			createTenant(ctx, t, k8s, key, class, func(s *lodiav1alpha1.ControlPlaneSpec) { s.Version = from })
 			nodeImage = nodeImage135
 			return ctx
 		}).
@@ -74,7 +60,7 @@ func TestMinorUpgradeChain(t *testing.T) {
 		}).
 		Assess("the first minor step ends at the table's latest of 1.36, through its own Backup", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setVersionTo(ctx, t, k8s, key, to)
-			expectBackupCompleted(ctx, t, k8s, key, "1.36", from, through, upgrade)
+			expectMovedPastBackup(ctx, t, k8s, key, "1.36", through, upgrade)
 			until(ctx, t, 10*time.Minute, "every part reports "+through, func(ctx context.Context) error {
 				cp := &lodiav1alpha1.ControlPlane{}
 				if err := k8s.Get(ctx, key, cp); err != nil {
@@ -92,7 +78,7 @@ func TestMinorUpgradeChain(t *testing.T) {
 			return ctx
 		}).
 		Assess("the second minor step ends at spec.version, through its own Backup, and a node of the last minor joins", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			expectBackupCompleted(ctx, t, k8s, key, "1.37", through, to, upgrade)
+			expectMovedPastBackup(ctx, t, k8s, key, "1.37", to, upgrade)
 			until(ctx, t, 10*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {
 				return upgradeEnded(ctx, k8s, key, to)
 			})
@@ -117,7 +103,7 @@ func TestMinorUpgradeChain(t *testing.T) {
 			if upgrade != nil {
 				upgrade.stop()
 			}
-			closeStoreTenant(ctx, t, k8s, key, class)
+			closeUpgradedTenant(ctx, t, k8s, key, class)
 			return ctx
 		}).
 		Feature()
@@ -144,7 +130,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 	const (
 		from  = upgradeFrom
 		to    = upgradeTo
-		class = highAvailabilityClass
+		class = "e2e-upgrade-ha"
 	)
 	var (
 		k8s     client.WithWatch
@@ -158,9 +144,9 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 	f := features.New("nightly on kind: a minor upgrade of a highly available tenant under three loops").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			plainStore.start(ctx, t, k8s)
-			createStoreTenant(ctx, t, k8s, key, class, from, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-				spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
+			createTenant(ctx, t, k8s, key, class, func(s *lodiav1alpha1.ControlPlaneSpec) {
+				s.Version = from
+				s.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
 			})
 			image, err := build(ctx, cfg.KubeconfigFile(), "./test/"+apiLoop)
 			if err != nil {
@@ -184,34 +170,10 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			upgrade = watchUpgrade(ctx, t, k8s, key)
 			return ctx
 		}).
-		Assess("every etcd member takes a full snapshot, or has the leader take it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			etcd := &druidv1alpha1.Etcd{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
-				t.Fatal(err)
-			}
-			ca := &corev1.Secret{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: etcd.Spec.Backup.TLS.TLSCASecretRef.Name}, ca); err != nil {
-				t.Fatal(err)
-			}
-			roots := x509.NewCertPool()
-			if !roots.AppendCertsFromPEM(ca.Data[lodiav1alpha1.CACertKey]) {
-				t.Fatal("no etcd CA certificate")
-			}
-			caller := &http.Client{Timeout: time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
-			for _, name := range druidv1alpha1.GetAllPodNames(etcd.ObjectMeta, etcd.Spec.Replicas) {
-				member := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}}
-				sidecar, stop := forward(t, cfg.Client().RESTConfig(), member, 8080)
-				if status := httpStatus(ctx, t, caller, http.MethodPost, "https://"+sidecar+"/snapshot/full"); status != http.StatusOK {
-					t.Errorf("the sidecar of %s answers %d to a request for a full snapshot", name, status)
-				}
-				stop()
-			}
-			return ctx
-		}).
 		Assess("the upgrade ends with every part at the new version and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			older := apiServerPods(ctx, t, k8s, key)
 			setVersionTo(ctx, t, k8s, key, to)
-			expectBackupCompleted(ctx, t, k8s, key, "1.38", from, to, upgrade)
+			expectMovedPastBackup(ctx, t, k8s, key, "1.38", to, upgrade)
 			until(ctx, t, 15*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {
 				return upgradeEnded(ctx, k8s, key, to)
 			})
@@ -222,65 +184,11 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			upgrade.check(t)
 			return ctx
 		}).
-		Assess("a Backup created as its class moves to another prefix is Ready, with files in its place", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			earlier := &lodiav1alpha1.BackupList{}
-			if err := k8s.List(ctx, earlier, client.InNamespace(key.Namespace)); err != nil {
-				t.Fatal(err)
-			}
-			for i := range earlier.Items {
-				kept := &earlier.Items[i]
-				patch := client.MergeFrom(kept.DeepCopy())
-				metav1.SetMetaDataAnnotation(&kept.ObjectMeta, lodiav1alpha1.KeepSnapshotsAnnotation, "true")
-				if err := k8s.Patch(ctx, kept, patch); err != nil {
-					t.Fatal(err)
-				}
-			}
-			class := &lodiav1alpha1.DatastoreClass{}
-			if err := k8s.Get(ctx, client.ObjectKey{Name: highAvailabilityClass}, class); err != nil {
-				t.Fatal(err)
-			}
-			patch := client.MergeFrom(class.DeepCopy())
-			class.Spec.Backup.Store.Prefix = "e2e-moved"
-			if err := k8s.Patch(ctx, class, patch); err != nil {
-				t.Fatal(err)
-			}
-			until(ctx, t, 3*time.Minute, "the Etcd names the new prefix", func(ctx context.Context) error {
-				etcd := &druidv1alpha1.Etcd{}
-				if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
-					return err
-				}
-				if store := etcd.Spec.Backup.Store; store == nil || !strings.HasPrefix(store.Prefix, "e2e-moved/") {
-					return fmt.Errorf("the Etcd's store is %+v", store)
-				}
-				return nil
-			})
-			backup := &lodiav1alpha1.Backup{
-				ObjectMeta: metav1.ObjectMeta{Name: "moving", Namespace: key.Namespace},
-				Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name}},
-			}
-			create(ctx, t, k8s, backup)
-			until(ctx, t, 15*time.Minute, "the Backup is Ready, restored by its Job", func(ctx context.Context) error {
-				if err := k8s.Get(ctx, client.ObjectKeyFromObject(backup), backup); err != nil {
-					return err
-				}
-				if c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonCompleted || !strings.Contains(c.Message, "restored by Job") {
-					return fmt.Errorf("Ready is %+v", c)
-				}
-				return nil
-			})
-			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
-			prefix := backup.Status.Snapshots.Prefix
-			objects := strings.Fields(string(plainStore.awsOutput(ctx, t, k8s, logs, "list-moving", "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", prefix+"/", "--query", "Contents[].Key", "--output", "text")))
-			if !strings.HasPrefix(prefix, "e2e-moved/") || !slices.ContainsFunc(objects, func(key string) bool { return strings.HasPrefix(path.Base(key), "Full-") }) {
-				t.Errorf("the Backup's place %s holds %v, want a full snapshot under the new prefix", prefix, objects)
-			}
-			return ctx
-		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			if upgrade != nil {
 				upgrade.stop()
 			}
-			closeStoreTenant(ctx, t, k8s, key, class)
+			closeUpgradedTenant(ctx, t, k8s, key, class)
 			return ctx
 		}).
 		Feature()

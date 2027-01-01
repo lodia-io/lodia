@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package rehearsal restores a copy of a tenant's etcd in a Job and says whether it came back
+// Package rehearsal checks a restored copy of a tenant's etcd in a Job and says whether it came back
 // (docs/decisions/rehearse-a-restore.md).
 package rehearsal
 
@@ -18,7 +18,7 @@ import (
 	"go.lodia.io/lodia/internal/selfcopy"
 )
 
-// The ends of the program, which the Job's pod failure policy and its answer read.
+// The ends of the program, which its Job's answer reads.
 const (
 	exitNoAnswer = 1
 	exitFailed   = 3
@@ -29,7 +29,7 @@ const (
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/kubelet/container/runtime.go#L826-L828).
 const maxWords = 4000
 
-const usage = "usage: lodia rehearse install <path> | fetch --data <dir> --for <duration> -- <command...> | " +
+const usage = "usage: lodia rehearse install <path> | " +
 	"check --data <dir> --quota <bytes> --mark-key <key> --mark-value <value> [--live <endpoint> --cacert <file> --cert <file> --key <file>] [--restore-cleanup]"
 
 type program struct {
@@ -38,7 +38,6 @@ type program struct {
 	etcd           string
 	// The copy's etcd listens on these, the flags of copyEtcdServer in internal/controller/workloads.
 	client, peer, metrics string
-	every                 time.Duration
 	startWithin           time.Duration
 }
 
@@ -54,7 +53,6 @@ func Command(args []string) int {
 		client:         "http://127.0.0.1:2379",
 		peer:           "http://127.0.0.1:2380",
 		metrics:        "http://127.0.0.1:2381",
-		every:          30 * time.Second,
 		startWithin:    5 * time.Minute,
 	}.run(ctx, args)
 }
@@ -72,8 +70,6 @@ func (p program) run(ctx context.Context, args []string) int {
 			return p.end(exitNoAnswer, err.Error())
 		}
 		return 0
-	case "fetch":
-		return p.end(p.fetch(ctx, args[1:]))
 	case "check":
 		return p.end(p.check(ctx, args[1:]))
 	}

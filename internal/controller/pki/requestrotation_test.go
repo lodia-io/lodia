@@ -312,6 +312,11 @@ func TestARenewalOfTheRequestCAThatAnObjectEndsSoonerRestartsTheAPIServers(t *te
 	clock.SetTime(certs.RenewalTime(readRequestCAs(t, cp).ca))
 	old := readRequestCAs(t, cp).ca
 	b := requestsBegun(t, r, clock, cp)
+	waits := newRotation(t, cp, "waits", 3600, ofRequestCA)
+	pass(t, r, clock, cp)
+	if message, want := readyMessage(t, waits, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress), "a rotation of the request CA is under way, which no CredentialRotation asks for, with a grace until "+stampOf(startOf(b.ca).Add(time.Hour))+"; the rotation for this object starts by itself after that"; message != want {
+		t.Errorf("the object that waits for the renewal says %q, want %q", message, want)
+	}
 	stamp := reductionOf(t, cp)
 	newRotation(t, cp, "rotate", 0, ofRequestCA)
 	pass(t, r, clock, cp)
@@ -426,6 +431,20 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 				}
 			}
 		})
+	}
+}
+
+func TestTheEndOfAGraceStandsWhateverTheNextObjectNames(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-ended")
+	o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
+	requestsBegun(t, r, clock, cp, o.UID)
+	clock.SetTime(clock.Now().Add(time.Hour + propagation))
+	reconcileOnce(t, r, cp)
+	ended := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting).Status.GraceEndTime
+	newRotation(t, cp, "next", 0, ofRequestCA)
+	reconcileOnce(t, r, cp)
+	if at := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting).Status.GraceEndTime; !at.Equal(ended) {
+		t.Errorf("the grace that ended at %s ends at %s once another object waits", ended, at)
 	}
 }
 

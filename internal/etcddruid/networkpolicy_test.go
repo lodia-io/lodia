@@ -47,68 +47,43 @@ func typed(t *testing.T, p *networkingv1ac.NetworkPolicyApplyConfiguration) *net
 	return out
 }
 
-func TestEachEtcdPolicyHoldsItsPodsWholeEgress(t *testing.T) {
+func TestTheMembersPolicyHoldsTheirWholeEgress(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "u"}}
+	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
+	peers := networkingv1.NetworkPolicyEgressRule{
+		To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			"app.kubernetes.io/managed-by": "etcd-druid", "app.kubernetes.io/part-of": "dev-etcd", "app.kubernetes.io/component": "etcd-statefulset",
+		}}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(2379))}, {Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(2380))}},
+	}
 	for _, blocked := range [][]string{nil, {"203.0.113.0/24", "2001:db8::/32"}, {"::/0"}, {"0.0.0.0/0", "::/0"}} {
-		for _, store := range []bool{false, true} {
-			network := storeNetwork(blocked...)
-			etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
-			memberPorts := []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(2379))}, {Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(2380))}}
-			if store {
-				etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{}
-				memberPorts = append(memberPorts, networkingv1.NetworkPolicyPort{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8080))})
+		network := storeNetwork(blocked...)
+		applied, err := networkPolicy(cp, etcd, "druid-system", "lodia-system", network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := typed(t, applied)
+		if want := slices.Concat([]networkingv1.NetworkPolicyEgressRule{peers}, network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress); !equality.Semantic.DeepEqual(p.Spec.Egress, want) {
+			t.Errorf("with %v blocked the egress is %+v, want %+v", blocked, p.Spec.Egress, want)
+		}
+		if want := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}; !slices.Equal(p.Spec.PolicyTypes, want) {
+			t.Errorf("the policy has the types %v, want %v", p.Spec.PolicyTypes, want)
+		}
+		if p.Labels[lodiav1alpha1.ControlPlaneLabel] != "dev" || len(p.OwnerReferences) != 1 || p.OwnerReferences[0].UID != "u" || !*p.OwnerReferences[0].Controller {
+			t.Errorf("the policy is labelled %v and owned by %+v, want the ControlPlane's label and the ControlPlane as its controller", p.Labels, p.OwnerReferences)
+		}
+		for _, rule := range p.Spec.Egress {
+			if len(rule.To) == 0 && len(rule.Ports) == 0 {
+				t.Error("the policy holds a rule with neither a peer nor a port")
 			}
-			members, err := networkPolicy(cp, etcd, "druid-system", "lodia-system", network)
-			if err != nil {
-				t.Fatal(err)
-			}
-			jobs, err := (&Engine{}).JobPolicies(cp, network)
-			if err != nil {
-				t.Fatal(err)
-			}
-			peers := networkingv1.NetworkPolicyEgressRule{
-				To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-					"app.kubernetes.io/managed-by": "etcd-druid", "app.kubernetes.io/part-of": "dev-etcd", "app.kubernetes.io/component": "etcd-statefulset",
-				}}}},
-				Ports: memberPorts,
-			}
-			want := map[string]struct {
-				types  []networkingv1.PolicyType
-				egress [][]networkingv1.NetworkPolicyEgressRule
-			}{
-				"dev-etcd":            {[]networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}, [][]networkingv1.NetworkPolicyEgressRule{{peers}, network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress}},
-				"dev-etcd-compaction": {[]networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress}},
-				"dev-etcd-copy":       {[]networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.Public(), network.StoreEgress}},
-				"dev-etcd-rehearsal":  {[]networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.Public(), network.StoreEgress, {ClientEgress(cp)}}},
-			}
-			var names []string
-			for _, applied := range append([]*networkingv1ac.NetworkPolicyApplyConfiguration{members}, jobs...) {
-				p := typed(t, applied)
-				names = append(names, p.Name)
-				w := want[p.Name]
-				if egress := slices.Concat(w.egress...); !equality.Semantic.DeepEqual(p.Spec.Egress, egress) {
-					t.Errorf("with %v blocked and a store %t %s's egress is %+v, want %+v", blocked, store, p.Name, p.Spec.Egress, egress)
-				}
-				if !slices.Equal(p.Spec.PolicyTypes, w.types) {
-					t.Errorf("%s has the types %v, want %v", p.Name, p.Spec.PolicyTypes, w.types)
-				}
-				if p.Labels[lodiav1alpha1.ControlPlaneLabel] != "dev" || len(p.OwnerReferences) != 1 || p.OwnerReferences[0].UID != "u" || !*p.OwnerReferences[0].Controller {
-					t.Errorf("%s is labelled %v and owned by %+v, want the ControlPlane's label and the ControlPlane as its controller", p.Name, p.Labels, p.OwnerReferences)
-				}
-				for _, rule := range p.Spec.Egress {
-					if len(rule.To) == 0 && len(rule.Ports) == 0 {
-						t.Errorf("%s holds a rule with neither a peer nor a port", p.Name)
-					}
-					for _, peer := range rule.To {
-						if peer.IPBlock != nil && (netip.MustParsePrefix(peer.IPBlock.CIDR).Bits() == 0 || len(peer.IPBlock.Except) > 0) {
-							t.Errorf("%s admits %+v", p.Name, peer.IPBlock)
-						}
-					}
+			for _, peer := range rule.To {
+				if peer.IPBlock != nil && (netip.MustParsePrefix(peer.IPBlock.CIDR).Bits() == 0 || len(peer.IPBlock.Except) > 0) {
+					t.Errorf("the policy admits %+v", peer.IPBlock)
 				}
 			}
-			if !slices.Equal(names, PolicyNames("dev")) {
-				t.Errorf("the policies are %v, want %v", names, PolicyNames("dev"))
-			}
+		}
+		if want := []string{p.Name}; !slices.Equal(PolicyNames("dev"), want) {
+			t.Errorf("PolicyNames gives %v, want %v", PolicyNames("dev"), want)
 		}
 	}
 }

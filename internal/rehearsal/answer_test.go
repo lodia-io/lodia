@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/rehearsal"
 )
 
@@ -35,7 +36,7 @@ func scheme(t *testing.T) *runtime.Scheme {
 
 func job(name string, started time.Time, conditions ...batchv1.JobCondition) *batchv1.Job {
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a", UID: types.UID(name + "-uid"), Labels: rehearsal.Labels("dev"), CreationTimestamp: metav1.NewTime(started)},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-a", UID: types.UID(name + "-uid"), Labels: map[string]string{contract.RehearsalLabel: contract.RestoreRehearsal}, CreationTimestamp: metav1.NewTime(started)},
 		Spec:       batchv1.JobSpec{Suspend: new(false)},
 		Status:     batchv1.JobStatus{StartTime: new(metav1.NewTime(started)), Conditions: conditions},
 	}

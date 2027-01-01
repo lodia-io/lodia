@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -35,6 +37,21 @@ func onData(t *testing.T, script string) *member {
 	makeLog(t, filepath.Join(m.claim, "etcd", "member", "wal")).entry(1, 10)
 	return m
 }
+
+func (m *member) etcdAnswers(answer http.HandlerFunc) *httptest.Server {
+	m.t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(m.t.Context(), "tcp", strings.TrimPrefix(m.etcd, "http://"))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	etcd := httptest.NewUnstartedServer(answer)
+	etcd.Listener = l
+	etcd.Start()
+	m.t.Cleanup(etcd.Close)
+	return etcd
+}
+
+func never(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 
 func TestWhileEtcdRunsItIsAskedForThreePathsAlone(t *testing.T) {
 	t.Parallel()
@@ -71,19 +88,61 @@ func TestAnEtcdThatHasNotAnsweredIsAliveForAWhile(t *testing.T) {
 func TestAnEtcdThatHasAnsweredIsAliveByItsOwnWordAlone(t *testing.T) {
 	t.Parallel()
 	m := onData(t, sleeps)
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", strings.TrimPrefix(m.etcd, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	etcd := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
-	etcd.Listener = l
-	etcd.Start()
-	defer etcd.Close()
+	etcd := m.etcdAnswers(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	m.start()
 	m.await(etcdpage.StateRuns)
 	m.says(livePath, http.StatusTeapot)
 	etcd.Close()
 	m.says(livePath, http.StatusServiceUnavailable)
+}
+
+func TestAnEtcdThatNeverAnswersIsAliveWithinTheKubelets15Seconds(t *testing.T) {
+	t.Parallel()
+	m := onData(t, sleeps)
+	m.etcdAnswers(never)
+	m.start()
+	m.await(etcdpage.StateRuns)
+	kubelet := http.Client{Timeout: 15 * time.Second}
+	res, err := kubelet.Get("http://" + m.cfg.Page + livePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("%s answers %d, want 200", livePath, res.StatusCode)
+	}
+}
+
+func TestEtcdWritesToTheContainersOutput(t *testing.T) {
+	t.Parallel()
+	m := onData(t, "echo a line of etcd\necho an error of etcd >&2\n"+sleeps)
+	m.start()
+	eventually(t, "the output has what etcd wrote", func() bool {
+		out, err := os.ReadFile(m.output)
+		return err == nil && strings.Contains(string(out), "a line of etcd\n") && strings.Contains(string(out), "an error of etcd\n")
+	})
+}
+
+func TestWhatFailedIsOneLine(t *testing.T) {
+	h, err := New(memberOn(t, "127.0.0.1", sleeps, "").cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.say(etcdpage.Page{State: etcdpage.StateFailed, Failed: "no room\nand\n\tno way"})
+	if got := h.current().Failed; got != "no room and no way" {
+		t.Errorf("the page says %q failed, want one line", got)
+	}
+}
+
+func TestAHelperThatIsToldToEndWhileItWaitsEndsWith143(t *testing.T) {
+	t.Parallel()
+	m := memberOn(t, "127.0.0.1", sleeps, "")
+	m.start()
+	m.await(etcdpage.StateNoData)
+	page, code := m.stop()
+	if code != 143 || page.State != etcdpage.StateNoData || page.Ended == nil || page.Ended.Who != etcdpage.EndedHelper || page.Ended.Reason == "" {
+		t.Errorf("the helper ended with %d and says %+v, want 143, the state and its own reason", code, page)
+	}
 }
 
 func TestAReadyEtcdServesOnForAWhileAfterSIGTERM(t *testing.T) {
@@ -136,6 +195,31 @@ func TestAnEtcdThatStillStartsIsToldToEndAtOnce(t *testing.T) {
 	_, code := m.stop()
 	if took := time.Since(told); took > 5*time.Second || code != 143 {
 		t.Errorf("the helper ended after %s with %d, want 143 at once", took, code)
+	}
+}
+
+func TestAnEtcdThatDoesNotSayItIsReadyIsToldToEndAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		answer http.HandlerFunc
+	}{
+		{"it says that it is not", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }},
+		{"it never answers", never},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m := onData(t, sleeps)
+			m.times.serve = time.Minute
+			m.etcdAnswers(c.answer)
+			m.start()
+			m.await(etcdpage.StateRuns)
+			told := time.Now()
+			_, code := m.stop()
+			if took := time.Since(told); took > 5*time.Second || code != 143 {
+				t.Errorf("the helper ended after %s with %d, want 143 at once", took, code)
+			}
+		})
 	}
 }
 

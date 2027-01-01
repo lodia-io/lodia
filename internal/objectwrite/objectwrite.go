@@ -152,12 +152,14 @@ type Pass struct {
 	unwritten map[object]Result
 	// settled are the objects whose dry run would say nothing more, made those that the pass has created.
 	settled, made map[object]bool
+	// looked are the objects that the pass only looked at.
+	looked map[object]bool
 	// rendered is what the pass was handed, with the condition of each.
 	rendered map[object]string
 }
 
 func (w Writer) Pass(controlPlane *lodiav1alpha1.ControlPlane, held bool) *Pass {
-	return &Pass{Writer: w, controlPlane: controlPlane, held: held, unwritten: map[object]Result{}, settled: map[object]bool{}, made: map[object]bool{}, rendered: map[object]string{}}
+	return &Pass{Writer: w, controlPlane: controlPlane, held: held, unwritten: map[object]Result{}, settled: map[object]bool{}, made: map[object]bool{}, looked: map[object]bool{}, rendered: map[object]string{}}
 }
 
 // Apply writes objects in their order, but last those that the last pass did not get written, with what mounts them.
@@ -182,8 +184,38 @@ func (p *Pass) Look(ctx context.Context, objects ...Object) []Result {
 	results := make([]Result, 0, len(objects))
 	for _, o := range objects {
 		result := p.look(ctx, o.Render)
+		p.looked[objectOf(o.Render)] = true
 		p.Judge(o, result)
 		results = append(results, result)
+	}
+	return results
+}
+
+// Repair answers as Look does, and sends the Repair of each object that is stored with every ConfigMap that it mounts, those before it in objects.
+// A refusal of it has a verdict of its own, which goes with the pass that has none to report (Whole).
+func (p *Pass) Repair(ctx context.Context, objects ...Object) []Result {
+	results := p.Look(ctx, objects...)
+	var absent []object
+	for i, o := range objects {
+		stored := results[i].Stored
+		if stored == nil {
+			absent = append(absent, objectOf(o.Render))
+			continue
+		}
+		if o.Repair == nil || slices.ContainsFunc(files(stored), func(file object) bool { return slices.Contains(absent, file) }) {
+			continue
+		}
+		_, err := p.repair(ctx, o, stored)
+		switch {
+		case err == nil:
+			continue
+		case refused(err):
+			results[i].Refused = err
+		default:
+			results[i].Failed = err
+		}
+		o.Named, o.Apart = "the restart of "+results[i].Name, true
+		p.Judge(o, results[i])
 	}
 	return results
 }

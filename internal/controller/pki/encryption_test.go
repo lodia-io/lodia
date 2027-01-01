@@ -241,6 +241,18 @@ func TestAnEncryptionKeyRotationRunsToCompletedAcrossEachStop(t *testing.T) {
 	}
 }
 
+func TestANewEncryptionKeyBeginsWithTheShortestGraceOfTheObjectsThatItServes(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-shortest")
+	week := newRotation(t, e.cp, "week", 604800, ofEncryptionKey)
+	leftOut := newRotation(t, e.cp, "left-out", 0, ofEncryptionKey, withoutGrace)
+	e.added(t, encryptionkeys.Secretbox, e.keys(t)[0])
+	over := e.clock.Now().Truncate(time.Second).Add(25 * time.Hour)
+	for _, o := range []*lodiav1alpha1.CredentialRotation{week, leftOut} {
+		e.says(t, o, lodiav1alpha1.ReasonPrepared, "copy Secret dev-encryption-config now; the new key writes from "+stampOf(over)+" on, and a lower gracePeriodSeconds has it write sooner", over)
+	}
+}
+
 func TestAGraceOfZeroHasTheNewEncryptionKeyWriteOnceItIsLoaded(t *testing.T) {
 	for _, c := range []struct {
 		name  string

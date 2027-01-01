@@ -59,7 +59,3 @@ func (e *Engine) ControlPlaneOf(_ context.Context, obj client.Object) []reconcil
 func Labelled() labels.Selector {
 	return labels.SelectorFromSet(labels.Set{druidv1alpha1.LabelManagedByKey: druidv1alpha1.LabelManagedByValue})
 }
-
-func (e *Engine) SnapshotTaskObject() client.Object { return &druidv1alpha1.EtcdOpsTask{} }
-
-func (e *Engine) CopyTaskObject() client.Object { return &druidv1alpha1.EtcdCopyBackupsTask{} }

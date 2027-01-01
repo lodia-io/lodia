@@ -4,14 +4,18 @@
 package pki_test
 
 import (
+	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -182,6 +186,48 @@ func rotatedRecord(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca string, link
 		}
 	})
 	return next
+}
+
+type createdWith struct {
+	client.Client
+	name   string
+	before bool
+	err    error
+}
+
+func (c createdWith) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if obj.GetName() != c.name {
+		return c.Client.Create(ctx, obj, opts...)
+	}
+	if !c.before {
+		if err := c.Client.Create(ctx, obj, opts...); err != nil {
+			return err
+		}
+	}
+	return c.err
+}
+
+func TestAGenerationThatIsRefusedHalfwayIsTakenBackAndOneThatMayBeWholeIsNot(t *testing.T) {
+	for i, c := range []struct {
+		name   string
+		client createdWith
+		left   []int
+	}{
+		{"a quota refuses the last Secret", createdWith{before: true, err: apierrors.NewForbidden(corev1.Resource("secrets"), "dev-etcd-client-2", errors.New("exceeded quota: secrets"))}, []int{1}},
+		{"the last Secret is written without an answer", createdWith{err: apierrors.NewTimeoutError("the server was unable to return a response in time", 1)}, []int{1, 2}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-halfway-%d", i))
+			clock.SetTime(certs.RenewalTime(parseTLS(t, secretOf(t, cp, "dev-etcd-server-1")).Cert))
+			c.client.Client, c.client.name = controller, "dev-etcd-client-2"
+			r.Client = c.client
+			reconcileFails(t, r, cp)
+			expectGenerations(t, cp, c.left...)
+			r.Client = controller
+			reconcileOnce(t, r, cp)
+			expectGenerations(t, cp, 1, 2)
+		})
+	}
 }
 
 func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt(t *testing.T) {

@@ -11,10 +11,32 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 )
+
+func storeAlone(t *testing.T) (*etcddruid.Store, client.Client) {
+	t.Helper()
+	s := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, druidv1alpha1.AddToScheme} {
+		if err := add(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(etcd).Build()
+	store, err := (&etcddruid.Engine{}).Get(t.Context(), cl, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, cl
+}
 
 func TestTheMembersPodsSayTheMemoryOfEtcdAndWhetherItRanOutSince(t *testing.T) {
 	since := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
@@ -39,7 +61,7 @@ func TestTheMembersPodsSayTheMemoryOfEtcdAndWhetherItRanOutSince(t *testing.T) {
 		"the sidecar killed, etcd still": {limits: []string{"4Gi"}, status: corev1.ContainerStatus{Name: "backup-restore", State: runs, LastTerminationState: ended(137, "OOMKilled", time.Second)}, limit: "4Gi"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			store, c := storeWith(t, druidv1alpha1.BackupSpec{})
+			store, c := storeAlone(t)
 			for i, limit := range row.limits {
 				pod, err := druidtest.MemberPod(t.Context(), c, "team-a", "dev", i)
 				if err != nil {

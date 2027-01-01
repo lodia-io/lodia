@@ -12,7 +12,6 @@ import (
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,7 +32,7 @@ func dryRun(opts []client.ApplyOption) bool {
 func TestAHeldDryRunWithoutAnAnswerIsThePasssErrorAndEndsNoRefusal(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	const name, policy = "unanswered-held", "unanswered-held-etcd-compaction"
+	const name, policy = "unanswered-held", "unanswered-held-etcd"
 	const quorum = "Etcd unanswered-held-etcd has quorum, 1 of 1 members ready"
 	createClass(t, newClass("unanswering-held", "Retain"))
 	heldTenant(t, ns, name, "unanswering-held", nil)
@@ -98,35 +97,25 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if _, err := passOf(t, operatorAt(counting, revision), ns, name); !apistatus.Refused(err) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
-	if n := dryRuns.Load(); n != 5 {
-		t.Errorf("a held pass under a refusal sent %d dry runs, want 5, of the Etcd and of its four NetworkPolicies", n)
+	if n := dryRuns.Load(); n != 2 {
+		t.Errorf("a held pass under a refusal sent %d dry runs, want 2, of the Etcd and of its NetworkPolicy", n)
 	}
-	var tried string
-	for _, policy := range []string{"counted-held-etcd", "counted-held-etcd-compaction", "counted-held-etcd-copy"} {
-		tried += "; a dry run shows that the API server would refuse the next write of NetworkPolicy " + policy + ": " + refused.of(policy)
-	}
-	tried += "; and 1 more"
+	tried := "; a dry run shows that the API server would refuse the next write of NetworkPolicy counted-held-etcd: " + refused.of("counted-held-etcd")
 	if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, tried) {
-		t.Errorf("DatastoreReady is %+v, want every policy's dry run refused", c)
+		t.Errorf("DatastoreReady is %+v, want the policy's dry run refused", c)
 	}
 }
 
 func TestAHeldPassTriesWhatAClassAsksForOnceTheClassHasItsGrant(t *testing.T) {
 	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp, schedule = "waiting-copy", "0 4 * * *"
-	const policy, copied, render = "apply NetworkPolicy waiting-copy-etcd by dry run", "apply Secret waiting-copy-etcd-backup by dry run", "apply Etcd waiting-copy-etcd on certificate generation"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
+	ns := namespace(t)
+	const cp, schedule = "waiting-grant", "0 4 * * *"
+	const policy, render = "apply NetworkPolicy waiting-grant-etcd by dry run", "apply Etcd waiting-grant-etcd on certificate generation"
+	createClass(t, fullClass(cp))
 	heldTenant(t, ns, cp, cp, nil)
 	waitPolicy(t, ns, cp, nil)
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-other", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("other-access")}})
 	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
 		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{DefragmentationSchedule: schedule}
-	})
-	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
-		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
 	refuseUnless(t, ns, "refuse-the-waiting-schedule-in-"+ns, admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcds"}},
 		"object.metadata.namespace != '"+ns+"' || !has(object.spec.etcd.defragmentationSchedule) || object.spec.etcd.defragmentationSchedule != '"+schedule+"'", func() client.Object {
@@ -138,12 +127,12 @@ func TestAHeldPassTriesWhatAClassAsksForOnceTheClassHasItsGrant(t *testing.T) {
 	if _, err := passOf(t, operatorAt(k8s, previousRevision), ns, cp); !apistatus.Refused(err) {
 		t.Fatalf("a granted pass over the refused policy returned %v", err)
 	}
-	if _, err := passOf(t, operatorAt(k8s, revision), ns, cp); err == nil || !strings.Contains(err.Error(), policy) || strings.Contains(err.Error(), copied) || strings.Contains(err.Error(), render) {
-		t.Errorf("a held pass under the refusal returned %v, want the policy's dry run refused, and neither the copy nor the class's fields tried", err)
+	if _, err := passOf(t, operatorAt(k8s, revision), ns, cp); err == nil || !strings.Contains(err.Error(), policy) || strings.Contains(err.Error(), render) {
+		t.Errorf("a held pass under the refusal returned %v, want the policy's dry run refused, and the class's fields not tried", err)
 	}
 	grantClass(t, ns, cp, cp)
-	if _, err := passOf(t, operatorAt(k8s, revision), ns, cp); err == nil || !strings.Contains(err.Error(), policy) || !strings.Contains(err.Error(), copied) || !strings.Contains(err.Error(), render) {
-		t.Errorf("a held pass once the class has its grant returned %v, want the dry runs of the copy and of the class's fields refused, too", err)
+	if _, err := passOf(t, operatorAt(k8s, revision), ns, cp); err == nil || !strings.Contains(err.Error(), policy) || !strings.Contains(err.Error(), render) {
+		t.Errorf("a held pass once the class has its grant returned %v, want the dry run of the class's fields refused, too", err)
 	}
 }
 

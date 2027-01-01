@@ -192,6 +192,10 @@ func (w *walkCertificates) chain(l numberedLeaf) []*x509.Certificate {
 	return out
 }
 
+func (w *walkCertificates) shown(l numberedLeaf) *certs.Certificate {
+	return &certs.Certificate{Cert: w.leaves[l[0]].Cert, Links: w.chain(l)}
+}
+
 func (w *walkCertificates) accepts(roots caNumbers, l numberedLeaf) bool {
 	if l[0] == 0 {
 		return false
@@ -449,7 +453,7 @@ func (w *walkCertificates) write(s clientWalk) *clientStep {
 			t.Streams = [2]bool{true, true}
 		}
 		return &clientStep{fmt.Sprintf("write the bundle: CAs %b, signers %v", bundle.CAs, bundle.Signers.list()), t}
-	case (s.Kubeconfig == (numberedLeaf{}) || !waits && next.signs(told, s.taken() && !s.ClockBehind, now)) && s.Kubeconfig != s.CA.leaf():
+	case (s.Kubeconfig == (numberedLeaf{}) || !waits && !next.stays(w.shown(s.Kubeconfig), told, s.taken() && !s.ClockBehind, now)) && s.Kubeconfig != s.CA.leaf():
 		t := s
 		t.Kubeconfig = s.CA.leaf()
 		t.Astray = s.Astray || !next.signs(told, s.taken(), now)

@@ -16,11 +16,8 @@ The minutes are the whole job's.
 | | | `TestDatastoreOnKind` | etcd moves to new certificates of the same CA. With etcd down, a deletion waits for no API server. |
 | | | `TestAPIServerOnKind`, `TestOperatorFromTheChart` | The operator's pods and a control plane's, all but etcd's, pass Pod Security `restricted`. |
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept [the examples](../../docs/examples/). |
-| `e2e-upgrade` | PR, 10 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
+| `e2e-upgrade` | PR, 10 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. Its `Backup` says `NoBackupStore`, since the class names no store, and the upgrade goes on. |
 | `e2e-ha` | PR, 12 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes, and takes writes again within 10 seconds. Both API servers end before its `Etcd`. |
-| `e2e-restore` | PR, 17 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` without the seal. Another Job finds the source's data in its own snapshots. A tenant restored from it has its source's data and none of its credentials, and passes 16 conformance tests. It runs no controllers and issues no component's credential until the source is gone. |
-| `e2e-restore` | PR's `e2e-snapshots`, 15 | `TestDeletedTenantSnapshots` | A deleted tenant or `Backup` leaves nothing in the bucket, old versions and unfinished uploads included. |
-| | | `TestSnapshotCompaction` | etcd-druid's compaction reaches the bucket through its network policy. |
 | `e2e-maintenance` | PR, 10 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |
 | `e2e-gateway` | PR, 14 | `TestGatewayGate` | **The gateway gate.** Behind a shared Gateway each hostname has one owner, nodes and pods reach the API, and its rollout loses no request. |
 | | | `TestPublicDiscoveryOnKind` | A running tenant's ServiceAccount issuer becomes public without a refused token, and outsiders can verify its tokens. |
@@ -30,14 +27,12 @@ The minutes are the whole job's.
 | `conformance` | `nightly`, 60 | `TestConformance` | On each minor, a tenant with two nodes passes Kubernetes' whole conformance list. Its control plane's idle CPU, idle memory and peak memory are recorded. |
 | `conformance-gateway` | `nightly-gateway`, 52 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
 | `e2e-ha` | `nightly-ha`, 13 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
-| `e2e-upgrade` | `nightly-upgrade`, 13 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
-| `e2e-upgrade-ha` | `nightly-upgrade`, 15 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup`, taken as its class moves to another prefix, is restored by its Job, with a full snapshot in the new place. |
+| `e2e-upgrade` | `nightly-upgrade`, 13 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, past a `Backup` each that says `NoBackupStore`, and the older nodes stay. |
+| `e2e-upgrade-ha` | `nightly-upgrade`, 15 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. |
 | `e2e-maintenance` | `nightly-upgrade`, 11 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
-| `e2e-maintenance` | `nightly-etcd-druid`, 11 | `TestEtcdDruidUpgradeUnderAHeldTenant` | Unless a certificate is renewed, a new etcd-druid changes a tenant's etcd only in its window, once, after the old one is gone. |
-| `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
-| `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
+| `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
-| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating each key and each CA but the tunnel's keeps nodes `Ready` and, internal ones aside, a pod's requests. What the old ones signed is refused, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
+| `e2e-rotation` | `nightly-rotation`, 105 | `TestCARotations` | Rotating any key or CA but the tunnel's keeps nodes `Ready`, joins and, internal ones aside, requests. What the old ones signed or opened ends, [the runbook's](../../docs/runbooks/ca-key.md#when-the-operator-is-down) kubeconfig too. Only rejoined nodes outlive a `Revoke`. |
 
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
@@ -113,7 +108,6 @@ Where to look first:
 Known, and a second run mostly passes:
 
 - **An image did not come:** `objects/events.yaml` or the job's log has the registry's answer, mostly `429 Too Many Requests`.
-- **`nightly-restore`, `mismatched event revision` in the log of `backup-restore`:** an open defect of etcd-backup-restore ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 
 A run may take its target's `E2E_TIMEOUT`, and the job 5 to 15 minutes more, to upload the dump.
 
@@ -141,7 +135,6 @@ For good:
 - **The gateway gate: requests may fail while `apiserver-proxy` is replaced**, since the old proxy takes its open connections along.
 - **`TestPublicDiscoveryOnKind`: a call may get no answer.**
   Only a refused token fails the test.
-- **`nightly-etcd-druid`: etcd-druid may reconcile once more than asked**, from its cache, and change nothing.
 - **The fleet limit: a tenant may take a slot that nobody waits for**, if it is the first, or lost `Ready` while it waited.
 - **G4: the times have a margin.**
   A node turns `Unknown` after 60 seconds without a renewal.
@@ -155,17 +148,10 @@ For good:
 - **`forward` makes a port-forward for each connection**, since client-go ends one, with all that goes through it, at [the first error](https://github.com/kubernetes/client-go/blob/v0.37.1/tools/portforward/portforward.go#L543-L551).
 - **A tenant behind the Gateway is dialed by address, with its hostname as the TLS server name.**
   Nothing on a runner resolves `lodia.test`, and `exec` and `port-forward` [ignore](https://github.com/kubernetes/client-go/blob/v0.37.1/transport/spdy/spdy.go#L39-L54) a configured `Dial`.
-- **Envoy and the S3 store come from `mirror.gcr.io`:** Docker Hub [counts pulls by address](https://docs.docker.com/docker-hub/usage/pulls/), and runners share theirs.
+- **Envoy comes from `mirror.gcr.io`:** Docker Hub [counts pulls by address](https://docs.docker.com/docker-hub/usage/pulls/), and runners share theirs.
 - **G4 gives Envoy's Service `externalTrafficPolicy: Cluster`.**
   The Gateway has the control plane node's address, and [with more nodes](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/cluster/internal/create/actions/kubeadminit/init.go#L124-L126) a taint keeps Envoy off it.
   With Envoy Gateway's default, [`Local`](https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/shared_types.go#L376-L381), nothing would answer there.
 - **G5 tags the second signer `e2e-b`:** ko builds the same image from the same source, and only another name rolls the API server.
-- **`nightly-etcd-druid` pauses etcd-druid's Deployment**, as if mid-rollout, so that only Lodia's wait can hold its request back.
-  It moves the image's tag alone, since both releases' charts have [the same templates](https://github.com/gardener/etcd-druid/compare/v0.39.2...v0.40.1): look again when the version moves.
-- **`nightly-restore` updates a Deployment a hundred times before it deletes the volume.**
-  So the API server has seen revisions that the restored etcd gives out again, and misses what comes at them until it restarts.
-  That has to be Lodia's doing: when it restarts by itself, the test gives up.
-- **The missing delta is the nightly's:** a rehearsal tries a broken set for ten minutes before it gives up.
-- **`TestSnapshotCompaction` takes no `Backup`, and the daily snapshot comes 12 hours later:** either would race with the compaction.
 - **`TestPublicDiscoveryOnKind` makes a connection for each call**, so that every replica meets tokens that another one signed.
 - **hydrophone runs with `--disable-progress-status`:** its report [ends the run](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/pkg/conformance/client/logs.go#L218-L221) when the log has no number of tests yet.

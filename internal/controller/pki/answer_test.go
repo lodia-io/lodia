@@ -111,7 +111,7 @@ func TestATenantRestsAfterThreeRunsAndSendsNothingThen(t *testing.T) {
 			server := k8s.(client.WithWatch)
 			k.r.Client, k.r.Reader = requests.Writes(server), requests.Server(server)
 			templates := k.clock.Now().Add(time.Hour)
-			answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), TemplateTime: templates, RolledOut: templates}, &k.memory)
+			answered := answer(t, k.r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), TemplateTime: templates}, &k.memory)
 			if answered.Answer == nil || answered.Answer.Certificates.Status != metav1.ConditionTrue {
 				t.Fatalf("a tenant at rest has the answer %+v, want CertificatesReady True", answered.Answer)
 			}
@@ -156,11 +156,11 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			reportComponents(t, cp, map[string]any{name: fields})
 		}
 	}
-	held := func(message string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
+	condition := func(kind, reason, message string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			t.Helper()
-			applyStatusAs(t, cp, "test/health", map[string]any{"conditions": []any{map[string]any{
-				"type": lodiav1alpha1.ConditionControllerManagerHeld, "status": "True", "reason": lodiav1alpha1.ReasonHeld, "message": message, "lastTransitionTime": "2026-01-01T00:00:00Z",
+			applyStatusAs(t, cp, "test/"+kind, map[string]any{"conditions": []any{map[string]any{
+				"type": kind, "status": "True", "reason": reason, "message": message, "lastTransitionTime": "2026-01-01T00:00:00Z",
 			}}})
 		}
 	}
@@ -255,8 +255,8 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"the time that the API server restarted for", ofPlain, component("apiServer", map[string]any{"version": "v1.38.1", "restartTime": "2026-01-01T00:00:00Z"}), true},
 		{"the time that the controller manager restarted for", ofPlain, component("controllerManager", map[string]any{"restartTime": "2026-01-01T00:00:00Z"}), true},
 		{"the scheduler", ofPlain, status(map[string]any{"components": map[string]any{"scheduler": map[string]any{"desiredReplicas": 1, "readyReplicas": 1, "restartTime": "2026-01-01T00:00:00Z"}}}), false},
-		{"the hold of the controller manager", ofPlain, held("three nodes are silent"), true},
-		{"what that hold says", ofPlain, held("four nodes are silent"), false},
+		{"the hold of the controller manager", ofPlain, condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld, "three nodes are silent"), true},
+		{"what that hold says", ofPlain, condition(lodiav1alpha1.ConditionControllerManagerHeld, lodiav1alpha1.ReasonHeld, "four nodes are silent"), false},
 		{"the file of encryption keys that the API servers have", ofPlain, encryption(map[string]any{"loaded": "1"}), true},
 		{"the file of encryption keys that a Backup may copy", ofPlain, encryption(map[string]any{"loaded": "1", "complete": "1"}), false},
 		{"a label of the ControlPlane", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -486,6 +486,13 @@ func TestEachDueTimeBringsARunAndAPassBeforeItNone(t *testing.T) {
 			return sinceOn(t, secretOf(t, k.cp, "dev-encryption-config")).Add(time.Hour)
 		}},
 		{"the beginning of a lost cluster CA's grace", clusterKeyLost},
+		{"the end of a certificate of a lost internal CA", func(t *testing.T, k *remembered) time.Time {
+			reissue(t, k.cp, secretOf(t, k.cp, "dev-cakey-front-proxy"), "dev-front-proxy-client", k.clock.Now(), 2*time.Hour, func(*certs.Profile) {})
+			deleteSecrets(t, k.cp, "dev-cakey-front-proxy")
+			newRotation(t, k.cp, "rotate", 0, ofInternalCAs, replacing)
+			k.settle(t)
+			return parseTLS(t, secretOf(t, k.cp, "dev-front-proxy-client")).Cert.NotAfter
+		}},
 		{"the end of a certificate of a lost cluster CA", func(t *testing.T, k *remembered) time.Time {
 			lost := secretOf(t, k.cp, "dev-cakey-cluster")
 			clusterKeyLost(t, k)

@@ -7,12 +7,6 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - namespaces
-  verbs:
-  - get
-- apiGroups:
-  - ""
-  resources:
   - pods
   verbs:
   - list
@@ -21,42 +15,6 @@ rules:
   resources:
   - secrets
   verbs:
-  - create
-  - get
-  - list
-  - patch
-  - watch
-- apiGroups:
-  - apps
-  resources:
-  - statefulsets
-  verbs:
-  - get
-- apiGroups:
-  - batch
-  resources:
-  - jobs
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - watch
-- apiGroups:
-  - coordination.k8s.io
-  resources:
-  - leases
-  verbs:
-  - get
-- apiGroups:
-  - druid.gardener.cloud
-  resources:
-  - etcdcopybackupstasks
-  - etcdopstasks
-  verbs:
-  - create
-  - delete
   - get
   - list
   - watch
@@ -87,13 +45,6 @@ rules:
 - apiGroups:
   - lodia.io
   resources:
-  - backups/finalizers
-  - controlplanes/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - lodia.io
-  resources:
   - backups/status
   - controlplanes/status
   verbs:
@@ -106,9 +57,3 @@ rules:
   - get
   - list
   - watch
-- apiGroups:
-  - lodia.io
-  resources:
-  - datastoreclasses
-  verbs:
-  - get
