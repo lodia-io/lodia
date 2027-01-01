@@ -753,12 +753,16 @@ func TestWaitEtcdRunsItsCommandWithTheBundlesThatItsPodAsksForOrLaterOnes(t *tes
 	for name, c := range map[string]struct{ client, etcd, waits string }{
 		"an older etcd CA":     {clientAsked, "2026-12-29T10:59:59Z", "the kubelet has yet to bring the --etcd-cafile of 2026-12-29T11:00:00Z, and the one here is of 2026-12-29T10:59:59Z"},
 		"an older client CA":   {"2026-12-30T08:59:59Z", etcdAsked, "the kubelet has yet to bring the --client-ca-file of 2026-12-30T09:00:00Z, and the one here is of 2026-12-30T08:59:59Z"},
+		"no time beside a CA":  {"", etcdAsked, "restart-time: no such file or directory"},
 		"the ones asked for":   {clientAsked, etcdAsked, ""},
 		"later ones than that": {"2027-01-01T00:00:00Z", "2027-01-01T00:00:00Z", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), volumewatch.TimeFile: []byte(c.etcd)})
-			clients := writeDir(t, map[string][]byte{"ca.crt": anyCA(t), volumewatch.TimeFile: []byte(c.client)})
+			clients := writeDir(t, map[string][]byte{"ca.crt": anyCA(t)})
+			if c.client != "" {
+				bring(t, clients, c.client)
+			}
 			command := []string{"sh", "--client-ca-file=" + filepath.Join(clients, "ca.crt"), "--etcd-cafile=" + filepath.Join(dir, "ca.crt"), "--etcd-servers=" + etcd.URL}
 			log, ran := waiting(t, append([]string{"wait-etcd"}, command...)...)
 			if c.waits != "" {
