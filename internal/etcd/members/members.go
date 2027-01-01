@@ -49,7 +49,7 @@ const (
 // Reconciler reads from the cache of its Client, so that a tenant at rest costs the API server nothing.
 type Reconciler struct {
 	client.Client
-	// Reader is live, and is asked right before a pod is deleted and nowhere else.
+	// Reader is live, and is asked right before a pod is deleted or told to go and nowhere else.
 	Reader client.Reader
 	Record *consistency.Record
 	Etcd   *etcd.Client
@@ -203,6 +203,11 @@ func (r *Reconciler) make(ctx context.Context, read *reading, c change) error {
 		log.Info("the record of the etcd cluster changes", "formed", c.records.Formed, "seeding", c.records.Seeding)
 		return r.record(ctx, read, c.records)
 	case writeWord:
+		if c.word.Go {
+			if stands, err := r.stillStarts(ctx, read); err != nil || !stands {
+				return err
+			}
+		}
 		log.Info("the etcd member gets a word", "word", c.word)
 		text, err := etcdpage.WriteWord(c.word)
 		if err != nil {
@@ -229,14 +234,28 @@ func (r *Reconciler) stillReplaceable(ctx context.Context, read *reading) (bool,
 	live := *read
 	live.set, live.claim = &appsv1.StatefulSet{}, &corev1.PersistentVolumeClaim{}
 	for _, each := range []struct{ cached, live client.Object }{{read.set, live.set}, {read.claim, live.claim}} {
-		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(each.cached), each.live); err != nil {
-			return false, client.IgnoreNotFound(err)
-		}
-		if each.live.GetUID() != each.cached.GetUID() {
-			return false, nil
+		if stands, err := r.stands(ctx, each.cached, each.live); err != nil || !stands {
+			return false, err
 		}
 	}
 	return live.replaceable(), nil
+}
+
+// stillStarts asks the API server, since by an older copy of the start the pod would begin the cluster of a word that is no longer the newest.
+func (r *Reconciler) stillStarts(ctx context.Context, read *reading) (bool, error) {
+	live := &appsv1.StatefulSet{}
+	if stands, err := r.stands(ctx, read.set, live); err != nil || !stands {
+		return false, err
+	}
+	return live.Annotations[lodiav1alpha1.EtcdSeedingAnnotation] == read.set.Annotations[lodiav1alpha1.EtcdSeedingAnnotation], nil
+}
+
+// stands reads live the object that the cache has, and says whether it is the same one.
+func (r *Reconciler) stands(ctx context.Context, cached, live client.Object) (bool, error) {
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(cached), live); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return live.GetUID() == cached.GetUID(), nil
 }
 
 // record writes the records and what the members say in one patch, which names the version that was read.

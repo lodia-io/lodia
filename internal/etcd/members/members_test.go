@@ -372,6 +372,8 @@ func TestTheStandInMakesNoPodOnAClaimThatIsBeingDeleted(t *testing.T) {
 func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
+	asked := &testenv.Requests{}
+	n.members.Reader = asked.Server(env.Client)
 	sent := n.until("the member serves", n.serves)
 	dialed, err := n.members.Etcd.Connect(t.Context(), "dev", n.set(), n.pod())
 	if err != nil {
@@ -403,6 +405,9 @@ func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
 	pod := slices.DeleteFunc(sent, func(request string) bool { return request != "patch Pod dev-etcd-0" })
 	if len(pod) != 3 {
 		t.Errorf("the pod was patched %d times, want the word, go and its removal", len(pod))
+	}
+	if live := asked.Take(); !slices.Equal(live, []string{"get StatefulSet dev-etcd"}) {
+		t.Errorf("the birth reads %q past the cache, want the StatefulSet once", live)
 	}
 }
 
@@ -1206,6 +1211,98 @@ func TestAClusterWhoseRecordIsOnItsWayDoesNotBeginAgainOnceItsVolumeIsEmptied(t 
 	if started := n.records().Says.Started; started.Word == first || started.Word == second {
 		t.Errorf("the etcd of the word %s serves, and the volume was emptied after its cluster %s had begun", started.Word, started.Cluster)
 	}
+}
+
+func (n *tenant) untilGoIsOnRecord(words int) {
+	n.t.Helper()
+	n.until(fmt.Sprintf("the record says go for the word %d", words), func() bool {
+		start := n.records().Seeding
+		return start != nil && len(start.Words) == words && start.Go != ""
+	})
+}
+
+func TestNoWordGetsItsGoWhereOnlyTheCacheShowsItsStart(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilGoIsOnRecord(1)
+	shows := func(change func(*appsv1.StatefulSet, *etcd.Records)) client.Reader {
+		set, records := n.set(), n.records()
+		change(set, &records)
+		if err := records.Write(set); err != nil {
+			t.Fatal(err)
+		}
+		return &stale{Client: env.Client, shows: set}
+	}
+	fails := func(with error) client.Reader {
+		return interceptor.NewClient(env.Client, interceptor.Funcs{
+			Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return with
+			},
+		})
+	}
+	for name, live := range map[string]client.Reader{
+		"another word is the newest":   shows(func(_ *appsv1.StatefulSet, r *etcd.Records) { r.Seeding.Words = append(r.Seeding.Words, "another") }),
+		"another pod is told to go":    shows(func(_ *appsv1.StatefulSet, r *etcd.Records) { r.Seeding.Go = "another" }),
+		"no pod is told to go":         shows(func(_ *appsv1.StatefulSet, r *etcd.Records) { r.Seeding.Go = "" }),
+		"the start has ended":          shows(func(_ *appsv1.StatefulSet, r *etcd.Records) { r.Seeding = nil }),
+		"the StatefulSet is another":   shows(func(set *appsv1.StatefulSet, _ *etcd.Records) { set.UID = "another" }),
+		"the StatefulSet is not there": fails(apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, "dev-etcd")),
+	} {
+		n.members.Reader = live
+		if result, sent := n.pass(); len(sent) != 0 || result.RequeueAfter != time.Second {
+			t.Fatalf("%s: the pass sends %q and comes again after %s, and the word is %+v", name, sent, result.RequeueAfter, n.word())
+		}
+	}
+	refused := errors.New("the API server is away")
+	n.members.Reader = fails(refused)
+	n.sent.Take()
+	_, err := n.members.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+	if sent := n.sent.Take(); !errors.Is(err, refused) || len(sent) != 0 {
+		t.Errorf("without an answer the pass sends %q and ends with %v", sent, err)
+	}
+	n.members.Reader = env.Client
+	if _, sent := n.pass(); !slices.Equal(sent, []string{"patch Pod dev-etcd-0"}) || !n.word().Go {
+		t.Errorf("while the start stands the pass sends %q, and the word is %+v", sent, n.word())
+	}
+}
+
+func TestAnOperatorWithAnOlderStartBeginsNoClusterBesideTheOneThatGoesOnRecord(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGoBy(1)
+	n.untilRuns()
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	n.untilGoIsOnRecord(2)
+	before, words := n.set(), n.records().Seeding.Words
+	n.puts(words[0])
+	n.untilThePage("the first word has been obeyed", func(page *etcdpage.Page) bool {
+		return page.State == etcdpage.StateNoData && page.Word == words[0]
+	})
+	n.untilToldToGoBy(3)
+	lands := n.anotherSendsTheRecord()
+
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	n.puts(words[1])
+	n.untilThePage("the second word is tried", func(page *etcdpage.Page) bool {
+		return page.State == etcdpage.StateTried && page.Word == words[1]
+	})
+	behind := &members.Reconciler{Client: &stale{Client: env.Client, shows: before}, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
+	if _, err := behind.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)}); err != nil {
+		t.Fatal(err)
+	}
+	lands()
+	formed := n.records().Formed
+	if formed == nil {
+		t.Fatal("the record of the third word's cluster was refused")
+	}
+	n.until("the data is awaited", func() bool {
+		if answers := n.records().Says.Cluster; answers != nil && *answers != formed.Cluster {
+			t.Fatalf("the cluster %s is on record, and %s has begun: %s", formed.Cluster, answers, n.waits())
+		}
+		return strings.Contains(n.waits(), "holds no data of the etcd cluster "+formed.Cluster.String())
+	})
 }
 
 func TestARollLeavesThePodOfAClaimThatIsMarkedForDeletion(t *testing.T) {
