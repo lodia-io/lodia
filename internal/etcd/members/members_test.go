@@ -821,6 +821,11 @@ func TestARollLeavesThePodOfAClaimThatIsMarkedForDeletion(t *testing.T) {
 	n.bears()
 	pod := n.pod().UID
 	n.marksTheClaim()
+	n.passes(1)
+	const marked = "PersistentVolumeClaim data-dev-etcd-0 is marked for deletion"
+	if waits := n.waits(); !strings.Contains(waits, marked) {
+		t.Errorf("under a member that serves it waits for %q", waits)
+	}
 	n.buildsANewerTemplate()
 	n.passes(3)
 	n.after(time.Hour)
@@ -828,8 +833,8 @@ func TestARollLeavesThePodOfAClaimThatIsMarkedForDeletion(t *testing.T) {
 	if n.pod().UID != pod || !n.pod().DeletionTimestamp.IsZero() {
 		t.Error("the pod is replaced")
 	}
-	if waits := n.waits(); !strings.Contains(waits, "PersistentVolumeClaim data-dev-etcd-0 is marked for deletion") {
-		t.Errorf("it waits for %q", waits)
+	if waits := n.waits(); !strings.Contains(waits, marked) {
+		t.Errorf("under one of an older template it waits for %q", waits)
 	}
 }
 

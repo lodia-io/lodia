@@ -112,8 +112,8 @@ func waits(r *reading, records etcd.Records) string {
 	switch {
 	case r.pod == nil:
 		return fmt.Sprintf("%s has no %s yet", set, pod)
-	case r.older() && r.claimEnds():
-		return fmt.Sprintf("%s stays on its older template: %s is marked for deletion, and its data goes with the pod; save the data before the pod ends", pod, claim)
+	case r.claimEnds():
+		return fmt.Sprintf("%s is marked for deletion, and its data goes with %s: save the data before the pod ends", claim, pod)
 	case cluster != nil && formed != nil && formed.Cluster == *cluster:
 		if r.wanted > 1 {
 			return fmt.Sprintf("%s is to have %d members, and this version of Lodia runs one", set, r.wanted)

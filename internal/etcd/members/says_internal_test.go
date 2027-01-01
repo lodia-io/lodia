@@ -70,12 +70,16 @@ func TestAMemberThatDoesNotServeSaysWhy(t *testing.T) {
 }
 
 func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
+	const marked = "PersistentVolumeClaim data-dev-etcd-0 is marked for deletion, and its data goes with Pod dev-etcd-0: save the data before the pod ends"
 	unlisted := func(r *reading) { r.answer.NotListed = errors.New("timed out") }
 	for _, c := range []struct {
 		name string
 		read *reading
 		want string
 	}{
+		{"the claim of a member that serves ends", member(formed, answers(other), claimEnds), marked},
+		{"the claim of a member that answers for itself alone ends", member(formed, answers(other), forItselfAlone, claimEnds), marked},
+		{"the claim of a pod of an older template ends", member(formed, answers(other), older, claimEnds), marked},
 		{"the cluster on record answers", member(formed, answers(other)), ""},
 		{"it lists no members", member(noBirth, answers(other), unlisted), "the etcd cluster 00000000000000a5 goes on record once Pod dev-etcd-0 lists its members: timed out"},
 		{"no word of the start makes it", member(start("this pod", first), answers(other)), "Pod dev-etcd-0 serves the etcd cluster 00000000000000a5, which the start on record does not make: look where the data on PersistentVolumeClaim data-dev-etcd-0 comes from"},
