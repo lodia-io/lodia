@@ -591,7 +591,7 @@ func TestTheWordThatMadeTheDataIsNotedThoughItsFileHasAnotherByThen(t *testing.T
 	m.stop()
 	m.remove(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile))
 	h := m.helper()
-	l := h.look(t.Context())
+	l := h.look(soon(t))
 	if l == nil {
 		t.Fatalf("no etcd starts beside the word of its data: the page says %+v", h.current())
 	}

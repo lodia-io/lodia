@@ -134,6 +134,13 @@ func lacking(files map[string]string, dirs ...string) map[string]string {
 	return out
 }
 
+func soon(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 	t.Parallel()
 	const (
@@ -264,7 +271,7 @@ func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 			}
 
 			h := m.helper()
-			l, page := h.look(t.Context()), h.current()
+			l, page := h.look(soon(t)), h.current()
 			if after := sums(t, m.claim); !maps.Equal(after, want) {
 				t.Errorf("the claim held\n%v\nand holds\n%v\nwant it %s", before, after, c.claim)
 			}
@@ -283,7 +290,7 @@ func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 			}
 
 			h = m.helper()
-			if l, again := h.look(t.Context()), h.current(); l != nil || again.State != page.State {
+			if l, again := h.look(soon(t)), h.current(); l != nil || again.State != page.State {
 				t.Errorf("once more etcd is to start with %+v, and the page says %+v, want %s again", l, again, page.State)
 			}
 			if after := sums(t, m.claim); !maps.Equal(after, want) {
@@ -329,7 +336,7 @@ func TestAMemberThatCannotSetAsideOrDeleteStartsNoEtcd(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 			h := m.helper()
-			if l, page := h.look(t.Context()), h.current(); l != nil || page.State != etcdpage.StateFailed || !strings.Contains(page.Failed, "permission denied") || page.Waits != "the volume to be writable" {
+			if l, page := h.look(soon(t)), h.current(); l != nil || page.State != etcdpage.StateFailed || !strings.Contains(page.Failed, "permission denied") || page.Waits != "the volume to be writable" {
 				t.Errorf("etcd is to start with %+v, and the page says %+v, want what could not be done", l, page)
 			}
 		})
@@ -355,7 +362,7 @@ func TestTheFirstAnswerCountsWhateverTheOthersDo(t *testing.T) {
 				return lists(inLog, all.listed(0, another, "cp-etcd-0", false))(ctx)
 			})
 			h, asked := m.helper(), time.Now()
-			h.look(t.Context())
+			h.look(soon(t))
 			if page, took := h.current(), time.Since(asked); page.State != etcdpage.StateDataLost || took > 10*time.Second {
 				t.Errorf("after %s the page says %+v, want DataLost by the answer that came", took, page)
 			}
@@ -385,14 +392,12 @@ func TestAPortThatAcceptsIsAskedThreeTimesBeforeItCountsAsSilent(t *testing.T) {
 			}
 			all.answer(t, 1, c.with)
 			h := m.helper()
-			ctx, cancel := context.WithTimeout(t.Context(), within)
-			defer cancel()
 			for i := range 2 {
-				if l, page := h.look(ctx), h.current(); l != nil || page.State != "" || page.Waits == "" {
+				if l, page := h.look(soon(t)), h.current(); l != nil || page.State != "" || page.Waits == "" {
 					t.Fatalf("at the look %d etcd is to start with %+v, and the page says %+v, want no decision", i+1, l, page)
 				}
 			}
-			l, page := h.look(ctx), h.current()
+			l, page := h.look(soon(t)), h.current()
 			if c.data != (l != nil) || !c.data && page.State != etcdpage.StateNoData {
 				t.Errorf("at the third look etcd is to start with %+v, and the page says %+v, want no answer to count", l, page)
 			}
@@ -408,7 +413,7 @@ func TestAMemberThatCannotBeReachedIsNoAnswer(t *testing.T) {
 			m := memberOn(t, "127.0.0.1", sleeps, "")
 			m.cfg.Members = m.client + "," + other
 			h, asked := m.helper(), time.Now()
-			if h.look(t.Context()); h.current().State != etcdpage.StateNoData || time.Since(asked) > 3*time.Second {
+			if h.look(soon(t)); h.current().State != etcdpage.StateNoData || time.Since(asked) > 3*time.Second {
 				t.Errorf("after %s the page says %+v, want NoData at the first look", time.Since(asked), h.current())
 			}
 		})
@@ -424,7 +429,7 @@ func TestSilenceTakesBackNothingThatTheClusterSaid(t *testing.T) {
 	says := func(why string, state etcdpage.State, word string) {
 		t.Helper()
 		for range 4 {
-			if l, page := h.look(t.Context()), h.current(); l != nil || page.State != state || page.Word != word || (state == etcdpage.StateFailed) != (page.Failed != "") {
+			if l, page := h.look(soon(t)), h.current(); l != nil || page.State != state || page.Word != word || (state == etcdpage.StateFailed) != (page.Failed != "") {
 				t.Errorf("%s: etcd is to start with %+v, and the page says %+v, want %q", why, l, page, state)
 			}
 		}
@@ -446,7 +451,7 @@ func TestSilenceTakesBackNothingThatTheClusterSaid(t *testing.T) {
 	m.unchanged(before)
 
 	all.answer(t, 1, lists(inLog, all.listed(0, mine, "cp-etcd-0", false)))
-	if h.look(t.Context()) == nil {
+	if h.look(soon(t)) == nil {
 		t.Errorf("the page says %+v, want etcd to start on data that is the listed member's", h.current())
 	}
 }
@@ -471,7 +476,7 @@ func TestAnAnswerBeginsTheCountOfSilentLooksAnew(t *testing.T) {
 	all.answer(t, 1, func(ctx context.Context) (*etcdserverpb.MemberListResponse, error) { return looks[at.Load()].with(ctx) })
 	for i, look := range looks {
 		at.Store(int32(i))
-		if h.look(t.Context()); h.current().State != look.state {
+		if h.look(soon(t)); h.current().State != look.state {
 			t.Errorf("at the look %d the page says %+v, want %q", i+1, h.current(), look.state)
 		}
 	}
@@ -482,7 +487,7 @@ func TestAHelperThatIsToldToEndWhileItAsksDecidesNothing(t *testing.T) {
 	all := newTenant(t, "127.0.0.1")
 	m := all.member(t, 0, sleeps, "")
 	m.times.list = time.Minute
-	told, tell := context.WithCancel(t.Context())
+	told, tell := context.WithCancel(soon(t))
 	all.answer(t, 1, func(ctx context.Context) (*etcdserverpb.MemberListResponse, error) {
 		tell()
 		return hangs(ctx)
