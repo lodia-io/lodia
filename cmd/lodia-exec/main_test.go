@@ -1096,6 +1096,26 @@ func TestWaitEtcdSaysOnceWhyEachMemberHoldsItBackAndEndsOnceItIsTold(t *testing.
 	}
 }
 
+func TestAnAnswerLeavesNoCauseOfAMemberThatItInterrupted(t *testing.T) {
+	log, ran := inFakeTime(t, time.Hour, func(t *testing.T) map[string]dial {
+		slower := func() dial {
+			voter := reading(t, answering)
+			return func(ctx context.Context) (net.Conn, error) {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Millisecond):
+					return voter(ctx)
+				}
+			}
+		}
+		return map[string]dial{"a": reading(t, answering), "b": slower(), "c": slower()}
+	})
+	if len(ran) != 1 || strings.Contains(log, "waiting") {
+		t.Errorf("wait-etcd ran its command after %s beside three members that answer, want it once and no cause of any: %s", ran, log)
+	}
+}
+
 func TestACommandRunsOnlyOnceEveryTryHasEnded(t *testing.T) {
 	ended := false
 	execute = func(string, []string, []string) error {
