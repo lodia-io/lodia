@@ -28,6 +28,7 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -881,6 +882,28 @@ func TestARecordThatCannotBeReadStopsThePass(t *testing.T) {
 				t.Errorf("the pass sends %q and ends with %v", sent, err)
 			}
 		})
+	}
+}
+
+func TestAnObjectThatCannotBeReadStopsThePass(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	refused := errors.New("the cache is closed")
+	for _, kind := range []client.Object{&appsv1.StatefulSet{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}} {
+		n.members.Client = interceptor.NewClient(n.sent.Writes(env.Client), interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if reflect.TypeOf(obj) == reflect.TypeOf(kind) {
+					return refused
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		n.sent.Take()
+		_, err := n.members.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+		if sent := n.sent.Take(); !errors.Is(err, refused) || len(sent) != 0 {
+			t.Errorf("without the %T the pass sends %q and ends with %v", kind, sent, err)
+		}
 	}
 }
 

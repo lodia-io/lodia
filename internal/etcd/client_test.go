@@ -5,6 +5,7 @@ package etcd_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,14 +13,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"go.lodia.io/lodia/internal/contract"
@@ -164,6 +168,84 @@ func TestAMemberThatRefusesConnectionsIsGivenUpAtOnceWithTheCause(t *testing.T) 
 	answer, err := members.Ask(t.Context(), "dev", rendered(t, inputs(1)), podAt("10.244.0.1"))
 	if answer != nil || err == nil || !strings.Contains(err.Error(), "connection refused") || time.Since(began) > 2*time.Second {
 		t.Errorf("after %s it answers %+v, %v", time.Since(began), answer, err)
+	}
+}
+
+type waitsForever struct{ client.Reader }
+
+func (waitsForever) Get(ctx context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestWhatNeverAnswersIsGivenUpWithinTenSeconds(t *testing.T) {
+	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
+	for name, ask := range map[string]func(context.Context) error{
+		"the helper": func(ctx context.Context) error {
+			conn, other := net.Pipe()
+			defer func() { _ = other.Close() }()
+			_, err := (&etcd.Client{Dial: func(context.Context, string, string) (net.Conn, error) { return conn, nil }}).Page(ctx, pod)
+			return err
+		},
+		"the API server, asked for a Secret": func(ctx context.Context) error {
+			_, err := (&etcd.Client{Secrets: waitsForever{}}).Ask(ctx, "dev", set, pod)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				if err := ask(t.Context()); !errors.Is(err, context.DeadlineExceeded) || time.Since(began) > 10*time.Second {
+					t.Errorf("after %s it ends with %v", time.Since(began), err)
+				}
+			})
+		})
+	}
+}
+
+type counted struct {
+	net.Conn
+	closed func()
+}
+
+func (c counted) Close() error {
+	c.closed()
+	return c.Conn.Close()
+}
+
+func TestNoConnectionOutlivesTheQuestionThatItWasMadeFor(t *testing.T) {
+	t.Parallel()
+	members, files := signedIn(t)
+	member := testetcd.StartEngine(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
+	helper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"pod":"pod-1","state":"Runs","understands":1}`))
+	}))
+	defer helper.Close()
+	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
+	for _, c := range []struct {
+		name, url string
+		ask       func() error
+	}{
+		{"the helper", helper.URL, func() error { _, err := members.Page(t.Context(), pod); return err }},
+		{"etcd", member.ClientURL, func() error { _, err := members.Ask(t.Context(), "dev", set, pod); return err }},
+	} {
+		var made, closed atomic.Int32
+		members.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := to(c.url)(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			made.Add(1)
+			return counted{conn, sync.OnceFunc(func() { closed.Add(1) })}, nil
+		}
+		if err := c.ask(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); made.Load() != closed.Load(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("five seconds after %s has answered %d of %d connections to it are open", c.name, made.Load()-closed.Load(), made.Load())
+			}
+		}
 	}
 }
 

@@ -269,6 +269,7 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a formed tenant whose volume shows nothing", member(formed, page(etcdpage.StateNoData, "")), time.Hour},
 		{"a tenant that was born and whose volume shows nothing", member(born, page(etcdpage.StateNoData, "")), time.Hour},
 		{"a StatefulSet without a birth", member(noBirth, page(etcdpage.StateNoData, "")), time.Hour},
+		{"a word while another cluster than the one on record answers", member(formed, answers(makes(first)), carries), time.Hour},
 		{"a start beside a cluster on record", member(formed, start("", first), page(etcdpage.StateNoData, "")), 0},
 
 		{"a pod whose claim ends, and the cluster answers", member(formed, answers(other), older, claimEnds), time.Hour},

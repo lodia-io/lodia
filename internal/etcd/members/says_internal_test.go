@@ -6,6 +6,7 @@ package members
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -66,6 +67,15 @@ func TestAMemberThatDoesNotServeSaysWhy(t *testing.T) {
 		if got := unserved(c.read); got != c.want {
 			t.Errorf("%s: it says %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestAnEtcdThatAnswersForItselfAloneDoesNotServeAndItsAlarmsAreTold(t *testing.T) {
+	r := member(formed, answers(other), forItselfAlone)
+	r.answer.Alarms = []string{"CORRUPT", "NOSPACE"}
+	said := say(r, r.records)
+	if said.Members[0].Serves || !slices.Equal(said.Alarms, r.answer.Alarms) {
+		t.Errorf("it says %+v, of an etcd that answers %+v", said, r.answer)
 	}
 }
 

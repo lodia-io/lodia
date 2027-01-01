@@ -5,6 +5,7 @@ package members_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -38,7 +40,7 @@ func (c counting) RoundTrip(request *http.Request) (*http.Response, error) {
 	return c.next.RoundTrip(request)
 }
 
-func TestAManagersPassesEndABirthAndThenSendTheAPIServerNothing(t *testing.T) {
+func TestAManagerEndsABirthThenSendsTheAPIServerNothingAndWakesForThePodAndTheStatefulSet(t *testing.T) {
 	n := newTenant(t)
 	mgr, err := ctrl.NewManager(env.Admin(), ctrl.Options{
 		Scheme: env.Scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: new(true)},
@@ -115,4 +117,27 @@ func TestAManagersPassesEndABirthAndThenSendTheAPIServerNothing(t *testing.T) {
 	if sent.Load() != 0 {
 		t.Errorf("ten passes of a tenant at rest send %d requests", sent.Load())
 	}
+
+	const longerThanAPassAfterAChange = 2 * time.Second
+	time.Sleep(longerThanAPassAfterAChange)
+	pod := n.pod()
+	metav1.SetMetaDataAnnotation(&pod.ObjectMeta, lodiav1alpha1.EtcdStartAnnotation, `{"id":"stray","from":"empty"}`)
+	if err := env.Client.Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	testenv.EventuallyWithin(t, 20*time.Second, func() error {
+		if word := n.word(); word != nil {
+			return fmt.Errorf("its pod wakes no pass: it carries the word %s", word.ID)
+		}
+		return nil
+	})
+	time.Sleep(longerThanAPassAfterAChange)
+	n.buildsANewerTemplate()
+	testenv.EventuallyWithin(t, 20*time.Second, func() error {
+		n.run()
+		if n.pod().UID == pod.UID {
+			return errors.New("its StatefulSet wakes no pass: the pod of the older template stands")
+		}
+		return nil
+	})
 }
