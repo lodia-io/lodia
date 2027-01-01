@@ -204,6 +204,9 @@ func (s *StandIn) Pass(ctx context.Context, key types.NamespacedName) error {
 		if err != nil {
 			return err
 		}
+		if stands == nil {
+			continue
+		}
 		if err := s.run(ctx, stands); err != nil {
 			return err
 		}
@@ -243,7 +246,8 @@ func revisionOf(set *appsv1.StatefulSet) (string, error) {
 	return fmt.Sprintf("%s-%08x", set.Name, sum.Sum32()), nil
 }
 
-// stands is the pod of an ordinal, made with its claims where there is none.
+// stands is the pod of an ordinal, made with its claims where there is none, and nil while one of these is being deleted
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/statefulset/stateful_pod_control.go#L381-L405).
 func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision string, ordinal int) (*corev1.Pod, error) {
 	name := set.Name + "-" + strconv.Itoa(ordinal)
 	found := &corev1.Pod{}
@@ -258,10 +262,17 @@ func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision 
 	made.Labels[appsv1.StatefulSetPodNameLabel] = name
 	made.Spec.Hostname, made.Spec.Subdomain, made.Spec.NodeName = name, set.Spec.ServiceName, "node-1"
 	for _, template := range set.Spec.VolumeClaimTemplates {
-		claim := template.DeepCopy()
+		claim, stored := template.DeepCopy(), &corev1.PersistentVolumeClaim{}
 		claim.Name, claim.Namespace = template.Name+"-"+name, set.Namespace
-		if err := s.c.Create(ctx, claim); err != nil && !apierrors.IsAlreadyExists(err) {
+		switch err := s.c.Get(ctx, client.ObjectKeyFromObject(claim), stored); {
+		case apierrors.IsNotFound(err):
+			if err := s.c.Create(ctx, claim); err != nil {
+				return nil, err
+			}
+		case err != nil:
 			return nil, err
+		case !stored.DeletionTimestamp.IsZero():
+			return nil, nil
 		}
 		made.Spec.Volumes = append(made.Spec.Volumes, corev1.Volume{Name: template.Name, VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name},

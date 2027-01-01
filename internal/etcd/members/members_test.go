@@ -333,6 +333,37 @@ func (n *tenant) buildsANewerTemplate() {
 	n.build()
 }
 
+func (n *tenant) marksTheClaim() {
+	n.t.Helper()
+	if err := env.Client.Delete(n.t.Context(), n.claim()); err != nil {
+		n.t.Fatal(err)
+	}
+	if n.claim().DeletionTimestamp.IsZero() {
+		n.t.Fatal("the claim is not marked for deletion")
+	}
+}
+
+func TestTheStandInMakesNoPodOnAClaimThatIsBeingDeleted(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.run()
+	n.marksTheClaim()
+	n.replace()
+	n.run()
+	claim := n.claim()
+	if pod := n.pod(); pod.UID != "" {
+		t.Errorf("the pod %s stands on the claim that ends since %s", pod.UID, claim.DeletionTimestamp)
+	}
+	claim.Finalizers = nil
+	if err := env.Client.Update(t.Context(), claim); err != nil {
+		t.Fatal(err)
+	}
+	n.run()
+	if n.claim().UID == claim.UID || n.pod().UID == "" {
+		t.Errorf("once the claim is gone the next is %s, was %s, and its pod %q", n.claim().UID, claim.UID, n.pod().UID)
+	}
+}
+
 func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
@@ -746,12 +777,7 @@ func TestARollLeavesThePodOfAClaimThatIsMarkedForDeletion(t *testing.T) {
 	n := newTenant(t)
 	n.bears()
 	pod := n.pod().UID
-	if err := env.Client.Delete(t.Context(), n.claim()); err != nil {
-		t.Fatal(err)
-	}
-	if n.claim().DeletionTimestamp.IsZero() {
-		t.Fatal("the claim is not marked")
-	}
+	n.marksTheClaim()
 	n.buildsANewerTemplate()
 	n.passes(3)
 	n.after(time.Hour)
