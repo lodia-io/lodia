@@ -6,6 +6,7 @@ description: "Rotate the CAs and keys of a hosted Kubernetes cluster once a year
 
 Age breaks nothing: Lodia's CAs live for thirty years.
 But whoever has an old [copy of the keys](../operate/ca-keys.md) has the cluster, and a rotation once a year ends each copy that you have lost sight of.
+Only the old encryption key in it [still opens the old snapshots](rotate-credentials.md#everything-leaked).
 
 It locks nobody out who can read the Secrets today.
 If you suspect that, go by [Everything leaked](rotate-credentials.md#everything-leaked).
@@ -14,6 +15,7 @@ If you suspect that, go by [Everything leaked](rotate-credentials.md#everything-
 
 Nodes, pods and people notice nothing of these six.
 Only a single etcd restarts, twice, and takes the API with it for about 20 seconds each time.
+But a Prometheus with a [copy of etcd's client certificate](../operate/monitor.md#etcds-own-metrics), or an extension API server with a [CA file of its own](rotate-front-proxy-ca.md), needs the new one each time.
 
 ```yaml
 apiVersion: v1
@@ -101,8 +103,14 @@ To begin the first round now:
 kubectl -n team-a create job prod-eu-yearly-first --from=cronjob/prod-eu-yearly
 ```
 
+No alert speaks of a round that did not begin, so look at it a day later:
+
+```sh
+kubectl -n team-a get credentialrotations --sort-by=.metadata.creationTimestamp | grep yearly-
+```
+
+All six are there then, and 31 days after the start each is `Completed`.
 The daily copy has to go on meanwhile, since each round makes new keys.
-The last rotation, of the kubelet signer, is `Completed` after 30 days.
 
 ## From Git, and for many clusters
 

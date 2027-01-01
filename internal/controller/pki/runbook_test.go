@@ -5,6 +5,7 @@ package pki_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"maps"
 	"os"
@@ -20,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -436,6 +438,17 @@ func TestTheYearlyRoundMayAskForItsRotationsAndForNothingElse(t *testing.T) {
 	slices.Sort(credentials)
 	if want := []string{"ClientCA", "EncryptionKey", "EtcdCA", "FrontProxyCA", "KubeconfigRequestCA", "KubeletSigner"}; !slices.Equal(credentials, want) {
 		t.Errorf("the round asks for %v, want %v", credentials, want)
+	}
+	run(strings.TrimSpace(pageBlocks(t, cp, "guides/rotate-yearly.md", "What a CronJob can do", "sh")[1]) + " > round.txt\n")
+	if listed, err := os.ReadFile(filepath.Join(dir, "round.txt")); err != nil || strings.Count(string(listed), "\n") != len(made.Items) {
+		t.Errorf("of the %d objects of the round the page's command shows %v:\n%s", len(made.Items), err, listed)
+	}
+	byNobody := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: "by-nobody", Namespace: cp.Namespace}, Spec: made.Items[0].Spec}
+	byNobody.Spec.RequestedBy = "nobody"
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		return k8s.Create(ctx, byNobody.DeepCopy(), client.DryRunAll) != nil, nil
+	}); err != nil {
+		t.Fatalf("the policy is not in force: %v", err)
 	}
 	for _, may := range []string{
 		strings.ReplaceAll(create, "rotations.yaml", "another.yaml"),
