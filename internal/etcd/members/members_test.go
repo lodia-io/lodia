@@ -1,0 +1,1285 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package members_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr/funcr"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	clocktesting "k8s.io/utils/clock/testing"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
+	"go.lodia.io/lodia/internal/etcd/members"
+	"go.lodia.io/lodia/internal/etcdpage"
+	"go.lodia.io/lodia/internal/objectwrite"
+	"go.lodia.io/lodia/internal/testenv"
+)
+
+var (
+	env    *testenv.Env
+	helper string
+)
+
+func TestMain(m *testing.M) {
+	testenv.SkipUnlessAvailable("the tests of the etcd members' controller")
+	env = testenv.Start(testenv.Options{Scheme: testenv.Scheme()})
+	dir, err := os.MkdirTemp("", "lodia-etcd-")
+	if err != nil {
+		env.Fatal("make a directory for lodia-etcd", err)
+	}
+	if err := etcdtest.Build(dir); err != nil {
+		env.Fatal("the helper", err)
+	}
+	helper = dir
+	code := env.Finish(m.Run())
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	os.Exit(code)
+}
+
+type tenant struct {
+	t       *testing.T
+	in      etcd.Inputs
+	change  func(*appsv1.StatefulSet)
+	kubelet *etcdtest.StandIn
+	members *members.Reconciler
+	clock   *clocktesting.FakePassiveClock
+	sent    *testenv.Requests
+	born    string
+	formed  string
+}
+
+func newTenant(t *testing.T) *tenant {
+	t.Helper()
+	return newTenantWith(t, func(*appsv1.StatefulSet) {})
+}
+
+func newTenantWith(t *testing.T, change func(*appsv1.StatefulSet)) *tenant {
+	t.Helper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "members-"}}
+	if err := env.Client.Create(t.Context(), ns); err != nil {
+		t.Fatal(err)
+	}
+	cp := &lodiav1alpha1.ControlPlane{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns.Name},
+		Spec: lodiav1alpha1.ControlPlaneSpec{
+			Version:            "v1.38.1",
+			DatastoreClassName: "small",
+			Endpoint:           lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+			Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+		},
+	}
+	if err := env.Client.Create(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := etcdtest.Certificates(cp, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range secrets {
+		if err := env.Client.Create(t.Context(), secret); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := &tenant{
+		t: t, change: change, clock: clocktesting.NewFakePassiveClock(time.Now()), sent: &testenv.Requests{},
+		in: etcd.Inputs{
+			ControlPlane: cp,
+			Class: &lodiav1alpha1.DatastoreClass{
+				ObjectMeta: metav1.ObjectMeta{Name: "small", UID: "c1a55000-0000-4000-8000-000000000001", Generation: 1},
+				Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi")}},
+			},
+			Generation: 1, Members: 1, Revision: "test",
+			HelperImage: "registry.example/lodia-etcd:test", EtcdImage: "registry.example/etcd:test",
+		},
+	}
+	n.kubelet = etcdtest.New(t, env.Client, helper)
+	n.restart()
+	n.build()
+	return n
+}
+
+func (n *tenant) restart() {
+	n.members = &members.Reconciler{
+		Client: n.sent.Writes(env.Client), Reader: env.Client, Clock: n.clock,
+		Etcd: &etcd.Client{Secrets: env.Client, Dial: n.kubelet.Dial},
+	}
+}
+
+func (n *tenant) build() {
+	n.t.Helper()
+	stored := &appsv1.StatefulSet{}
+	n.in.Stored = nil
+	if err := env.Client.Get(n.t.Context(), n.key(contract.EtcdName("dev")), stored); err == nil {
+		n.in.Stored = stored
+	} else if !apierrors.IsNotFound(err) {
+		n.t.Fatal(err)
+	}
+	set, err := etcd.StatefulSet(n.in)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	n.change(set)
+	pass := objectwrite.Writer{Client: env.Client, Live: env.Client, Manager: contract.BuilderFieldManager, Memory: &objectwrite.Memory{}}.Pass(n.in.ControlPlane, false)
+	if result := pass.Apply(n.t.Context(), objectwrite.Object{Render: set})[0]; result.Err() != nil || !result.Applied {
+		n.t.Fatalf("the StatefulSet is not applied: %v", result.Err())
+	}
+}
+
+func (n *tenant) key(name string) client.ObjectKey {
+	return client.ObjectKey{Namespace: n.in.ControlPlane.Namespace, Name: name}
+}
+
+func (n *tenant) get(obj client.Object, name string) {
+	n.t.Helper()
+	if err := env.Client.Get(n.t.Context(), n.key(name), obj); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+func (n *tenant) set() *appsv1.StatefulSet {
+	n.t.Helper()
+	set := &appsv1.StatefulSet{}
+	n.get(set, contract.EtcdName("dev"))
+	return set
+}
+
+func (n *tenant) pod() *corev1.Pod {
+	n.t.Helper()
+	pod := &corev1.Pod{}
+	if err := client.IgnoreNotFound(env.Client.Get(n.t.Context(), n.key(contract.EtcdPodName("dev", 0)), pod)); err != nil {
+		n.t.Fatal(err)
+	}
+	return pod
+}
+
+func (n *tenant) claim() *corev1.PersistentVolumeClaim {
+	n.t.Helper()
+	claim := &corev1.PersistentVolumeClaim{}
+	n.get(claim, contract.EtcdClaimName("dev", 0))
+	return claim
+}
+
+func (n *tenant) records() etcd.Records {
+	n.t.Helper()
+	records, err := etcd.RecordsOf(n.set())
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return records
+}
+
+func (n *tenant) word() *etcdpage.Word {
+	n.t.Helper()
+	word, err := etcdpage.ReadWord([]byte(n.pod().Annotations[lodiav1alpha1.EtcdStartAnnotation]))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return word
+}
+
+func (n *tenant) run() {
+	n.t.Helper()
+	if err := n.kubelet.Pass(n.t.Context(), n.key(contract.EtcdName("dev"))); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+func (n *tenant) pass() (ctrl.Result, []string) {
+	n.t.Helper()
+	n.sent.Take()
+	result, err := n.members.Reconcile(n.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+	if err != nil {
+		n.t.Fatalf("the pass fails: %v", err)
+	}
+	sent := n.sent.Take()
+	if len(sent) > 1 {
+		n.t.Fatalf("one pass sends %q", sent)
+	}
+	n.holds()
+	return result, sent
+}
+
+func (n *tenant) holds() {
+	n.t.Helper()
+	set := n.set()
+	records, err := etcd.RecordsOf(set)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	born, formed := set.Annotations["lodia.io/etcd-born"], set.Annotations["lodia.io/etcd-formed"]
+	if formed != "" && born == "" {
+		n.t.Fatalf("the cluster %s is on record and no first one", formed)
+	}
+	if n.born != "" && born != n.born || n.formed != "" && formed != n.formed {
+		n.t.Fatalf("the record of %s, first %s, became %s, first %s", n.formed, n.born, formed, born)
+	}
+	n.born, n.formed = born, formed
+	pod, word := n.pod(), n.word()
+	switch start := records.Seeding; {
+	case word == nil || formed != "":
+	case start == nil || !slices.Contains(start.Words, word.ID):
+		n.t.Fatalf("the pod carries the word %s, and the start on record is %+v", word.ID, start)
+	case word.Go && start.Go != pod.UID && word.ID == start.Words[len(start.Words)-1]:
+		n.t.Fatalf("the word on the pod %s has go, and the record names the pod %q", pod.UID, start.Go)
+	}
+}
+
+func (n *tenant) until(what string, is func() bool) []string {
+	n.t.Helper()
+	var all []string
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		n.run()
+		_, sent := n.pass()
+		all = append(all, sent...)
+		if is() {
+			return all
+		}
+	}
+	n.t.Fatalf("after a minute it is not so that %s: %+v", what, n.set().Annotations)
+	return nil
+}
+
+func (n *tenant) member() etcd.MemberSays {
+	n.t.Helper()
+	says := n.records().Says
+	if says == nil {
+		return etcd.MemberSays{}
+	}
+	return says.Members[0]
+}
+
+func (n *tenant) waits() string {
+	n.t.Helper()
+	says := n.records().Says
+	if says == nil {
+		return ""
+	}
+	return says.Waits
+}
+
+func (n *tenant) serves() bool {
+	n.t.Helper()
+	member := n.member()
+	return n.records().Formed != nil && n.word() == nil && member.Serves && member.Pod == n.pod().UID
+}
+
+func (n *tenant) bears() {
+	n.t.Helper()
+	n.until("the cluster is on record and its member serves", n.serves)
+}
+
+func (n *tenant) replace() {
+	n.t.Helper()
+	pod := n.pod()
+	if err := env.Client.Delete(n.t.Context(), pod); err != nil {
+		n.t.Fatal(err)
+	}
+	n.run()
+}
+
+func (n *tenant) wipe() {
+	n.t.Helper()
+	dir := n.kubelet.Volume(n.claim())
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	for _, file := range files {
+		if err := os.RemoveAll(filepath.Join(dir, file.Name())); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+}
+
+func (n *tenant) after(time time.Duration) { n.clock.SetTime(n.clock.Now().Add(time)) }
+
+func (n *tenant) passes(count int) []string {
+	n.t.Helper()
+	var all []string
+	for range count {
+		n.run()
+		_, sent := n.pass()
+		all = append(all, sent...)
+	}
+	return all
+}
+
+func (n *tenant) buildsANewerTemplate() {
+	n.t.Helper()
+	n.in.Class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("3Gi"))}
+	n.build()
+}
+
+func (n *tenant) marksTheClaim() {
+	n.t.Helper()
+	if err := env.Client.Delete(n.t.Context(), n.claim()); err != nil {
+		n.t.Fatal(err)
+	}
+	if n.claim().DeletionTimestamp.IsZero() {
+		n.t.Fatal("the claim is not marked for deletion")
+	}
+}
+
+func TestTheStandInMakesNoPodOnAClaimThatIsBeingDeleted(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.run()
+	n.marksTheClaim()
+	n.replace()
+	n.run()
+	claim := n.claim()
+	if pod := n.pod(); pod.UID != "" {
+		t.Errorf("the pod %s stands on the claim that ends since %s", pod.UID, claim.DeletionTimestamp)
+	}
+	claim.Finalizers = nil
+	if err := env.Client.Update(t.Context(), claim); err != nil {
+		t.Fatal(err)
+	}
+	n.run()
+	if n.claim().UID == claim.UID || n.pod().UID == "" {
+		t.Errorf("once the claim is gone the next is %s, was %s, and its pod %q", n.claim().UID, claim.UID, n.pod().UID)
+	}
+}
+
+func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	sent := n.until("the member serves", n.serves)
+	dialed, err := n.members.Etcd.Connect(t.Context(), "dev", n.set(), n.pod())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dialed.Close() }()
+	status, err := dialed.Status(t.Context(), dialed.Endpoints()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster, member, records := etcdpage.ID(status.Header.GetClusterId()), etcdpage.ID(status.Header.GetMemberId()), n.records()
+	formed := records.Formed
+	if formed.Cluster != cluster || *records.Born != cluster || records.Seeding != nil {
+		t.Errorf("the record has the cluster %s, the first %s and the start %+v, and etcd reports %s", formed.Cluster, records.Born, records.Seeding, cluster)
+	}
+	if formed.From != "empty" || formed.Minor != "3.7" || len(formed.Voters) != 1 || formed.Voters[0] != (etcd.Voter{Name: "dev-etcd-0", ID: member}) {
+		t.Errorf("the record says %+v, want the minor 3.7, from empty, with dev-etcd-0 as %s", formed, member)
+	}
+	says := records.Says
+	if m := says.Members[0]; !m.Votes || !m.Serves || *m.ID != member || m.State != "Runs" || m.Pod != n.pod().UID || m.Revision != n.set().Status.UpdateRevision || m.Says != "" {
+		t.Errorf("of the member it says %+v", m)
+	}
+	if says.Cluster == nil || *says.Cluster != cluster || says.Waits != "" || len(says.Alarms) != 0 {
+		t.Errorf("it says that the cluster %s answers with the alarms %q, and waits for %q", says.Cluster, says.Alarms, says.Waits)
+	}
+	if started := says.Started; started == nil || started.Cluster != cluster || started.From != "empty" || started.Member != "dev-etcd-0" || started.Word == "" {
+		t.Errorf("it says that the start ended as %+v", started)
+	}
+	pod := slices.DeleteFunc(sent, func(request string) bool { return request != "patch Pod dev-etcd-0" })
+	if len(pod) != 3 {
+		t.Errorf("the pod was patched %d times, want the word, go and its removal", len(pod))
+	}
+}
+
+func TestAFlagThatEtcdDoesNotKnowFailsTheBirth(t *testing.T) {
+	t.Parallel()
+	n := newTenantWith(t, func(set *appsv1.StatefulSet) {
+		etcd := &set.Spec.Template.Spec.Containers[0]
+		etcd.Command = append(etcd.Command, "--no-such-flag")
+	})
+	n.until("the etcd ends", func() bool { return strings.Contains(n.member().Says, "ended with the code") })
+	if formed := n.records().Formed; formed != nil {
+		t.Errorf("the cluster %s is on record", formed.Cluster)
+	}
+}
+
+func TestTheNextPodOnTheSameVolumeLeavesTheClusterOnRecordAndGetsNoWord(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	first := n.pod().UID
+	n.replace()
+	sent := n.until("the next pod serves", n.serves)
+	if n.pod().UID == first {
+		t.Fatal("the pod is still the first")
+	}
+	if slices.ContainsFunc(sent, func(request string) bool { return request != "patch StatefulSet dev-etcd" }) {
+		t.Errorf("under the next pod the controller sends %q", sent)
+	}
+}
+
+func TestAFormedTenantWhoseVolumeIsEmptyWaitsForAPerson(t *testing.T) {
+	t.Parallel()
+	for _, under := range []string{"the living pod", "its successor"} {
+		t.Run(under, func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			n.bears()
+			n.kubelet.Crash(n.pod().UID)
+			n.wipe()
+			if under == "its successor" {
+				n.replace()
+			}
+			n.until("the page says NoData", func() bool { return n.member().State == "NoData" })
+			if waits := n.waits(); !strings.Contains(waits, "holds no data of the etcd cluster "+n.records().Formed.Cluster.String()) || !strings.Contains(waits, "a person") {
+				t.Errorf("it waits for %q", waits)
+			}
+			n.after(time.Hour)
+			if sent := n.passes(10); len(sent) != 0 {
+				t.Errorf("ten more passes send %q", sent)
+			}
+			if files, err := os.ReadDir(n.kubelet.Volume(n.claim())); err != nil || len(files) != 0 {
+				t.Errorf("the empty volume has %v, %v", files, err)
+			}
+		})
+	}
+}
+
+func TestABirthEndsTheSameUnderAControllerThatEndsAfterEachWrite(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	words := map[string]bool{}
+	n.until("the member serves", func() bool {
+		if start := n.records().Seeding; start != nil {
+			for _, word := range start.Words {
+				words[word] = true
+			}
+		}
+		n.restart()
+		return n.serves()
+	})
+	if len(words) != 1 {
+		t.Errorf("the birth took the words %v, want one", slices.Collect(maps.Keys(words)))
+	}
+}
+
+func TestABirthEndsTheSameWhenEachPatchFirstMeetsAConflict(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	conflicts, last := 0, ""
+	n.sent.Answer = func(request string) error {
+		if last == request {
+			last = ""
+			return nil
+		}
+		last = request
+		conflicts++
+		return apierrors.NewConflict(schema.GroupResource{}, "dev-etcd", errors.New("the object has been modified"))
+	}
+	n.bears()
+	if conflicts < 6 {
+		t.Errorf("%d patches met a conflict, want each of a birth", conflicts)
+	}
+}
+
+type refusals struct {
+	client.Client
+	count int
+}
+
+func (r *refusals) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	err := r.Client.Patch(ctx, obj, patch, opts...)
+	if apierrors.IsConflict(err) {
+		r.count++
+	}
+	return err
+}
+
+func TestOfTwoControllersOneMakesEachChangeAndTheOtherIsRefused(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	second := &members.Reconciler{Client: env.Client, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
+	first := &refusals{Client: n.members.Client}
+	n.members.Client = first
+	sent := 0
+	n.sent.Answer = func(string) error {
+		sent++
+		_, err := second.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+		return err
+	}
+	n.bears()
+	if sent < 6 || first.count != sent {
+		t.Errorf("of %d changes that the other had made before, %d were refused", sent, first.count)
+	}
+	if started := n.records().Says.Started; started == nil || started.Cluster != n.records().Formed.Cluster {
+		t.Errorf("the start ended as %+v, and %s is on record", started, n.records().Formed.Cluster)
+	}
+}
+
+func TestAVolumeEmptiedAfterGoGetsOneMoreWord(t *testing.T) {
+	t.Parallel()
+	for _, under := range []string{"the living pod", "its successor"} {
+		t.Run(under, func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			n.untilToldToGo()
+			first := n.records().Seeding.Words
+			n.untilRuns()
+			n.kubelet.Crash(n.pod().UID)
+			n.wipe()
+			if under == "its successor" {
+				n.replace()
+			}
+			var words []string
+			n.until("the member serves", func() bool {
+				if start := n.records().Seeding; start != nil {
+					words = start.Words
+				}
+				return n.serves()
+			})
+			if len(words) != 2 || words[0] != first[0] || n.records().Says.Started.Word != words[1] {
+				t.Errorf("after the words %v the start had %v, and ended by %s", first, words, n.records().Says.Started.Word)
+			}
+		})
+	}
+}
+
+func (n *tenant) untilToldToGo() {
+	n.t.Helper()
+	n.until("the pod is told to go", func() bool { word := n.word(); return word != nil && word.Go })
+}
+
+func (n *tenant) holdsBackTheNote() (letsIt func()) {
+	n.t.Helper()
+	inTheWay := filepath.Join(filepath.Dir(n.kubelet.Volume(n.claim())), string(n.pod().UID), "own", "member.json.new")
+	if err := os.Mkdir(inTheWay, 0o700); err != nil {
+		n.t.Fatal(err)
+	}
+	return func() {
+		if err := os.RemoveAll(inTheWay); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+}
+
+const unwritten = "Pod dev-etcd-0 is not ready until its helper has written its note: open "
+
+func TestAClusterWhoseHelperCannotWriteItsNoteDoesNotGoOnRecord(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	letsIt := n.holdsBackTheNote()
+	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
+	n.after(time.Hour)
+	n.passes(5)
+	if formed := n.records().Formed; formed != nil {
+		t.Errorf("the cluster %s is on record, and its helper has no note of the word", formed.Cluster)
+	}
+	letsIt()
+	n.bears()
+}
+
+func TestAMemberThatServesAndCannotWriteItsNoteSaysSo(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	n.kubelet.NoImage = n.in.EtcdImage
+	n.replace()
+	n.run()
+	letsIt := n.holdsBackTheNote()
+	n.kubelet.NoImage = ""
+	n.until("the note is waited for", func() bool { return n.serves() && strings.HasPrefix(n.waits(), unwritten) })
+	letsIt()
+	n.until("nothing is waited for", func() bool { return n.waits() == "" })
+}
+
+func TestAClusterGoesOnRecordOnlyOnceAnEmptiedVolumeWouldNotBeginItAgain(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	letsIt, answered := n.holdsBackTheNote(), 0
+	n.until("the cluster is on record", func() bool {
+		if answer, err := n.members.Etcd.Ask(t.Context(), "dev", n.set(), n.pod()); err == nil && answer.NotRead == nil {
+			answered++
+		}
+		if answered == 5 {
+			letsIt()
+		}
+		return n.records().Formed != nil
+	})
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	letsIt()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		n.run()
+		page, err := n.members.Etcd.Page(t.Context(), n.pod())
+		switch {
+		case err != nil:
+		case page.State == "NoData":
+			return
+		case page.State == "Runs":
+			t.Fatalf("the cluster %s is on record and its volume was emptied, and an etcd runs there again", n.records().Formed.Cluster)
+		}
+	}
+	t.Error("after half a minute the helper says neither NoData nor Runs")
+}
+
+func TestAClusterGoesOnRecordOnceThePageAnswers(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	n.members.Etcd.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if strings.HasSuffix(address, ":2381") {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		}
+		return n.kubelet.Dial(ctx, network, address)
+	}
+	n.until("the page is waited for", func() bool {
+		return strings.HasPrefix(n.waits(), "Pod dev-etcd-0 begins a new etcd cluster, which goes on record once its page answers: ")
+	})
+	n.passes(3)
+	if formed := n.records().Formed; formed != nil {
+		t.Errorf("the cluster %s is on record, and its page has not named it", formed.Cluster)
+	}
+	n.members.Etcd.Dial = n.kubelet.Dial
+	n.bears()
+}
+
+func TestATemplateThatLetsTheNoteBeWrittenReplacesThePodAfterAMinute(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	n.holdsBackTheNote()
+	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
+	stuck, word := n.pod().UID, n.records().Seeding.Words[0]
+	n.buildsANewerTemplate()
+	n.passes(3)
+	n.after(time.Minute)
+	if sent := n.passes(1); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
+		t.Errorf("after the minute it sends %q, and waits for %q", sent, n.waits())
+	}
+	n.bears()
+	if started := n.records().Says.Started; n.pod().UID == stuck || started.Word != word {
+		t.Errorf("the start ended with %+v on the pod %s, want the word %s and another pod than %s", started, n.pod().UID, word, stuck)
+	}
+}
+
+func (n *tenant) untilRuns() {
+	n.t.Helper()
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		n.run()
+		answer, unasked := n.members.Etcd.Ask(n.t.Context(), "dev", n.set(), n.pod())
+		page, unpaged := n.members.Etcd.Page(n.t.Context(), n.pod())
+		if unasked == nil && answer.NotRead == nil && unpaged == nil && page.Cluster != nil {
+			return
+		}
+	}
+	n.t.Fatal("etcd does not run after a minute")
+}
+
+func TestAPodReplacedAfterGoBringsTheFirstWordsCluster(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	first := n.records().Seeding.Words
+	n.untilRuns()
+	n.kubelet.NoImage = n.in.EtcdImage
+	n.replace()
+	n.passes(3)
+	if start := n.records().Seeding; start == nil || !slices.Equal(start.Words, first) {
+		t.Errorf("before the next pod's etcd runs the start is %+v, and it began with the words %v", start, first)
+	}
+	n.kubelet.NoImage = ""
+	n.bears()
+	if started := n.records().Says.Started; started.Word != first[0] {
+		t.Errorf("the start ended by %s, want %s", started.Word, first[0])
+	}
+}
+
+func TestAWordThatTheKubeletLosesIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	goes := func(word string) bool { return strings.Contains(word, `"go":true`) }
+	given := func(word string) bool { return word != "" && !goes(word) }
+	for name, lost := range map[string]func(string) bool{"the word": given, "its go": goes} {
+		t.Run(name+" once", func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			n.kubelet.Loses = func(word string) bool { return lost(word) && !strings.Contains(word, `"again":1`) }
+			n.until("it is lost", func() bool {
+				word := n.word()
+				return word != nil && lost(n.pod().Annotations[lodiav1alpha1.EtcdStartAnnotation])
+			})
+			n.passes(2)
+			n.after(5*time.Second - 1)
+			if sent := n.passes(3); len(sent) != 0 {
+				t.Errorf("before its five seconds the controller sends %q", sent)
+			}
+			n.after(1)
+			if sent := n.passes(1); len(sent) != 1 || n.word().Again != 1 {
+				t.Errorf("after them it sends %q, and the word is %+v", sent, n.word())
+			}
+			n.bears()
+		})
+		t.Run(name+" for good", func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			n.kubelet.Loses = lost
+			n.until("it is lost", func() bool {
+				word := n.word()
+				return word != nil && lost(n.pod().Annotations[lodiav1alpha1.EtcdStartAnnotation])
+			})
+			for range 10 {
+				n.passes(2)
+				n.after(5 * time.Second)
+			}
+			if again := n.word().Again; again != 5 {
+				t.Errorf("it was written again %d times, want 5", again)
+			}
+			if waits := n.waits(); !strings.Contains(waits, "does not see its annotation lodia.io/etcd-start") {
+				t.Errorf("it waits for %q", waits)
+			}
+		})
+	}
+}
+
+func ofAnotherControlPlane(set *appsv1.StatefulSet) {
+	command := set.Spec.Template.Spec.Containers[0].Command
+	command[slices.IndexFunc(command, func(arg string) bool { return strings.HasPrefix(arg, "--control-plane=") })] = "--control-plane=another"
+}
+
+func TestAPodThatWouldMakeAnotherClusterIsNotToldToGo(t *testing.T) {
+	t.Parallel()
+	n := newTenantWith(t, ofAnotherControlPlane)
+	n.until("the word is tried", func() bool { return n.member().State == "Tried" })
+	n.after(time.Hour)
+	n.passes(5)
+	start := n.records().Seeding
+	peer := etcd.PeerURL(n.in.ControlPlane.Namespace, "dev", "dev-etcd-0")
+	word := etcdpage.Word{ID: start.Words[0]}
+	makes, reckoned := word.Cluster("another", peer), word.Cluster(string(n.in.ControlPlane.UID), peer)
+	if start.Go != "" || n.word().Go || len(start.Words) != 1 {
+		t.Errorf("the start is %+v, and the word %+v", start, n.word())
+	}
+	if waits := n.waits(); !strings.Contains(waits, makes.String()) || !strings.Contains(waits, reckoned.String()) {
+		t.Errorf("it waits for %q, want %s and %s named", waits, makes, reckoned)
+	}
+}
+
+func TestAWordOfNoStartIsTakenOff(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	stray, err := etcdpage.WriteWord(etcdpage.Word{ID: "stray", From: etcdpage.FromEmpty, Go: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := n.pod()
+	pod.Annotations = map[string]string{lodiav1alpha1.EtcdStartAnnotation: string(stray)}
+	if err := env.Client.Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := n.pass(); !slices.Equal(sent, []string{"patch Pod dev-etcd-0"}) || n.word() != nil {
+		t.Errorf("the pass sends %q, and the pod carries %+v", sent, n.word())
+	}
+}
+
+func TestANewerRevisionReplacesThePodOnce(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	first := n.pod().UID
+	n.buildsANewerTemplate()
+	sent := n.until("the next pod serves", func() bool { return n.serves() && n.pod().UID != first })
+	n.after(time.Hour)
+	sent = append(sent, n.passes(5)...)
+	deleted := slices.DeleteFunc(sent, func(request string) bool { return request != "delete Pod dev-etcd-0" })
+	if len(deleted) != 1 || n.member().Revision != n.set().Status.UpdateRevision {
+		t.Errorf("a pod was deleted %d times, and the last is of the revision %s, want %s", len(deleted), n.member().Revision, n.set().Status.UpdateRevision)
+	}
+}
+
+type stale struct {
+	client.Client
+	shows client.Object
+}
+
+func (s *stale) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if reflect.TypeOf(obj) == reflect.TypeOf(s.shows) {
+		reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(s.shows.DeepCopyObject()).Elem())
+		return nil
+	}
+	return s.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestACacheThatStillShowsThePodBeforeDoesNotEndTheNext(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	before := n.pod()
+	n.buildsANewerTemplate()
+	n.until("the next pod serves", func() bool { return n.serves() && n.pod().UID != before.UID })
+	next := n.pod().UID
+	n.members.Client = &stale{Client: n.members.Client, shows: before}
+	n.pass()
+	n.after(time.Minute)
+	if _, sent := n.pass(); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
+		t.Errorf("the pass sends %q", sent)
+	}
+	if pod := n.pod(); pod.UID != next || !pod.DeletionTimestamp.IsZero() {
+		t.Errorf("after it the pod is %s, which ends at %v, want %s", pod.UID, pod.DeletionTimestamp, next)
+	}
+}
+
+func TestAPodStaysWhereOnlyTheCacheShowsTheGroundToReplaceIt(t *testing.T) {
+	t.Parallel()
+	for name, behind := range map[string]func(*tenant) client.Object{
+		"the claim is marked for deletion": func(n *tenant) client.Object {
+			claim := n.claim()
+			n.buildsANewerTemplate()
+			n.marksTheClaim()
+			return claim
+		},
+		"the claim is another": func(n *tenant) client.Object {
+			claim := n.claim()
+			n.buildsANewerTemplate()
+			claim.UID = "gone"
+			return claim
+		},
+		"the pod is of the newest template": func(n *tenant) client.Object {
+			set, first := n.set(), n.pod().UID
+			n.buildsANewerTemplate()
+			n.until("the next pod serves", func() bool { return n.serves() && n.pod().UID != first })
+			return set
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			n.bears()
+			shows := behind(n)
+			n.run()
+			before := n.pod()
+			n.members.Client = &stale{Client: n.members.Client, shows: shows}
+			if _, sent := n.pass(); len(sent) != 0 {
+				t.Errorf("the pass sends %q", sent)
+			}
+			if pod := n.pod(); pod.UID != before.UID || !pod.DeletionTimestamp.IsZero() {
+				t.Errorf("the pod %s ends at %v", before.UID, pod.DeletionTimestamp)
+			}
+		})
+	}
+}
+
+func TestARecordThatCannotBeReadStopsThePass(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"lodia.io/etcd-birth", "lodia.io/etcd-members", "lodia.io/etcd-born", "lodia.io/etcd-formed", "lodia.io/etcd-seeding", "lodia.io/etcd-says"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			set := n.set()
+			set.Annotations[key] = "?"
+			if err := env.Client.Update(t.Context(), set); err != nil {
+				t.Fatal(err)
+			}
+			_, err := n.members.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+			if sent := n.sent.Take(); err == nil || !strings.Contains(err.Error(), key) || len(sent) != 0 {
+				t.Errorf("the pass sends %q and ends with %v", sent, err)
+			}
+		})
+	}
+}
+
+func TestAnObjectThatCannotBeReadStopsThePass(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	refused := errors.New("the cache is closed")
+	for _, kind := range []client.Object{&appsv1.StatefulSet{}, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}} {
+		n.members.Client = interceptor.NewClient(n.sent.Writes(env.Client), interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if reflect.TypeOf(obj) == reflect.TypeOf(kind) {
+					return refused
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		n.sent.Take()
+		_, err := n.members.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+		if sent := n.sent.Take(); !errors.Is(err, refused) || len(sent) != 0 {
+			t.Errorf("without the %T the pass sends %q and ends with %v", kind, sent, err)
+		}
+	}
+}
+
+func TestAPanicOfAReadIsTheTenantsErrorWithItsStackInTheLog(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	n.members.Etcd = nil
+	lines := make(chan string, 10)
+	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, line string) { lines <- line }, funcr.Options{}))
+	n.sent.Take()
+	_, err := n.members.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+	if sent := n.sent.Take(); err == nil || strings.Count(err.Error(), "panic: runtime error: ") != 2 || len(sent) != 0 {
+		t.Errorf("the pass sends %q and ends with %v", sent, err)
+	}
+	close(lines)
+	var logged []string
+	for line := range lines {
+		logged = append(logged, line)
+	}
+	for _, read := range []string{"etcd.(*Client).Page", "etcd.(*Client).Ask"} {
+		if !slices.ContainsFunc(logged, func(line string) bool {
+			return strings.Contains(line, "Observed a panic") && strings.Contains(line, read)
+		}) {
+			t.Errorf("no line of the log has the stack of %s: %q", read, logged)
+		}
+	}
+}
+
+func TestAnOlderPodThatNeverRunsIsReplacedAfterAMinute(t *testing.T) {
+	t.Parallel()
+	const broken = "registry.example/etcd:broken"
+	for _, formed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with a cluster on record %t", formed), func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			n.kubelet.NoImage = broken
+			if formed {
+				n.bears()
+			}
+			n.in.EtcdImage = broken
+			n.build()
+			n.until("the pod of the broken image stands", func() bool {
+				pod := n.pod()
+				return slices.ContainsFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Image == broken }) && n.member().Pod == pod.UID
+			})
+			n.in.EtcdImage = "registry.example/etcd:mended"
+			n.build()
+			n.passes(1)
+			stuck := n.pod().UID
+			n.after(time.Minute - 1)
+			if sent := n.passes(3); len(sent) != 0 {
+				t.Errorf("within the minute the controller sends %q", sent)
+			}
+			n.after(1)
+			if sent := n.passes(1); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
+				t.Errorf("after the minute it sends %q", sent)
+			}
+			n.bears()
+			if n.pod().UID == stuck {
+				t.Error("the pod still stands")
+			}
+		})
+	}
+}
+
+func TestATemplateThatMendsABirthReplacesThePodAfterAMinute(t *testing.T) {
+	t.Parallel()
+	n := newTenantWith(t, ofAnotherControlPlane)
+	n.until("the word is tried", func() bool { return n.member().State == "Tried" })
+	stuck := n.pod().UID
+	n.change = func(*appsv1.StatefulSet) {}
+	n.build()
+	n.passes(3)
+	n.after(time.Minute - 1)
+	if sent := n.passes(3); len(sent) != 0 {
+		t.Errorf("within the minute the controller sends %q", sent)
+	}
+	n.after(1)
+	if sent := n.passes(1); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
+		t.Errorf("after the minute it sends %q, and waits for %q", sent, n.waits())
+	}
+	n.bears()
+	if n.pod().UID == stuck {
+		t.Error("the pod still stands")
+	}
+}
+
+func TestABirthEndsAfterAnOperatorThatWasBehindGaveTheNextPodAnOlderWord(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []int{1, 2} {
+		t.Run(fmt.Sprintf("with %d words on record", recorded), func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			var before *appsv1.StatefulSet
+			n.until("the pod that is told to go is on record", func() bool {
+				start := n.records().Seeding
+				if start != nil && start.Go == "" {
+					before = n.set()
+				}
+				return start != nil && start.Go != ""
+			})
+			first := n.records().Seeding.Words[0]
+			n.replace()
+			if recorded == 2 {
+				n.until("the next word is on record", func() bool { return len(n.records().Seeding.Words) == 2 })
+			}
+			behind := &members.Reconciler{Client: &stale{Client: env.Client, shows: before}, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
+			testenv.Eventually(t, func() error {
+				n.run()
+				if _, err := behind.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)}); err != nil {
+					return err
+				}
+				page, err := n.members.Etcd.Page(t.Context(), n.pod())
+				if err == nil && (page.State != "Tried" || page.Word != first) {
+					err = fmt.Errorf("the next pod says %+v", page)
+				}
+				return err
+			})
+			n.bears()
+			if started := n.records().Says.Started; started.Word == first {
+				t.Errorf("the start ended by its first word %s, whose cluster was lost", first)
+			}
+		})
+	}
+}
+
+func TestABirthEndsAfterAnOlderWordIsPutBesideTheDataOfTheNewest(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGo()
+	older := n.records().Seeding.Words[0]
+	n.replace()
+	n.until("the newest word is told to go", func() bool {
+		start, word := n.records().Seeding, n.word()
+		return len(start.Words) == 2 && word != nil && word.Go && word.ID == start.Words[1]
+	})
+	newest, letsIt := n.records().Seeding.Words[1], n.holdsBackTheNote()
+	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
+	n.kubelet.Crash(n.pod().UID)
+	text, err := etcdpage.WriteWord(etcdpage.Word{ID: older, From: etcdpage.FromEmpty})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := n.pod()
+	metav1.SetMetaDataAnnotation(&pod.ObjectMeta, lodiav1alpha1.EtcdStartAnnotation, string(text))
+	if err := env.Client.Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	letsIt()
+	n.until("the birth has ended", func() bool {
+		if waits := n.waits(); strings.Contains(waits, "a person") {
+			t.Fatalf("a person is sent: %s", waits)
+		}
+		return n.serves()
+	})
+	if started := n.records().Says.Started; started.Word != newest {
+		t.Errorf("the start ended by the word %s, and the data is of %s", started.Word, newest)
+	}
+}
+
+func TestARollLeavesThePodOfAClaimThatIsMarkedForDeletion(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	pod := n.pod().UID
+	n.marksTheClaim()
+	n.passes(1)
+	const marked = "PersistentVolumeClaim data-dev-etcd-0 is marked for deletion"
+	if waits := n.waits(); !strings.Contains(waits, marked) {
+		t.Errorf("under a member that serves it waits for %q", waits)
+	}
+	n.buildsANewerTemplate()
+	n.passes(3)
+	n.after(time.Hour)
+	n.passes(3)
+	if n.pod().UID != pod || !n.pod().DeletionTimestamp.IsZero() {
+		t.Error("the pod is replaced")
+	}
+	if waits := n.waits(); !strings.Contains(waits, marked) {
+		t.Errorf("under one of an older template it waits for %q", waits)
+	}
+}
+
+func TestNothingIsWrittenForATenantThatIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	for name, leave := range map[string]func(*tenant){
+		"the ControlPlane is paused": func(n *tenant) {
+			n.in.ControlPlane.Spec.Paused = new(true)
+			if err := env.Client.Update(n.t.Context(), n.in.ControlPlane); err != nil {
+				n.t.Fatal(err)
+			}
+		},
+		"the ControlPlane is being deleted": func(n *tenant) {
+			n.in.ControlPlane.Finalizers = []string{"example.com/keep"}
+			if err := env.Client.Update(n.t.Context(), n.in.ControlPlane); err != nil {
+				n.t.Fatal(err)
+			}
+			if err := env.Client.Delete(n.t.Context(), n.in.ControlPlane); err != nil {
+				n.t.Fatal(err)
+			}
+		},
+		"the StatefulSet is another's": func(n *tenant) {
+			set := n.set()
+			set.OwnerReferences[0].UID = "another"
+			if err := env.Client.Update(n.t.Context(), set); err != nil {
+				n.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			leave(n)
+			for range 3 {
+				if result, sent := n.pass(); len(sent) != 0 || result.RequeueAfter != 0 {
+					t.Errorf("a pass sends %q and comes again after %s", sent, result.RequeueAfter)
+				}
+			}
+		})
+	}
+}
+
+func TestAnEtcdThatNeverAnswersHoldsUpNothingButItsOwnStep(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	silent, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = silent.Close() }()
+	n.members.Etcd.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if strings.HasSuffix(address, ":2379") {
+			address = silent.Addr().String()
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		}
+		return n.kubelet.Dial(ctx, network, address)
+	}
+	began := time.Now()
+	n.pass()
+	if took := time.Since(began); took > 20*time.Second {
+		t.Errorf("the pass takes %s", took)
+	}
+	if member := n.member(); member.State != "Runs" || member.Serves || !strings.Contains(member.Says, "its etcd does not answer: ") {
+		t.Errorf("of the member it says %+v", member)
+	}
+}
+
+func TestAStatefulSetMadeAnewOverALivingClusterRecordsItAsFound(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	cluster := n.records().Formed.Cluster
+	if err := env.Client.Delete(t.Context(), n.set()); err != nil {
+		t.Fatal(err)
+	}
+	n.in.Claims = []corev1.PersistentVolumeClaim{*n.claim()}
+	n.born, n.formed = "", ""
+	n.build()
+	n.replace()
+	n.bears()
+	if records := n.records(); records.Formed.Cluster != cluster || *records.Born != cluster || records.Formed.From != "found" || records.Says.Started != nil {
+		t.Errorf("the record says %+v, first %s, and the start ended as %+v, want the cluster %s as found", records.Formed, records.Born, records.Says.Started, cluster)
+	}
+}
+
+func TestAnotherClusterThanTheOneOnRecordChangesNothing(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	answers := n.records().Formed.Cluster
+	set, records := n.set(), n.records()
+	records.Formed.Cluster++
+	if err := records.Write(set); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Client.Update(t.Context(), set); err != nil {
+		t.Fatal(err)
+	}
+	n.formed = ""
+	n.buildsANewerTemplate()
+	n.passes(2)
+	n.after(time.Hour)
+	if sent := n.passes(5); len(sent) != 0 {
+		t.Errorf("the controller sends %q", sent)
+	}
+	if waits := n.waits(); !strings.Contains(waits, answers.String()) || !strings.Contains(waits, records.Formed.Cluster.String()) {
+		t.Errorf("it waits for %q, want %s and %s named", waits, answers, records.Formed.Cluster)
+	}
+}
+
+func TestATenantThatIsToHaveThreeMembersSaysSoAndRunsOne(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.in.Members = 3
+	n.build()
+	n.bears()
+	if waits := n.waits(); !strings.Contains(waits, "is to have 3 members") || *n.set().Spec.Replicas != 1 {
+		t.Errorf("with %d replicas it waits for %q", *n.set().Spec.Replicas, waits)
+	}
+}
+
+type withoutPods struct {
+	client.Client
+	passes int
+}
+
+func (w *withoutPods) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, pod := obj.(*corev1.Pod); pod && w.passes > 0 {
+		w.passes--
+		return apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, key.Name)
+	}
+	return w.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestAPodThatTheCacheLacksIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	held := &withoutPods{Client: n.members.Client, passes: 5}
+	n.members.Client = held
+	n.until("the pod is missed", func() bool { return n.waits() == "StatefulSet dev-etcd has no Pod dev-etcd-0 yet" })
+	n.passes(held.passes)
+	if start := n.records().Seeding; start == nil || len(start.Words) != 1 {
+		t.Errorf("without the pod the start is %+v", start)
+	}
+	n.bears()
+}
+
+func TestAPodOfAnotherUnderTheMembersNameIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	another := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-0", Namespace: n.in.ControlPlane.Namespace, Labels: etcd.PodLabels("dev")},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "etcd", Image: "registry.example/another:test"}}},
+	}
+	if err := env.Client.Create(t.Context(), another); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		n.pass()
+		n.after(time.Hour)
+	}
+	pod := n.pod()
+	if pod.ResourceVersion != another.ResourceVersion {
+		t.Errorf("the pod of another became %+v", pod.ObjectMeta)
+	}
+	if waits := n.waits(); waits != "StatefulSet dev-etcd has no Pod dev-etcd-0 yet" {
+		t.Errorf("it waits for %q", waits)
+	}
+}
+
+func TestAPassWaitsForACacheThatIsBehind(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.members.Record = testenv.Behind(t, n.in.ControlPlane)
+	if result, sent := n.pass(); result.RequeueAfter != 100*time.Millisecond || len(sent) != 0 {
+		t.Errorf("the pass sends %q and comes again after %s", sent, result.RequeueAfter)
+	}
+}

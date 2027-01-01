@@ -545,7 +545,7 @@ func TestAWordThatDoesNotHoldEndsNoEtcdAndStartsNone(t *testing.T) {
 	}
 }
 
-func TestAMemberIsNotReadyBeforeBothNotesAreWritten(t *testing.T) {
+func TestAMemberIsNotReadyAndNamesNoClusterBeforeBothNotesAreWritten(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
@@ -568,6 +568,9 @@ func TestAMemberIsNotReadyBeforeBothNotesAreWritten(t *testing.T) {
 				return err == nil && got.code == http.StatusOK
 			})
 			eventually(t, "the page says why", func() bool { return strings.Contains(m.page().Failed, inTheWay) })
+			if page := m.page(); page.State != etcdpage.StateRuns || page.Cluster != nil {
+				t.Errorf("the page says %+v, want no cluster named", page)
+			}
 			m.says(readyPath, http.StatusServiceUnavailable)
 			m.says(livePath, http.StatusOK)
 
@@ -575,10 +578,31 @@ func TestAMemberIsNotReadyBeforeBothNotesAreWritten(t *testing.T) {
 			m.awaitReady()
 			m.noted(m.claim, wordA)
 			m.noted(m.cfg.Own, wordA)
-			if page := m.page(); page.Failed != "" || page.Waits != "" {
-				t.Errorf("the page says %+v, want nothing wrong", page)
+			if page := m.page(); page.Failed != "" || page.Waits != "" || page.Cluster == nil || *page.Cluster != m.cluster(wordA) {
+				t.Errorf("the page says %+v, want nothing wrong and the cluster %s", page, m.cluster(wordA))
 			}
 		})
+	}
+}
+
+func TestTheWordThatMadeTheDataIsNotedThoughItsFileHasAnotherByThen(t *testing.T) {
+	t.Parallel()
+	m := newMember(t)
+	m.born()
+	m.stop()
+	m.remove(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile))
+	h, _ := m.prepare()
+	m.run = nil
+	l := h.look()
+	if l == nil {
+		t.Fatalf("no etcd starts beside the word of its data: the page says %+v", h.current())
+	}
+	m.say(empty(wordB, false))
+	h.follow(l)
+	m.noted(m.claim, wordA)
+	m.noted(m.cfg.Own, wordA)
+	if page := h.current(); page.Word != wordB || page.Cluster == nil || *page.Cluster != m.cluster(wordA) || page.Failed == "" {
+		t.Errorf("the page says %+v, want the cluster of %s and that %s does not hold", page, wordA, wordB)
 	}
 }
 

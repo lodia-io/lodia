@@ -264,6 +264,8 @@ func (h *Helper) follow(l *launch) {
 		h.probes(func(r *running) { r.noted = false })
 		err := h.note(l.words)
 		if err != nil {
+			// Without both notes the word would be obeyed again on an emptied volume, so the cluster is none to rely on yet.
+			page.Cluster = nil
 			page.Failed, page.Waits = err.Error(), noteFile+" to be written"
 		}
 		l.noted = err == nil

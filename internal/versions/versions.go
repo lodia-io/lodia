@@ -49,7 +49,7 @@ var EtcdArchives = map[string]string{
 	"etcd-v3.5.27-linux-arm64.tar.gz": "1277309f540c5a0329c428f95455c9f76d24f768c8d28fd2753e891c379053fa",
 }
 
-// EngineEtcdVersion is the etcd that the tests of lodia-etcd and of internal/etcdpage run.
+// EngineEtcdVersion is the etcd that the tests of lodia-etcd, of internal/etcdpage and under internal/etcd run.
 // lodia-etcd reads that etcd's log with the packages of its server, which go.mod has at the same version.
 const EngineEtcdVersion = "v3.7.5"
 

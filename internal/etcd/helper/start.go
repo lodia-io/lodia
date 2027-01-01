@@ -100,6 +100,10 @@ func (h *Helper) look() *launch {
 	case failed != nil:
 		page.State, page.Failed, page.Waits = etcdpage.StateFailed, failed.Error(), "another word, or none"
 	case v.cluster != nil:
+		// The notes name the word, and by then its file can have another.
+		if h.made(v.cluster) && !slices.Contains(v.words, h.seen.id) {
+			v.words = append(v.words, h.seen.id)
+		}
 		return &launch{flags: []string{"--initial-cluster-state=existing"}, words: v.words, cluster: v.cluster}
 	case !holds && h.seen.id != "":
 		page.State, page.Waits = etcdpage.StateNoData, "another word, since this one has been obeyed and its cluster's data is not here"
