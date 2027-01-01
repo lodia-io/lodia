@@ -372,6 +372,8 @@ func TestTheStandInMakesNoPodOnAClaimThatIsBeingDeleted(t *testing.T) {
 func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
+	asked := &testenv.Requests{}
+	n.members.Reader = asked.Server(env.Client)
 	sent := n.until("the member serves", n.serves)
 	dialed, err := n.members.Etcd.Connect(t.Context(), "dev", n.set(), n.pod())
 	if err != nil {
@@ -403,6 +405,9 @@ func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
 	pod := slices.DeleteFunc(sent, func(request string) bool { return request != "patch Pod dev-etcd-0" })
 	if len(pod) != 3 {
 		t.Errorf("the pod was patched %d times, want the word, go and its removal", len(pod))
+	}
+	if live := asked.Take(); !slices.Equal(live, []string{"get StatefulSet dev-etcd"}) {
+		t.Errorf("the birth reads %q past the cache, want the StatefulSet once", live)
 	}
 }
 
@@ -566,7 +571,12 @@ func (n *tenant) untilToldToGo() {
 
 func (n *tenant) holdsBackTheNote() (letsIt func()) {
 	n.t.Helper()
-	inTheWay := filepath.Join(filepath.Dir(n.kubelet.Volume(n.claim())), string(n.pod().UID), "own", "member.json.new")
+	return n.holdsBackTheNoteIn(filepath.Join(filepath.Dir(n.kubelet.Volume(n.claim())), string(n.pod().UID), "own"))
+}
+
+func (n *tenant) holdsBackTheNoteIn(dir string) (letsIt func()) {
+	n.t.Helper()
+	inTheWay := filepath.Join(dir, "member.json.new")
 	if err := os.Mkdir(inTheWay, 0o700); err != nil {
 		n.t.Fatal(err)
 	}
@@ -1063,15 +1073,7 @@ func TestABirthEndsAfterAnOlderWordIsPutBesideTheDataOfTheNewest(t *testing.T) {
 	newest, letsIt := n.records().Seeding.Words[1], n.holdsBackTheNote()
 	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
 	n.kubelet.Crash(n.pod().UID)
-	text, err := etcdpage.WriteWord(etcdpage.Word{ID: older, From: etcdpage.FromEmpty})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pod := n.pod()
-	metav1.SetMetaDataAnnotation(&pod.ObjectMeta, lodiav1alpha1.EtcdStartAnnotation, string(text))
-	if err := env.Client.Update(t.Context(), pod); err != nil {
-		t.Fatal(err)
-	}
+	n.puts(older)
 	letsIt()
 	n.until("the birth has ended", func() bool {
 		if waits := n.waits(); strings.Contains(waits, "a person") {
@@ -1082,6 +1084,225 @@ func TestABirthEndsAfterAnOlderWordIsPutBesideTheDataOfTheNewest(t *testing.T) {
 	if started := n.records().Says.Started; started.Word != newest {
 		t.Errorf("the start ended by the word %s, and the data is of %s", started.Word, newest)
 	}
+}
+
+func (n *tenant) puts(word string) {
+	n.t.Helper()
+	text, err := etcdpage.WriteWord(etcdpage.Word{ID: word, From: etcdpage.FromEmpty})
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	pod := n.pod()
+	metav1.SetMetaDataAnnotation(&pod.ObjectMeta, lodiav1alpha1.EtcdStartAnnotation, string(text))
+	if err := env.Client.Update(n.t.Context(), pod); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+func (n *tenant) untilThePage(what string, is func(*etcdpage.Page) bool) {
+	n.t.Helper()
+	var last *etcdpage.Page
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		n.run()
+		page, err := n.members.Etcd.Page(n.t.Context(), n.pod())
+		if err != nil {
+			continue
+		}
+		if is(page) {
+			return
+		}
+		last = page
+	}
+	n.t.Fatalf("after a minute the page does not say that %s: %+v", what, last)
+}
+
+func (n *tenant) untilToldToGoBy(words int) []string {
+	n.t.Helper()
+	var start *etcd.Seeding
+	n.until(fmt.Sprintf("the pod is told to go by the word %d", words), func() bool {
+		word := n.word()
+		start = n.records().Seeding
+		return start != nil && len(start.Words) == words && word != nil && word.Go && word.ID == start.Words[words-1]
+	})
+	return start.Words
+}
+
+type late struct {
+	client.Client
+	reached, lands chan struct{}
+}
+
+func (l *late) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if _, ok := obj.(*appsv1.StatefulSet); ok {
+		close(l.reached)
+		select {
+		case <-l.lands:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return l.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func (n *tenant) anotherSendsTheRecord() (lands func()) {
+	n.t.Helper()
+	named := func(page *etcdpage.Page) bool { return page.State == etcdpage.StateRuns && page.Cluster != nil }
+	n.untilThePage("the cluster is noted", named)
+	n.kubelet.Crash(n.pod().UID)
+	n.untilThePage("the cluster is noted before its etcd is ready", named)
+	testenv.Eventually(n.t, func() error {
+		answer, err := n.members.Etcd.Ask(n.t.Context(), "dev", n.set(), n.pod())
+		if err == nil {
+			err = answer.NotRead
+		}
+		return err
+	})
+	l := &late{Client: env.Client, reached: make(chan struct{}), lands: make(chan struct{})}
+	another := &members.Reconciler{Client: l, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := another.Reconcile(n.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+		ended <- err
+	}()
+	select {
+	case <-l.reached:
+	case err := <-ended:
+		n.t.Fatalf("the pass that was to send the record ends with %v", err)
+	}
+	return func() {
+		n.t.Helper()
+		close(l.lands)
+		if err := <-ended; err != nil {
+			n.t.Fatal(err)
+		}
+	}
+}
+
+func TestAClusterWhoseRecordIsOnItsWayDoesNotBeginAgainOnceItsVolumeIsEmptied(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	first := n.untilToldToGoBy(1)[0]
+	n.untilRuns()
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	second := n.untilToldToGoBy(2)[1]
+	letsIt := n.holdsBackTheNoteIn(n.kubelet.Volume(n.claim()))
+	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
+	n.kubelet.Crash(n.pod().UID)
+	n.puts(first)
+	letsIt()
+	n.untilThePage("an etcd runs on the data of the second word", func(page *etcdpage.Page) bool {
+		if page.State == etcdpage.StateFailed && n.word().ID == first {
+			n.pass()
+		}
+		return page.State == etcdpage.StateRuns
+	})
+	lands := n.anotherSendsTheRecord()
+
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	n.puts(second)
+	n.untilThePage("the volume is empty", func(page *etcdpage.Page) bool {
+		return page.Word == second && (page.State == etcdpage.StateTried || page.State == etcdpage.StateNoData)
+	})
+	n.pass()
+	lands()
+	n.bears()
+	if started := n.records().Says.Started; started.Word == first || started.Word == second {
+		t.Errorf("the etcd of the word %s serves, and the volume was emptied after its cluster %s had begun", started.Word, started.Cluster)
+	}
+}
+
+func (n *tenant) untilGoIsOnRecord(words int) {
+	n.t.Helper()
+	n.until(fmt.Sprintf("the record says go for the word %d", words), func() bool {
+		start := n.records().Seeding
+		return start != nil && len(start.Words) == words && start.Go != ""
+	})
+}
+
+func TestNoWordGetsItsGoWhereOnlyTheCacheShowsItsStart(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilGoIsOnRecord(1)
+	shows := func(change func(*appsv1.StatefulSet, *etcd.Records)) client.Reader {
+		set, records := n.set(), n.records()
+		change(set, &records)
+		if err := records.Write(set); err != nil {
+			t.Fatal(err)
+		}
+		return &stale{Client: env.Client, shows: set}
+	}
+	fails := func(with error) client.Reader {
+		return interceptor.NewClient(env.Client, interceptor.Funcs{
+			Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return with
+			},
+		})
+	}
+	for name, live := range map[string]client.Reader{
+		"another word is the newest":   shows(func(_ *appsv1.StatefulSet, r *etcd.Records) { r.Seeding.Words = append(r.Seeding.Words, "another") }),
+		"another pod is told to go":    shows(func(_ *appsv1.StatefulSet, r *etcd.Records) { r.Seeding.Go = "another" }),
+		"no pod is told to go":         shows(func(_ *appsv1.StatefulSet, r *etcd.Records) { r.Seeding.Go = "" }),
+		"the start has ended":          shows(func(_ *appsv1.StatefulSet, r *etcd.Records) { r.Seeding = nil }),
+		"the StatefulSet is another":   shows(func(set *appsv1.StatefulSet, _ *etcd.Records) { set.UID = "another" }),
+		"the StatefulSet is not there": fails(apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "statefulsets"}, "dev-etcd")),
+	} {
+		n.members.Reader = live
+		if result, sent := n.pass(); len(sent) != 0 || result.RequeueAfter != time.Second {
+			t.Fatalf("%s: the pass sends %q and comes again after %s, and the word is %+v", name, sent, result.RequeueAfter, n.word())
+		}
+	}
+	refused := errors.New("the API server is away")
+	n.members.Reader = fails(refused)
+	n.sent.Take()
+	_, err := n.members.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+	if sent := n.sent.Take(); !errors.Is(err, refused) || len(sent) != 0 {
+		t.Errorf("without an answer the pass sends %q and ends with %v", sent, err)
+	}
+	n.members.Reader = env.Client
+	if _, sent := n.pass(); !slices.Equal(sent, []string{"patch Pod dev-etcd-0"}) || !n.word().Go {
+		t.Errorf("while the start stands the pass sends %q, and the word is %+v", sent, n.word())
+	}
+}
+
+func TestAnOperatorWithAnOlderStartBeginsNoClusterBesideTheOneThatGoesOnRecord(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilToldToGoBy(1)
+	n.untilRuns()
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	n.untilGoIsOnRecord(2)
+	before, words := n.set(), n.records().Seeding.Words
+	n.puts(words[0])
+	n.untilThePage("the first word has been obeyed", func(page *etcdpage.Page) bool {
+		return page.State == etcdpage.StateNoData && page.Word == words[0]
+	})
+	n.untilToldToGoBy(3)
+	lands := n.anotherSendsTheRecord()
+
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	n.puts(words[1])
+	n.untilThePage("the second word is tried", func(page *etcdpage.Page) bool {
+		return page.State == etcdpage.StateTried && page.Word == words[1]
+	})
+	behind := &members.Reconciler{Client: &stale{Client: env.Client, shows: before}, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
+	if _, err := behind.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)}); err != nil {
+		t.Fatal(err)
+	}
+	lands()
+	formed := n.records().Formed
+	if formed == nil {
+		t.Fatal("the record of the third word's cluster was refused")
+	}
+	n.until("the data is awaited", func() bool {
+		if answers := n.records().Says.Cluster; answers != nil && *answers != formed.Cluster {
+			t.Fatalf("the cluster %s is on record, and %s has begun: %s", formed.Cluster, answers, n.waits())
+		}
+		return strings.Contains(n.waits(), "holds no data of the etcd cluster "+formed.Cluster.String())
+	})
 }
 
 func TestARollLeavesThePodOfAClaimThatIsMarkedForDeletion(t *testing.T) {

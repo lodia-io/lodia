@@ -318,6 +318,7 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a cluster whose members are not listed", member(noBirth, answers(other), unlisted), 0},
 		{"the cluster of the start, whose members are not listed", member(start("this pod", first), answers(makes(first)), unlisted), 0},
 		{"the cluster of the start, which the page does not name yet", member(start("this pod", first), answers(makes(first)), unnamed), time.Hour},
+		{"the cluster of the start, while the page names the one of another word", member(start("this pod", first, second), answers(makes(first)), func(r *reading) { r.page.Cluster = new(makes(second)) }), time.Hour},
 		{"the cluster of the start, whose note cannot be written", member(start("this pod", first), answers(makes(first)), unnoted), time.Hour},
 		{"the cluster of the start, whose page does not answer", member(start("this pod", first), answers(makes(first)), noPage), time.Hour},
 		{"the cluster of the start, which the page named before its etcd ran", member(start("this pod", first), answers(makes(first)), func(r *reading) { r.page.State = etcdpage.StateFailed }), time.Hour},

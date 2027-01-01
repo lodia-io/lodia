@@ -5,6 +5,7 @@ package helper
 
 import (
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -185,6 +186,15 @@ func TestAMemberWithItsDataStarts(t *testing.T) {
 		{"that ended before its first note, in another pod", func(m *member) {
 			m.remove(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile), m.cfg.Word)
 		}, []string{}},
+		{"of a word in its notes, beside another that was obeyed", func(m *member) {
+			m.notes(m.claim, wordB, wordA)
+			m.say(empty(wordB, true))
+		}, []string{wordB, wordA}},
+		{"beside a word of another kind that was obeyed", func(m *member) {
+			m.notes(m.claim, wordB)
+			m.remove(filepath.Join(m.cfg.Own, noteFile))
+			m.say(`{"id":"` + wordB + `","from":"cluster","source":"0dff9075b40debe6"}`)
+		}, []string{wordB}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -259,6 +269,38 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 	if len(full.launches()) != 1 || len(bare.launches()) > 0 {
 		t.Errorf("etcd started as %v and %v, want no start by a word that does not hold", full.launches(), bare.launches())
 	}
+}
+
+func TestAWordThatWasObeyedFailsBesideTheDataOfAWordThatIsInNoNote(t *testing.T) {
+	t.Parallel()
+	m := newMember(t)
+	m.born()
+	m.stop()
+	m.remove(filepath.Join(m.claim, noteFile))
+	m.notes(m.cfg.Own, wordB)
+	claim, own := sums(t, m.claim), sums(t, m.cfg.Own)
+	m.say(empty(wordB, true))
+	m.start()
+
+	page := m.await(etcdpage.StateFailed)
+	if page.Word != wordB || page.Cluster == nil || *page.Cluster != m.cluster(wordA) || !strings.Contains(page.Failed, m.cluster(wordA).String()) {
+		t.Errorf("the page says %+v, want the cluster %s of the data, also in words", page, m.cluster(wordA))
+	}
+	m.says(livePath, http.StatusOK)
+	m.says(readyPath, http.StatusServiceUnavailable)
+	time.Sleep(5 * m.times.look)
+	if page := m.page(); page.State != etcdpage.StateFailed || len(m.launches()) != 1 {
+		t.Errorf("the page says %+v after %v, want no etcd under the word", page, m.launches())
+	}
+	m.unchanged(claim)
+	if after := sums(t, m.cfg.Own); !maps.Equal(own, after) {
+		t.Errorf("the pod's own directory held\n%v\nand holds\n%v", own, after)
+	}
+
+	m.say(empty(wordA, false))
+	m.awaitReady()
+	m.noted(m.claim, wordB, wordA)
+	m.noted(m.cfg.Own, wordB, wordA)
 }
 
 func TestAVolumeOfAnotherIsForeign(t *testing.T) {
