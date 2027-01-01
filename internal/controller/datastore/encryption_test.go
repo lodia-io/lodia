@@ -5,6 +5,7 @@ package datastore_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -25,8 +26,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -44,11 +47,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/encryptionkeys"
-	"go.lodia.io/lodia/internal/etcddruid"
+	engine "go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
 )
@@ -115,31 +121,46 @@ func encrypted(t *testing.T, name string, cfg testetcd.Config, file []byte) *enc
 	return e
 }
 
+func runsEtcd(t *testing.T, c client.Client, cp *lodiav1alpha1.ControlPlane, quota int64, options ...etcdtest.Option) {
+	t.Helper()
+	class := &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{
+		Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")},
+		Etcd:    &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: resource.NewQuantity(quota, resource.BinarySI)},
+	}}
+	if _, err := etcdtest.Apply(t.Context(), c, engine.Inputs{ControlPlane: cp, Class: class}); err != nil {
+		t.Fatal(err)
+	}
+	if err := etcdtest.Serve(t.Context(), c, cp.Namespace, cp.Name, options...); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (e *encryptedTenant) begins(t *testing.T, name, endpoint string, quota int64, file, kubeconfig []byte, address string) {
 	t.Helper()
-	cp, etcd := sampledControlPlane(name, uuid.NewUUID())
+	cp := controlPlane("tenants", name, "")
+	cp.UID = uuid.NewUUID()
 	for _, ready := range []string{lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAccessReady} {
 		cp.Status.Conditions = append(cp.Status.Conditions, metav1.Condition{Type: ready, Status: metav1.ConditionTrue, Reason: "Example", LastTransitionTime: metav1.NewTime(sampledAt)})
 	}
-	etcd.Spec.Etcd.Quota = resource.NewQuantity(max(quota, spaceQuota), resource.BinarySI)
 	owned := func(suffix, dataKey string, data []byte) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-			Namespace: cp.Namespace, Name: cp.Name + "-" + suffix, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}, OwnerReferences: etcd.OwnerReferences,
+			Namespace: cp.Namespace, Name: cp.Name + "-" + suffix, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
 		}, Data: map[string][]byte{dataKey: data}}
 	}
 	e.etcd, e.endpoint, e.clock, e.key, e.file = etcdClient(t, endpoint), endpoint, clocktesting.NewFakeClock(sampledAt), client.ObjectKeyFromObject(cp), file
-	e.stored = fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithStatusSubresource(cp).WithObjects(cp, etcd,
+	e.stored = fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithStatusSubresource(cp).WithObjects(cp,
 		owned("encryption-config", lodiav1alpha1.EncryptionConfigKey, file), owned("lodia-kubeconfig", lodiav1alpha1.KubeconfigKey, kubeconfig),
 		e.pod("a", "10.0.0.1"), e.pod("b", "10.0.0.2")).Build()
+	runsEtcd(t, e.stored, cp, cmp.Or(quota, spaceQuota))
 	live := interceptor.NewClient(e.stored, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 		e.lists++
 		return c.List(ctx, list, opts...)
 	}})
 	e.r = &datastore.EncryptionReconciler{
-		Client: e.stored, Reader: live, Secrets: e.stored, Druid: newDruid(), Clock: e.clock, Timeout: 5 * time.Second,
-		EtcdClient: func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
+		Client: e.stored, Reader: live, Secrets: e.stored, Clock: e.clock, Timeout: 5 * time.Second,
+		EtcdClient: func(ctx context.Context, _ string, _ *appsv1.StatefulSet, _ *corev1.Pod) (*clientv3.Client, error) {
 			e.looks++
-			return dialURL(e.endpoint)(ctx, store)
+			return engine.Connect(ctx, e.endpoint, nil)
 		},
 		Dial: func(ctx context.Context, network, asked string) (net.Conn, error) {
 			ip, _, _ := net.SplitHostPort(asked)
@@ -379,7 +400,7 @@ func TestATenantAtRestIsAskedNothingButTheLookOfTheDay(t *testing.T) {
 		t.Fatalf("after five minutes the status is %+v and etcd was looked at %d times, want %+v and twice", status, e.looks, settled)
 	}
 	rests(3, 72*time.Hour, "the replica")
-	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
+	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
 	rests(2, 6*time.Minute, "another replica")
 	rests(1, 24*time.Hour, "that one")
 }
@@ -397,8 +418,8 @@ func TestAKeyThatTheFileLacksIsToldAtOnceAndLookedForEveryFiveMinutes(t *testing
 		t.Fatalf("the first pass over an old file reports %+v, want %+v", status, lacks)
 	}
 	dial := e.r.EtcdClient
-	e.r.EtcdClient = func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
-		c, err := dial(ctx, store)
+	e.r.EtcdClient = func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
+		c, err := dial(ctx, cp, set, pod)
 		return c, errors.Join(err, c.Close())
 	}
 	e.stores(t, encryptionFile(t, "key-1"))
@@ -486,12 +507,22 @@ func TestAnOldFileIsToldOfWhereNoAPIServerStartsWithIt(t *testing.T) {
 
 func TestAnotherVersionOfTheFileIsLookedAtByItsOwnEvent(t *testing.T) {
 	t.Parallel()
-	ns := namespace(t)
-	cp := formedControlPlane(t, ns, "watched")
+	ns := leftAlone(t)
+	cp := controlPlane(ns, "watched", "")
+	create(t, cp)
+	runsEtcd(t, k8s, cp, spaceQuota)
+	create(t, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "watched-encryption-config", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}},
+		Data:       map[string][]byte{lodiav1alpha1.EncryptionConfigKey: encryptionFile(t, "key-1")},
+	})
+	buildertest.SetCondition(t, k8s, cp, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, "Example", "set by the test")
+	endpoint := testetcd.Start(t, testetcd.Config{}).ClientURL
 	runIn(t, ns, func(mgr ctrl.Manager) error {
 		return (&datastore.EncryptionReconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Timeout: 5 * time.Second,
-			EtcdClient: dialURL(testetcd.Start(t, testetcd.Config{}).ClientURL),
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Clock: clock.RealClock{}, Timeout: 5 * time.Second,
+			EtcdClient: func(ctx context.Context, _ string, _ *appsv1.StatefulSet, _ *corev1.Pod) (*clientv3.Client, error) {
+				return engine.Connect(ctx, endpoint, nil)
+			},
 		}).SetupWithManager(mgr, 1)
 	})
 	for range 2 {
@@ -625,8 +656,6 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20
 	e := encrypted(t, "bounded", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
-	cp, etcd := sampledControlPlane(e.key.Name, e.controlPlane(t).UID)
-	e.edit(t, etcd, func() { etcd.Spec.Etcd.Quota = resource.NewQuantity(quota, resource.BinarySI) })
 	e.size = 4 << 10
 	names := numbered("web", 2_000)
 	e.put(t, "key-1", names...)
@@ -655,7 +684,7 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if status != e.at(version) || e.on(t)["key-2"] != len(names) {
-		t.Errorf("once etcd has room again %s reports %+v and the values are on %v, want all on key-2", cp.Name, status, e.on(t))
+		t.Errorf("once etcd has room again the status is %+v and the values are on %v, want all on key-2", status, e.on(t))
 	}
 }
 
@@ -663,8 +692,6 @@ func TestARefusedSecretTakesNoRoomFromTheOthers(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20
 	e := encrypted(t, "roomy", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
-	_, etcd := sampledControlPlane(e.key.Name, e.controlPlane(t).UID)
-	e.edit(t, etcd, func() { etcd.Spec.Etcd.Quota = resource.NewQuantity(quota, resource.BinarySI) })
 	e.size = 1 << 20
 	for _, name := range numbered("held", 8) {
 		e.put(t, "key-1", name)
@@ -729,6 +756,50 @@ func TestATenantThatIsPausedDeletedOrWithoutItsEtcdIsAskedNothing(t *testing.T) 
 	e.edit(t, cp, func() { cp.Status.Target = &lodiav1alpha1.Target{OperatorRevision: "another"} })
 	if status := e.passes(t, 6*time.Minute); status != e.at(e.secret(t).ResourceVersion) {
 		t.Errorf("a tenant that waits for a release has the status %+v, want its file followed", status)
+	}
+}
+
+func TestALookGoesToTheFirstMemberThatServesAndElseTheLogSaysWhyThereIsNone(t *testing.T) {
+	t.Parallel()
+	edited := func(edit func(*appsv1.StatefulSet)) func(*testing.T, *encryptedTenant, *lodiav1alpha1.ControlPlane) {
+		return func(t *testing.T, e *encryptedTenant, cp *lodiav1alpha1.ControlPlane) {
+			set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "chosen-etcd"}}
+			e.edit(t, set, func() { edit(set) })
+		}
+	}
+	for name, c := range map[string]struct {
+		has          func(*testing.T, *encryptedTenant, *lodiav1alpha1.ControlPlane)
+		dialled, log string
+	}{
+		"with a member down": {func(t *testing.T, e *encryptedTenant, cp *lodiav1alpha1.ControlPlane) {
+			cp.Spec.HighAvailability.FailureTolerance = "Node"
+			runsEtcd(t, e.stored, cp, spaceQuota)
+			runsEtcd(t, e.stored, cp, spaceQuota, etcdtest.Down(0))
+		}, "chosen-etcd-1", ""},
+		"without a quorum": {func(t *testing.T, e *encryptedTenant, cp *lodiav1alpha1.ControlPlane) {
+			runsEtcd(t, e.stored, cp, spaceQuota, etcdtest.QuorumLost())
+		}, "", "no member of StatefulSet chosen-etcd serves"},
+		"of another ControlPlane":    {edited(func(set *appsv1.StatefulSet) { set.OwnerReferences[0].UID = "another" }), "", "the ControlPlane has no StatefulSet chosen-etcd of its own"},
+		"with a record of no member": {edited(func(set *appsv1.StatefulSet) { set.Annotations[lodiav1alpha1.EtcdSaysAnnotation] = "{}" }), "", lodiav1alpha1.EtcdSaysAnnotation},
+	} {
+		e := encrypted(t, "chosen", testetcd.Config{}, encryptionFile(t, "key-1"))
+		dialled, dial := "", e.r.EtcdClient
+		e.r.EtcdClient = func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
+			dialled = pod.Name
+			return dial(ctx, cp, set, pod)
+		}
+		c.has(t, e, e.controlPlane(t))
+		var log string
+		ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { log += args }, funcr.Options{}))
+		if _, err := e.r.Reconcile(ctx, ctrl.Request{NamespacedName: e.key}); err != nil {
+			t.Fatal(err)
+		}
+		if status := e.controlPlane(t).Status.Encryption; dialled != c.dialled || (status.Complete != "") != (c.dialled != "") {
+			t.Errorf("over the etcd %s a look goes to %q and the status is %+v, want %q", name, dialled, status, c.dialled)
+		}
+		if (log != "") != (c.log != "") || !strings.Contains(log, c.log) {
+			t.Errorf("over the etcd %s the log is %q, want %q", name, log, c.log)
+		}
 	}
 }
 

@@ -46,6 +46,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/envoygateway"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/metrics"
@@ -294,7 +295,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		backup:      &datastore.BackupReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Druid: druid},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		space:       &datastore.SpaceReconciler{Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
-		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial},
+		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, EtcdClient: (&etcd.Client{Secrets: secrets, Dial: in.Dial}).Connect, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
 			PKI: &pki.Part{

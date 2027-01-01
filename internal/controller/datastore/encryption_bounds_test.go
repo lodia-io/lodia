@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-logr/logr/funcr"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
@@ -31,7 +32,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/datastore"
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/testetcd"
 )
 
@@ -50,8 +50,8 @@ func (w watchedKV) Get(ctx context.Context, key string, opts ...clientv3.OpOptio
 
 func (e *encryptedTenant) dials(change func(*clientv3.Client)) {
 	dial := e.r.EtcdClient
-	e.r.EtcdClient = func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
-		c, err := dial(ctx, store)
+	e.r.EtcdClient = func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
+		c, err := dial(ctx, cp, set, pod)
 		if err == nil {
 			change(c)
 		}
@@ -211,7 +211,7 @@ func TestAnotherReplicaLooksOnceBeforeItsFiveMinutesAreOver(t *testing.T) {
 	e.put(t, "key-1", "web/a")
 	e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	e.looks = 0
-	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, Druid: e.r.Druid, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
+	e.r = &datastore.EncryptionReconciler{Client: e.r.Client, Reader: e.r.Reader, Secrets: e.r.Secrets, EtcdClient: e.r.EtcdClient, Clock: e.clock, Timeout: e.r.Timeout, Dial: e.r.Dial}
 	if e.passes(t, 4*time.Minute); e.looks != 1 {
 		t.Errorf("within four minutes another replica looks at etcd %d times, want once", e.looks)
 	}
@@ -233,7 +233,7 @@ func TestALookOfTheDayThatFailsIsMadeAgainAfterARestThatLeavesTheWorkerToOthers(
 	e := encrypted(t, "daily", testetcd.Config{}, encryptionFile(t, "key-1"))
 	settled := e.passes(t, 6*time.Minute)
 	const hangs = 10 * time.Second
-	e.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+	e.r.EtcdClient = func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
 		e.clock.Step(hangs)
 		return nil, errors.New("no etcd")
 	}
@@ -368,9 +368,11 @@ func TestACauseThatComesBackAfterAGoodPassIsLoggedAgain(t *testing.T) {
 	var lines []string
 	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
 	answers := e.r.EtcdClient
-	fails := func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errors.New("no etcd") }
+	fails := func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
+		return nil, errors.New("no etcd")
+	}
 	for _, step := range []struct {
-		dial  func(context.Context, *etcddruid.Store) (*clientv3.Client, error)
+		dial  func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error)
 		whole time.Duration
 	}{{fails, 20 * time.Second}, {answers, 4 * time.Minute}, {fails, 3 * time.Minute}} {
 		e.r.EtcdClient = step.dial

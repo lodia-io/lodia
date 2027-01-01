@@ -18,6 +18,7 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/go-logr/logr"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,7 +45,6 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/secretcache"
 )
 
@@ -485,8 +485,8 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	}
 	secrets := secretsOf{}
 	for name, data := range map[string]map[string][]byte{
-		"dev-etcd-client": {corev1.TLSCertKey: certPEM, corev1.TLSPrivateKeyKey: keyPEM},
-		"dev-etcd-ca":     {lodiav1alpha1.CACertKey: caPEM},
+		"dev-etcd-client-1": {corev1.TLSCertKey: certPEM, corev1.TLSPrivateKeyKey: keyPEM},
+		"dev-etcd-ca-1":     {lodiav1alpha1.CACertKey: caPEM},
 	} {
 		key := client.ObjectKey{Namespace: "team-a", Name: name}
 		secrets[key] = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name, UID: types.UID("uid-" + name), ResourceVersion: "1"}, Data: data}
@@ -505,18 +505,22 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	}
 	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
 	etcd.Spec.Etcd.ClientUrlTLS = &druidv1alpha1.TLSConfig{
-		TLSCASecretRef:     druidv1alpha1.SecretReference{SecretReference: corev1.SecretReference{Name: "dev-etcd-ca"}, DataKey: new(lodiav1alpha1.CACertKey)},
-		ClientTLSSecretRef: corev1.SecretReference{Name: "dev-etcd-client"},
+		TLSCASecretRef:     druidv1alpha1.SecretReference{SecretReference: corev1.SecretReference{Name: "dev-etcd-ca-1"}, DataKey: new(lodiav1alpha1.CACertKey)},
+		ClientTLSSecretRef: corev1.SecretReference{Name: "dev-etcd-client-1"},
 	}
 	store, err := c.controlPlane.Datastore.Druid.Get(t.Context(), fake.NewClientBuilder().WithScheme(Scheme()).WithObjects(etcd).Build(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
-		"the etcd sampler":        c.sampler.EtcdClient,
-		"the recovery of an etcd": c.space.EtcdClient, "the encryption keys": c.encryption.EtcdClient,
+	set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
+	set.Spec.Template.Spec.Volumes = []corev1.Volume{{VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dev-etcd-client-1"}}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-0", Namespace: "team-a"}, Status: corev1.PodStatus{PodIP: "10.0.0.1"}}
+	for name, dial := range map[string]func() (*clientv3.Client, error){
+		"the etcd sampler":        func() (*clientv3.Client, error) { return c.sampler.EtcdClient(t.Context(), store) },
+		"the recovery of an etcd": func() (*clientv3.Client, error) { return c.space.EtcdClient(t.Context(), store) },
+		"the encryption keys":     func() (*clientv3.Client, error) { return c.encryption.EtcdClient(t.Context(), "dev", set, pod) },
 	} {
-		dialled, err := dial(t.Context(), store)
+		dialled, err := dial()
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

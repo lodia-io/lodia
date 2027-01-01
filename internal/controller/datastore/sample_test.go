@@ -23,7 +23,10 @@ import (
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc/connectivity"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
@@ -763,6 +766,12 @@ func runIn(t *testing.T, ns string, setup func(ctrl.Manager) error) {
 	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for kind := range options.ByObject {
+		switch kind.(type) {
+		case *appsv1.StatefulSet, *corev1.Pod:
+			options.ByObject[kind] = cache.ByObject{Label: labels.Everything()}
+		}
 	}
 	options.DefaultNamespaces = map[string]cache.Config{ns: {}}
 	mgr, err := ctrl.NewManager(asOperator, ctrl.Options{
