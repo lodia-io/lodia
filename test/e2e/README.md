@@ -33,7 +33,6 @@ The minutes are the whole job's.
 | `e2e-upgrade` | `nightly-upgrade`, 13 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
 | `e2e-upgrade-ha` | `nightly-upgrade`, 15 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup`, taken as its class moves to another prefix, is restored by its Job, with a full snapshot in the new place. |
 | `e2e-maintenance` | `nightly-upgrade`, 11 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
-| `e2e-maintenance` | `nightly-etcd-druid`, 11 | `TestEtcdDruidUpgradeUnderAHeldTenant` | Unless a certificate is renewed, a new etcd-druid changes a tenant's etcd only in its window, once, after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 22 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-restore` | `nightly-full-etcd`, 15 | `TestAFullEtcdTakesWritesAgain` | `Ready` names a full etcd, and Lodia frees and saves it after a deletion. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the tested one, stays `Ready` and loses no request. |
@@ -141,7 +140,6 @@ For good:
 - **The gateway gate: requests may fail while `apiserver-proxy` is replaced**, since the old proxy takes its open connections along.
 - **`TestPublicDiscoveryOnKind`: a call may get no answer.**
   Only a refused token fails the test.
-- **`nightly-etcd-druid`: etcd-druid may reconcile once more than asked**, from its cache, and change nothing.
 - **The fleet limit: a tenant may take a slot that nobody waits for**, if it is the first, or lost `Ready` while it waited.
 - **G4: the times have a margin.**
   A node turns `Unknown` after 60 seconds without a renewal.
@@ -160,8 +158,6 @@ For good:
   The Gateway has the control plane node's address, and [with more nodes](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/cluster/internal/create/actions/kubeadminit/init.go#L124-L126) a taint keeps Envoy off it.
   With Envoy Gateway's default, [`Local`](https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/shared_types.go#L376-L381), nothing would answer there.
 - **G5 tags the second signer `e2e-b`:** ko builds the same image from the same source, and only another name rolls the API server.
-- **`nightly-etcd-druid` pauses etcd-druid's Deployment**, as if mid-rollout, so that only Lodia's wait can hold its request back.
-  It moves the image's tag alone, since both releases' charts have [the same templates](https://github.com/gardener/etcd-druid/compare/v0.39.2...v0.40.1): look again when the version moves.
 - **`nightly-restore` updates a Deployment a hundred times before it deletes the volume.**
   So the API server has seen revisions that the restored etcd gives out again, and misses what comes at them until it restarts.
   That has to be Lodia's doing: when it restarts by itself, the test gives up.
