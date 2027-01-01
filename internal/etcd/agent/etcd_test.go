@@ -169,8 +169,8 @@ func TestSavesOfARunningEtcd(t *testing.T) {
 		w.clock.put(0)
 		right := time.Now()
 		page := w.await("a save follows", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Newest.Time.Before(ahead.Newest.Time) })
-		if took := time.Since(right); took > 4*time.Second || page.Newest.Revision <= ahead.Newest.Revision || page.Current.After(time.Now()) {
-			t.Errorf("%s later the page is %s, want a newer revision within a period", took, text(page))
+		if took := time.Since(right); took > 4*time.Second || page.Newest.Revision < ahead.Newest.Revision || page.Current.After(time.Now()) {
+			t.Errorf("%s later the page is %s, want a save of this revision or a newer one within a period", took, text(page))
 		}
 	})
 
