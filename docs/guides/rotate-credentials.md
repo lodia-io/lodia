@@ -55,7 +55,7 @@ kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=R
 ```
 
 Only then does the leaked kubeconfig stop working.
-Nothing else ends it before it expires: if you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
+Nothing else ends it before it expires: Lodia puts back its ClusterRoleBinding in the cluster and the Secret of its `KubeconfigRequest`.
 
 Deleting the object stops no rotation that has started.
 If something leaks in the middle, create another with the same 0: it ends the grace of the first, and starts by itself after that.

@@ -8,7 +8,7 @@ Decided 2026-12-28.
   The write that makes it records what was asked in the same Secret: the UIDs of the objects and the grace.
   From then on the rotation goes by that Secret, and of its objects only by a lowered `gracePeriodSeconds`.
   What follows holds for keys, too, but a lost encryption key is replaced for no object.
-- **One object replaces one credential**, and waits for no other's.
+- **One object replaces one credential**, and waits for no other's, but where [the signer and the bundle](lost-keys-are-put-back.md) are both lost.
 - Deleting the object stops nothing.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
@@ -19,7 +19,7 @@ Decided 2026-12-28.
 - The shorter grace of a waiting object counts for the rotation under way, too.
   One of the kubelet signer takes only a 0 from it, since only its own object knows which nodes are left.
 - **The first credential is for nobody.**
-  An object from before it gets another once the control plane runs, so that there is an old one that its message can speak of.
+  An object from before it gets another once the control plane runs, so that its message can speak of an old one.
   The cluster CA alone is replaced before that, too, since [an empty etcd waits for it](etcd-data-belongs-to-a-uid.md).
 - **What is lost is replaced once an object that waits says `ifLost: Replace`**, and until then each is `WaitingForCertificates`.
   That is the owner's word that no copy will come, and it counts for all that wait.

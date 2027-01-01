@@ -131,7 +131,7 @@ func TestCARotations(t *testing.T) {
 		rejoined time.Time
 	)
 	key := client.ObjectKey{Namespace: rotationTenant, Name: controlPlane}
-	f := features.New("a rotation of the client CA, of the request CA, of the cluster CA and of etcd's and the front proxy's, one after another, and one of the kubelet signer with a grace and one of the ServiceAccount key and one of the encryption key beside them, and one of the kubelet signer with no grace, on kind, under two nodes, a workload and an exec").
+	f := features.New("a rotation of each of the eight credentials, and another of the kubelet signer with no grace, on kind, under two nodes, a workload and an exec").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			createTenant(ctx, t, k8s, key, rotationClass)
