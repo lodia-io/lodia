@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,14 @@ import (
 	"golang.org/x/time/rate"
 
 	"go.lodia.io/lodia/internal/volumewatch"
+)
+
+const (
+	// maxWithoutData is more than a handshake, or one record of data, takes of a connection.
+	maxWithoutData = 32 << 10
+
+	// sessionMemory is more than a session takes at most, in the heap and on its stacks.
+	sessionMemory = 192 << 10
 )
 
 type Server struct {
@@ -47,10 +56,11 @@ func NewServer(listen, hostname, certDir, upstream, healthAddr string, log *slog
 	s := &Server{
 		Listen: listen, Hostname: hostname, CertDir: certDir, Upstream: upstream, HealthAddr: healthAddr, Log: log,
 		HandshakeTimeout: 10 * time.Second,
-		MaxSessions:      10_000,
-		DialTimeout:      2 * time.Second,
-		HealthTimeout:    5 * time.Second,
-		ReloadRetry:      volumewatch.Retry,
+		// Without a limit to tell Go of, SetMemoryLimit answers with the largest int64.
+		MaxSessions:   min(10_000, debug.SetMemoryLimit(-1)/sessionMemory),
+		DialTimeout:   2 * time.Second,
+		HealthTimeout: 5 * time.Second,
+		ReloadRetry:   volumewatch.Retry,
 
 		refuseLog: everyMinute(),
 		capLog:    everyMinute(),
@@ -119,7 +129,7 @@ func (s *Server) admit(ctx context.Context) func(net.Conn) {
 		}
 		s.conns.Go(func() {
 			defer s.sessions.Add(-1)
-			recovered(ctx, s.Log, func() { s.handle(ctx, tls.Server(raw, cfg)) })
+			recovered(ctx, s.Log, func() { s.handle(ctx, newSession(raw, cfg)) })
 		})
 	}
 }
@@ -140,7 +150,43 @@ func (s *Server) tlsConfig() *tls.Config {
 	}
 }
 
-func (s *Server) handle(ctx context.Context, session *tls.Conn) {
+// session ends at a client that sends more than maxWithoutData with no data in it.
+// crypto/tls takes up to 256 KiB for one message of its own, also after the handshake and with no deadline (go1.27.5 src/crypto/tls/conn.go#L1093-L1120).
+type session struct {
+	*tls.Conn
+	raw *counted
+}
+
+type counted struct {
+	net.Conn
+	withoutData int
+}
+
+var errWithoutData = errors.New("the client sends messages of TLS and no data")
+
+func newSession(raw net.Conn, cfg *tls.Config) *session {
+	c := &counted{Conn: raw}
+	return &session{Conn: tls.Server(c, cfg), raw: c}
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	if c.withoutData > maxWithoutData {
+		return 0, errWithoutData
+	}
+	n, err := c.Conn.Read(p)
+	c.withoutData += n
+	return n, err
+}
+
+func (s *session) Read(p []byte) (int, error) {
+	n, err := s.Conn.Read(p)
+	if n > 0 {
+		s.raw.withoutData = 0
+	}
+	return n, err
+}
+
+func (s *Server) handle(ctx context.Context, session *session) {
 	defer func() { _ = session.Close() }()
 
 	handshake, cancel := context.WithTimeout(ctx, s.HandshakeTimeout)

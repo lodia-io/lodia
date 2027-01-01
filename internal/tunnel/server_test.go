@@ -6,7 +6,12 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +19,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -209,6 +216,129 @@ func TestTheSessionCapCountsFromTheAcceptOn(t *testing.T) {
 	if err := roundTrip(next); err != nil {
 		t.Fatalf("a session after the slot freed: %v", err)
 	}
+}
+
+func TestAClientThatSendsAMessageOfTLSWithoutEndIsClosed(t *testing.T) {
+	f := startServer(t, nil)
+	c, err := messageWithoutEnd(t, f.Listen, f.config(), 2*maxWithoutData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, c); isTimeout(err) {
+		t.Error("the connection stayed open")
+	}
+	eventually(t, "the slot to free", func() bool { return f.sessions.Load() == 0 })
+}
+
+func TestASessionOfDataTakesMoreThanOneWithoutData(t *testing.T) {
+	f := startServer(t, nil)
+	c, err := dialTLS(t, f.Listen, f.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := bytes.Repeat([]byte("data"), maxWithoutData)
+	written := make(chan error, 1)
+	go func() {
+		_, err := c.Write(sent)
+		written <- err
+	}()
+	got := make([]byte, len(sent))
+	if _, err := io.ReadFull(c, got); err != nil {
+		t.Fatalf("of %d bytes sent: %v", len(sent), err)
+	}
+	if err := <-written; err != nil || !bytes.Equal(got, sent) {
+		t.Fatalf("the echo is the same: %v, the write answers %v", bytes.Equal(got, sent), err)
+	}
+}
+
+func TestAtTheirCapTheSessionsStayWithinTheMemoryOfServe(t *testing.T) {
+	const limit = 32 << 20
+	untold := debug.SetMemoryLimit(limit)
+	f := newServerFixture(t, nil, newCA(t, "cluster"))
+	debug.SetMemoryLimit(untold)
+	f.Upstream = startPlainUpstream(t, func(c *net.TCPConn) { _, _ = c.Read(make([]byte, 1)) }).addr
+	writeVolume(t, f.certDir, pairFiles(t, serving(t, f.cluster)))
+	f.start(t)
+	f.waitHealthy(t)
+
+	before := liveMemory()
+	held := int64(0)
+	for ; held <= limit/sessionMemory; held++ {
+		if _, err := messageWithoutEnd(t, f.Listen, f.config(), maxWithoutData-4<<10); err != nil {
+			break
+		}
+	}
+	taken := liveMemory() - before
+	t.Logf("%d sessions take %d KiB each", held, taken/held>>10)
+	if held != f.MaxSessions || f.sessions.Load() != held {
+		t.Errorf("%d sessions were taken and %d are held, want both at the cap of %d", held, f.sessions.Load(), f.MaxSessions)
+	}
+	if taken > limit {
+		t.Errorf("%d sessions take %d MiB, under a limit of %d", held, taken>>20, limit>>20)
+	}
+}
+
+func liveMemory() int64 {
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return int64(m.HeapAlloc + m.StackInuse)
+}
+
+func messageWithoutEnd(t *testing.T, addr string, cfg *tls.Config, size int) (*net.TCPConn, error) {
+	t.Helper()
+	var secrets bytes.Buffer
+	cfg.KeyLogWriter = &secrets
+	raw := dialTCP(t, addr)
+	if err := raw.SetDeadline(time.Now().Add(waitFor)); err != nil {
+		return nil, err
+	}
+	c := tls.Client(raw, cfg)
+	if err := c.Handshake(); err != nil {
+		return nil, err
+	}
+	if suite := c.ConnectionState().CipherSuite; suite != tls.TLS_AES_128_GCM_SHA256 {
+		t.Fatalf("negotiated %s, whose records this test does not write", tls.CipherSuiteName(suite))
+	}
+	_, line, _ := strings.Cut(secrets.String(), "CLIENT_TRAFFIC_SECRET_0 ")
+	line, _, _ = strings.Cut(line, "\n")
+	_, line, _ = strings.Cut(line, " ")
+	secret, err := hex.DecodeString(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := aes.NewCipher(expandLabel(t, secret, "key", 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iv := expandLabel(t, secret, "iv", gcm.NonceSize())
+	const typeCertificate, recordTypeHandshake, recordTypeData = 11, 22, 23
+	message := make([]byte, size)
+	message[0], message[1] = typeCertificate, 4
+	for seq := byte(0); len(message) > 0; seq++ {
+		part := message[:min(len(message), 16<<10)]
+		message = message[len(part):]
+		nonce := bytes.Clone(iv)
+		nonce[len(nonce)-1] ^= seq
+		sealed := len(part) + 1 + gcm.Overhead()
+		header := []byte{recordTypeData, 3, 3, byte(sealed >> 8), byte(sealed)}
+		_, _ = raw.Write(gcm.Seal(header, nonce, append(bytes.Clone(part), recordTypeHandshake), header))
+	}
+	return raw, nil
+}
+
+func expandLabel(t *testing.T, secret []byte, label string, size int) []byte {
+	t.Helper()
+	label = "tls13 " + label
+	key, err := hkdf.Expand(sha256.New, secret, string([]byte{0, byte(size), byte(len(label))})+label+"\x00", size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }
 
 func TestAFailedUpstreamDialClosesTheSession(t *testing.T) {
