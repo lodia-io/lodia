@@ -109,6 +109,7 @@ var serving sync.Mutex
 // Serve writes, for the StatefulSet of cp's etcd, what its members leave at rest: each runs the newest template and serves the cluster on record.
 // It makes the pods with their claims, and replaces the pods of an older template.
 // An option has it otherwise, and a later call without that option takes it back.
+// A StatefulSet that is being deleted stays as it is.
 func Serve(ctx context.Context, c client.Client, namespace, cp string, options ...Option) error {
 	serving.Lock()
 	defer serving.Unlock()
@@ -139,6 +140,7 @@ func Down(ordinal int) Option {
 }
 
 // Unscheduled is a member whose pod no node takes, for what the scheduler says.
+// Once a node takes it, a new pod with another UID stands in its place, where a real one would stay.
 func Unscheduled(ordinal int, message string) Option {
 	return func(s *situation) { s.of(ordinal).unscheduled = message }
 }
@@ -178,6 +180,7 @@ func Full() Option {
 }
 
 // Rolling leaves the pods of these ordinals on the template before the newest, and every other member runs the newest.
+// A manager of SetupWithManager replaces them as soon as the template changes, so beside one there is none to leave.
 func Rolling(ordinals ...int) Option {
 	return func(s *situation) {
 		for _, ordinal := range ordinals {
