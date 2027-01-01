@@ -290,6 +290,7 @@ func TestARotationRestartsItsComponentBesideALostKeyOfAnotherAndTakesNoEditAlong
 		{lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, api, "cakey-cluster", true, false},
 		{lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ServiceAccountKeysSecret, api, "encryption-config", false, false},
 		{lodiav1alpha1.RotationCredentialClusterCA, lodiav1alpha1.CABundleSecret, manager, "cakey-etcd", false, true},
+		{lodiav1alpha1.RotationCredentialClusterCA, lodiav1alpha1.CABundleSecret, manager, "sa-keys", false, true},
 	} {
 		t.Run(fmt.Sprintf("%s beside %s, etcd gone %t", row.credential, row.lost, row.etcdGone), func(t *testing.T) {
 			cp := ran(t)

@@ -410,10 +410,6 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 			if rolls := in.restartTimes()[apiServer].After(issued); rolls == want {
 				t.Errorf("a renewal of its certificate rolls the API server of %s pinned to %q: %t", minor, pin, rolls)
 			}
-			delete(renewed, lodiav1alpha1.KonnectivityServerSecret)
-			if rendered := in.issued(); rendered != want {
-				t.Errorf("without its certificate the API server of %s pinned to %q is rendered: %t, want %t", minor, pin, rendered, want)
-			}
 		}
 	}
 }
@@ -466,9 +462,6 @@ func TestTheTunnelsBundleRestartsTheAPIServerBehindAGatewayAlone(t *testing.T) {
 			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: issued, lodiav1alpha1.ServiceAccountKeysSecret: issued,
 		}
 		in := &inputs{gateway: gateway, certificates: &pki.Answer{RestartTimes: times}}
-		if rendered := in.issued(); rendered == gateway {
-			t.Errorf("without the tunnel's bundle a tenant with a Gateway %t is rendered: %t", gateway, rendered)
-		}
 		times[lodiav1alpha1.TunnelCASecret] = issued.Add(time.Hour)
 		if restarts := in.restartTimes()[apiServer].After(issued); restarts != gateway {
 			t.Errorf("a new time of the tunnel's bundle restarts the API server of a tenant with a Gateway %t: %t", gateway, restarts)

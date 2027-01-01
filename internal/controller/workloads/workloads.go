@@ -390,21 +390,6 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, open
 	return nil
 }
 
-// issued says whether each Secret for which a component restarts is there.
-func (in *inputs) issued() bool {
-	if in.certificates == nil {
-		return false
-	}
-	for _, secrets := range restartsFor(in.images, in.gateway) {
-		for _, s := range secrets {
-			if _, ok := in.certificates.RestartTimes[s]; !ok {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // restartTimes are by component the newest of its Secrets' times and of its template's, so that no answer moves the template back.
 func (in *inputs) restartTimes() map[string]time.Time {
 	out := map[string]time.Time{}
@@ -434,7 +419,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	awaited := in.awaited(cp, exposed, open)
 	files, filesErr := p.files(ctx, cp, plan, memory, awaited == nil && !held)
 
-	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.issued()
+	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && in.certificates != nil
 	policies := objects(networkPolicies(cp, p.Network))
 	config := files.written
 	if in.report != "" && filesErr == nil {
