@@ -104,6 +104,16 @@ kubectl -n team-a create job prod-eu-yearly-first --from=cronjob/prod-eu-yearly
 The daily copy has to go on meanwhile, since each round makes new keys.
 The last rotation, of the kubelet signer, is `Completed` after 30 days.
 
+## From Git, and for many clusters
+
+Created again, the same manifest rotates again.
+So if it came from Git, take it out there once it is `Completed`.
+Its `requestedBy` is then the name of the tool, such as `system:serviceaccount:flux-system:kustomize-controller`.
+
+A rotation waits for no [maintenance window](upgrade-kubernetes.md#maintenance-windows) and for no other cluster.
+What it restarts runs beside what it replaces, so leave [room for that](../operate/sizing.md#leave-room) and create the objects for a few clusters at a time.
+Give each cluster's CronJob a day of its own.
+
 ## What needs your hand
 
 An old copy opens the cluster until these two are rotated as well:

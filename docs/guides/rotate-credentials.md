@@ -52,7 +52,7 @@ spec:
 
 Without the 0, the kubeconfig works on for up to a day.
 
-`requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it.
+`requestedBy` is your name in the management cluster, as `kubectl auth whoami` prints it, or [that of your Git tool](rotate-yearly.md#from-git-and-for-many-clusters).
 You need `create` on `controlplanes/credentialrotation`, and `update` to change its `spec` later.
 
 Wait for the end, which takes a few minutes:
