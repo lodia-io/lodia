@@ -227,6 +227,9 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
 			if c.Name == apiServer || c.Name == "lodia-signer" || c.Name == "wait-secrets" {
 				want = append(want, corev1.EnvVar{Name: "SECRET_TIMES", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['lodia.io/secret-times']"}}})
+				if p := c.StartupProbe; p != nil && p.FailureThreshold*p.PeriodSeconds < 3600 {
+					t.Errorf("%s's %s, which waits for the kubelet's copy of its Secrets, is ended after %d seconds", d.Name, c.Name, p.FailureThreshold*p.PeriodSeconds)
+				}
 				for asked := range strings.SplitSeq(d.Spec.Template.Annotations["lodia.io/secret-times"], ",") {
 					flag, _, _ := strings.Cut(asked, "=")
 					if slices.ContainsFunc(slices.Concat(c.Command, c.Args), func(arg string) bool { return strings.HasPrefix(arg, "--"+flag+"=") }) {
