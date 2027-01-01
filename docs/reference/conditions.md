@@ -61,7 +61,7 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a release. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it if nobody needs it; a deleted cluster's goes by itself. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
-| `WaitingForCertificates` | See `CertificatesReady`. A `CredentialRotation` whose credential is lost waits for [its copy, or for `ifLost: Replace`](../runbooks/ca-key.md#without-a-copy). |
+| `WaitingForCertificates` | See `CertificatesReady`. A `CredentialRotation` that came before the cluster's first start begins by itself after it, and one whose credential is lost waits for [its copy, or for `ifLost: Replace`](../runbooks/ca-key.md#without-a-copy). |
 | `WaitingForDatastore` | See `DatastoreReady`. |
 | `WaitingForAPIServer` | See `APIServerReady`. |
 | `WaitingForAccess` | See `AccessReady`, or the message: the cluster's API does not answer Lodia, or a write to the management cluster fails. |

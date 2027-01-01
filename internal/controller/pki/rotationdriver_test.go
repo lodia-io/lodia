@@ -495,7 +495,6 @@ func TestTheFirstCredentialIsForNobodyAndAnObjectFromBeforeItGetsAnotherAfterIt(
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			cp := controlPlane(t, "driver-first-"+c.name)
-			publishEndpoint(t, cp)
 			r, clock := longLived(), clocktesting.NewFakePassiveClock(time.Now())
 			r.Clock, r.SignerPropagation = clock, propagation
 			o := newRotation(t, cp, "rotate", 3600, withoutGrace, func(s *lodiav1alpha1.CredentialRotationSpec) { s.Credential = c.credential })
@@ -517,7 +516,9 @@ func TestTheFirstCredentialIsForNobodyAndAnObjectFromBeforeItGetsAnotherAfterIt(
 			if uids := uidsOn(secretOf(t, cp, c.secret)); len(uids) != 0 {
 				t.Fatalf("the first %s names %v, want nobody", c.secret, uids)
 			}
-			says("once there is a first one", "the rotation for this object starts by itself, at the latest once the control plane runs with "+c.what+" that is there now")
+			expectCertificatesReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
+			says("once there is a first one, and no address", "the rotation for this object starts by itself, at the latest once the control plane runs with "+c.what+" that is there now")
+			publishEndpoint(t, cp)
 			clock.SetTime(clock.Now().Add(time.Minute))
 			withoutEtcd()
 			if begun := len(uidsOn(secretOf(t, cp, c.secret))) > 0; begun != c.withoutEtcd {
