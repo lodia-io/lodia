@@ -92,21 +92,32 @@ func TestACertificateStaysUntilTheNewOneIsAcceptedByWhoeverTrustsAnyCABefore(t *
 	if err != nil {
 		t.Fatal(err)
 	}
+	const ahead = 30 * time.Minute
+	early, err := certs.NewCA("client-ca@early", now.Add(ahead), 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	linked := record{authority: records[1]}
 	behind := linked.counted(set{oldest.Cert}, false)
+	unlinked := func(before *certs.Certificate) record {
+		return record{authority: authority{own: cas[1], replaced: set{before.Cert}}}
+	}
 	for _, c := range []struct {
 		name  string
 		rec   record
 		ca    *certs.Certificate
+		ahead time.Duration
 		told  set
 		taken bool
 		want  bool
 	}{
-		{"a link leads to the only one before", linked, cas[0], linked.replaced, false, false},
-		{"no link leads to the one that the others trust", behind, oldest, set{oldest.Cert}, false, true},
-		{"the others trust all of them", behind, oldest, behind.trusted(), true, false},
+		{"a link leads to the only one before", linked, cas[0], 0, linked.replaced, false, false},
+		{"no link leads to the one that the others trust", behind, oldest, 0, set{oldest.Cert}, false, true},
+		{"the others trust all of them", behind, oldest, 0, behind.trusted(), true, false},
+		{"it was made by a clock that was ahead", unlinked(oldest), oldest, ahead, set{oldest.Cert}, false, true},
+		{"its CA was made by a clock that was ahead", unlinked(early), early, 0, set{early.Cert}, false, true},
 	} {
-		stored, err := c.ca.Issue(certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}, now, time.Hour)
+		stored, err := c.ca.Issue(certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}, now.Add(c.ahead), time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
