@@ -13,7 +13,6 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -52,7 +51,6 @@ import (
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectwrite"
-	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/secretcache"
 )
 
@@ -132,7 +130,6 @@ func Kinds(served Served) ([]consistency.Kind, error) {
 		{Object: metadataOf(corev1.SchemeGroupVersion.WithKind("Secret")), Selector: labelled},
 		{Object: &networkingv1.NetworkPolicy{}, Selector: labelled},
 		{Object: &policyv1.PodDisruptionBudget{}, Selector: labelled},
-		{Object: &batchv1.Job{}, Selector: labelled},
 		{Object: druid.StoreObject(), Selector: labelled},
 		{Object: druid.RolloutObject(), Selector: etcddruid.Labelled()},
 		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
@@ -222,7 +219,7 @@ func transform(obj any) (any, error) {
 		if o.GetAPIVersion() == "v1" && o.GetKind() == "Secret" {
 			unstructured.RemoveNestedField(o.Object, "data")
 		}
-	// Only the Jobs of the rehearsals read more of the spec of etcd's, live.
+	// Nothing reads more of the spec of etcd's.
 	case *appsv1.StatefulSet:
 		o.Spec = appsv1.StatefulSetSpec{Replicas: o.Spec.Replicas}
 	}
@@ -329,10 +326,8 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		nodes:     newNodes(secrets, in.Config.Health),
 		rehearsal: newRehearsal(secrets, druid, in),
 	}
-	c.backupRehearsal = &datastore.BackupRehearsalReconciler{
-		Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{},
-		Places: &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
-	}
+	c.backupRehearsal = &datastore.BackupRehearsalReconciler{Druid: druid}
+	c.backupRehearsal.Record, c.backupRehearsal.Client, _ = recorded()
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
 	for _, each := range []struct {
 		record **consistency.Record
@@ -344,7 +339,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		{&c.health.Record, &c.health.Client, &c.health.Reader},
 		{&c.nodes.Record, &c.nodes.Client, &c.nodes.Reader},
 		{&c.rehearsal.Record, &c.rehearsal.Client, &c.rehearsal.Reader},
-		{&c.backupRehearsal.Record, &c.backupRehearsal.Client, &c.backupRehearsal.Reader},
 		{&c.encryption.Record, &c.encryption.Client, &c.encryption.Reader},
 		{&c.space.Record, &c.space.Client, &c.space.Reader},
 	} {

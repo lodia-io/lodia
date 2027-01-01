@@ -21,7 +21,6 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -36,7 +35,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
-	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -56,7 +54,6 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/operator"
-	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -221,18 +218,18 @@ func TestMain(m *testing.M) {
 		env.Fatal("records", err)
 	}
 	record, recording, reader := recorded()
-	rehearsalRecord, rehearsalRecording, rehearsalReader := recorded()
+	rehearsalRecord, rehearsalRecording, _ := recorded()
 	managerReads, rehearsalReads = newReads(recording), newReads(rehearsalRecording)
 	built := builder(managerReads, reader, revision)
 	built.Record, managerLatches = record, built.Datastore.Latches
 	if err := built.SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
-	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Reader: rehearsalReader, Record: rehearsalRecord, Druid: newDruid(), Clock: clock.RealClock{}, Places: &rehearsal.Places{}}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Record: rehearsalRecord, Druid: newDruid()}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("backup rehearsal reconciler", err)
 	}
 	ctx := env.StartManager(mgr)
-	for _, obj := range []client.Object{&lodiav1alpha1.Backup{}, &druidv1alpha1.EtcdCopyBackupsTask{}, &batchv1.Job{}} {
+	for _, obj := range []client.Object{&lodiav1alpha1.Backup{}, &druidv1alpha1.EtcdCopyBackupsTask{}} {
 		if _, err := mgr.GetCache().GetInformer(ctx, obj); err != nil {
 			env.Fatal("informer", err)
 		}

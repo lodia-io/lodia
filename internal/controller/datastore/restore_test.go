@@ -16,7 +16,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,8 +26,6 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 )
-
-var errUnanswered = errors.New("injected: the etcd did not answer")
 
 func operatorBy(c client.Client, clk clock.PassiveClock) *controlplane.Reconciler {
 	r := builder(c, apiReader, revision)
@@ -132,30 +129,6 @@ func (r *restore) noEtcd(t *testing.T) {
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: r.ns, Name: restoredCP + "-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
 		t.Errorf("want no Etcd, got %v", err)
 	}
-}
-
-type replacing struct {
-	client.WithWatch
-	t        *testing.T
-	kind     client.Object
-	replaced types.UID
-}
-
-func (r *replacing) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	if reflect.TypeOf(obj) == reflect.TypeOf(r.kind) && r.replaced == "" {
-		fresh := obj.DeepCopyObject().(client.Object)
-		fresh.SetResourceVersion("")
-		fresh.SetUID("")
-		fresh.SetManagedFields(nil)
-		if err := k8s.Delete(ctx, obj); err != nil {
-			r.t.Fatal(err)
-		}
-		if err := k8s.Create(ctx, fresh); err != nil {
-			r.t.Fatal(err)
-		}
-		r.replaced = fresh.GetUID()
-	}
-	return r.WithWatch.Delete(ctx, obj, opts...)
 }
 
 func owned(t *testing.T, obj client.Object, cp *lodiav1alpha1.ControlPlane) {

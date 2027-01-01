@@ -19,10 +19,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
-	"go.lodia.io/lodia/internal/rehearsal"
 )
 
 func TestAFailedCopySaysWhyByItsMessageThenItsLastErrorThenItsReason(t *testing.T) {
@@ -115,7 +115,7 @@ func TestTheJobPoliciesSelectTheirJobsPodsAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		pods[name+" member"] = member.Labels
-		pods[name+" rehearsal of a restore"] = rehearsal.Labels(name)
+		pods[name+" rehearsal of a restore"] = map[string]string{lodiav1alpha1.ControlPlaneLabel: name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent, contract.RehearsalLabel: contract.RestoreRehearsal}
 		pods[name+" rehearsal of a minor step"] = map[string]string{lodiav1alpha1.ControlPlaneLabel: name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}
 	}
 	policies, err := e.JobPolicies(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}, egress.Default())

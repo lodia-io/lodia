@@ -17,8 +17,6 @@ import (
 func TestTheRehearsalOfBackupsWakesForWhatItReads(t *testing.T) {
 	waketest.Wakes(t, backupRehearsalWatch,
 		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
-		"status.conditions[DatastoreReady].status",
-		"status.conditions[BackupReady].status", "status.conditions[BackupReady].reason",
 	)
 }
 
@@ -37,24 +35,6 @@ func TestTheReconcilerOfTheEncryptionKeysWakesForWhatItReads(t *testing.T) {
 		"status.conditions[DatastoreReady].status[False→True]", "status.conditions[DatastoreReady].status[Unknown→True]",
 		"status.conditions[DatastoreReady].status[True→False]", "status.conditions[DatastoreReady].status[True→Unknown]",
 	)
-}
-
-func TestTheRehearsalOfBackupsWakesForTheCredentialsOfItsStoreAndForNoOtherSecret(t *testing.T) {
-	for _, row := range []struct {
-		name   string
-		labels map[string]string
-		wakes  bool
-	}{
-		{"dev-etcd-backup", map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}, true},
-		{"dev-etcd-server-7", map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}, false},
-		{"dev-etcd-backup", map[string]string{lodiav1alpha1.ControlPlaneLabel: "prod"}, false},
-		{"dev-etcd-backup", nil, false},
-	} {
-		secret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: row.name, Labels: row.labels}}
-		if wakes := isBackupSecret(secret); wakes != row.wakes {
-			t.Errorf("Secret %s labelled %v wakes the rehearsal: %t, want %t", row.name, row.labels, wakes, row.wakes)
-		}
-	}
 }
 
 func TestAnotherMessageOfAConditionThatItWritesDoesNotWakeTheBackupReconciler(t *testing.T) {
