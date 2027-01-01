@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +52,9 @@ func (a *Agent) save(ctx context.Context, v view, cause objectstore.Cause, r *re
 	}
 	if r != nil {
 		r.saving = false
+		if r.open() && !a.state.view.leads {
+			a.state.requests = slices.DeleteFunc(a.state.requests, func(other *request) bool { return other == r })
+		}
 	}
 	return err
 }

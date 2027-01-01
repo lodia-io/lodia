@@ -128,9 +128,13 @@ func TestARequestIsAnsweredByItsParametersAndByWhoLeads(t *testing.T) {
 	if got := w.ask("c"); got != http.StatusConflict {
 		t.Errorf("a member that does not lead answers %d, want 409", got)
 	}
-	w.clock.pass(61 * time.Minute)
-	etcd.leads(true)
-	w.await("the page holds the requests no longer", func(p etcdpage.Saves) bool { return p.Leads && len(p.Asked) == 0 })
+	w.clock.pass(59 * time.Minute)
+	time.Sleep(100 * time.Millisecond)
+	if page, err := w.get(); err != nil || page.Asked["a"].Done == nil || page.Asked["b"].Done == nil {
+		t.Errorf("59 minutes later the page is %s, %v, want both requests", text(page), err)
+	}
+	w.clock.pass(2 * time.Minute)
+	w.await("the page holds the requests no longer", func(p etcdpage.Saves) bool { return !p.Leads && len(p.Asked) == 0 })
 	if n := len(w.objects()); n != 3 {
 		t.Errorf("the store has %d saves, want 3", n)
 	}

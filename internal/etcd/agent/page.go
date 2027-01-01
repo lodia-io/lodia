@@ -45,14 +45,9 @@ func (r *request) page(fails *etcdpage.Failure) etcdpage.Asked {
 	return asked
 }
 
-func onlyOpen(all []*request) []*request {
-	return slices.DeleteFunc(all, func(r *request) bool { return !r.saving })
-}
-
 func (a *Agent) waiting() []*request {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.state.requests = slices.DeleteFunc(a.state.requests, func(r *request) bool { return r.done != "" && a.now().Sub(r.ended) >= askedKept })
 	return slices.DeleteFunc(slices.Clone(a.state.requests), func(r *request) bool { return !r.open() })
 }
 

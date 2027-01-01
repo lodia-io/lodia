@@ -93,10 +93,39 @@ func TestAMemberThatDoesNotAnswerChangesNothingButSilent(t *testing.T) {
 	w.await("the member answers again", func(p etcdpage.Saves) bool { return p.Silent.IsZero() && p.Leads && p.Read })
 }
 
+func TestARequestThatIsNotDoneIsForgottenWithTheLeadership(t *testing.T) {
+	w, etcd := beside(t, nil)
+	hold := make(chan struct{})
+	w.store.Next("UploadPart", storetest.Fault{}, storetest.Fault{}, storetest.Fault{Hold: hold, Status: http.StatusForbidden, Code: "AccessDenied"})
+	w.start()
+	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
+	w.asked("done")
+	w.ask("open")
+	w.store.Await(t, "UploadPart", 3)
+	w.ask("waiting")
+	etcd.leads(false)
+	page := w.await("the member does not lead", func(p etcdpage.Saves) bool { return !p.Leads })
+	if _, waiting := page.Asked["waiting"]; waiting || !page.Asked["open"].Saving || page.Asked["done"].Done == nil {
+		t.Errorf("the page is %s, want the request that is done and the one that is under way", text(page))
+	}
+	close(hold)
+	page = w.await("the save failed", func(p etcdpage.Saves) bool { return p.Failed.Save != nil && p.Saving == nil })
+	if _, open := page.Asked["open"]; open || page.Asked["done"].Done == nil {
+		t.Errorf("the page is %s, want the request that is done alone", text(page))
+	}
+	etcd.leads(true)
+	w.clock.pass(time.Minute)
+	page = w.await("the directory is read", func(p etcdpage.Saves) bool { return p.Read && p.Failed.Save == nil })
+	time.Sleep(200 * time.Millisecond)
+	if len(page.Asked) != 1 || etcd.opened() != 3 || len(w.objects()) != 2 {
+		t.Errorf("once it leads again the page is %s with %d saves, want none for what was asked before", text(page), len(w.objects()))
+	}
+}
+
 func TestAnotherClusterUnderTheMemberBeginsAnew(t *testing.T) {
 	w, etcd := beside(t, nil)
 	w.start()
-	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
+	w.asked("done")
 	w.store.Next("CreateMultipartUpload", storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
 	w.ask("old")
 	w.await("the request failed", func(p etcdpage.Saves) bool { return p.Asked["old"].Failed != nil })

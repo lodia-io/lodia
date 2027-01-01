@@ -165,6 +165,7 @@ func (a *Agent) ask(ctx context.Context) {
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		a.state.requests = slices.DeleteFunc(a.state.requests, func(r *request) bool { return !r.open() && a.now().Sub(r.ended) >= askedKept })
 		if err != nil {
 			if a.state.silent.IsZero() {
 				a.state.silent = asked
@@ -184,6 +185,7 @@ func (a *Agent) ask(ctx context.Context) {
 }
 
 // see forgets the bucket when the leadership or the cluster changes, since others have saved and deleted there meanwhile.
+// A request that waits goes with the leadership: who wants the save asks the member that leads.
 // The pauses after failures stay, or a leadership that comes and goes would try a broken store each second.
 func (a *Agent) see(next view) {
 	s := &a.state
@@ -191,9 +193,8 @@ func (a *Agent) see(next view) {
 	if s.answered && next == s.view {
 		return
 	}
-	if s.answered && next.cluster != s.view.cluster {
-		s.requests = onlyOpen(s.requests)
-	}
+	another := next.cluster != s.view.cluster
+	s.requests = slices.DeleteFunc(s.requests, func(r *request) bool { return !r.saving && (another || r.open() && !next.leads) })
 	next.era++
 	s.view, s.answered, s.known, s.waits = next, true, nil, ""
 	a.log.Info("the member answers", "leads", next.leads, "member", next.member, "cluster", next.cluster)
