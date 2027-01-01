@@ -66,7 +66,7 @@ const (
 	statusWritesPerConflict   = 50
 )
 
-var periodic = []string{health.Name, health.NodesName, datastore.SampleName, tenant.Name}
+var periodic = []string{health.Name, health.NodesName, datastore.SampleName, datastore.EncryptionName, tenant.Name}
 
 func TestMain(m *testing.M) {
 	if settings := os.Getenv(operatorEnv); settings != "" {
@@ -127,14 +127,29 @@ func TestFleet(t *testing.T) {
 	f.write()
 }
 
-func TestEveryConnectionToATenantGoesThroughTheDial(t *testing.T) {
+func TestASmallFleetComesToRest(t *testing.T) {
+	const size = 40
 	dir := t.TempDir()
 	f := startFleet(t, dir)
 	f.op = startOperator(t, dir, f.cfg, f.settings)
-	f.createOnly(1, 2)
+	f.createOnly(1, size)
 	f.waitFor("every ControlPlane Ready, its nodes counted", time.Now(), 2*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
 		return readyAt(cp) && cp.Status.Nodes != (lodiav1alpha1.NodesStatus{}) && ptr.Deref(cp.Status.Nodes.Total, 0) == nodesPerTenant
 	})
+	f.waitFor("every tenant's encryption keys followed", time.Now(), 2*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
+		return cp.Status.Encryption.Complete != "" && cp.Status.Encryption.WaitsFor == ""
+	})
+	var passes map[string]float64
+	for range 8 {
+		before, _ := f.settle(time.Minute)
+		time.Sleep(10 * time.Second)
+		after, _ := f.settle(time.Minute)
+		if passes = only(diff(before, after).reconciles); len(passes) == 0 {
+			break
+		}
+	}
+	f.wantNone(passes)
+	f.write()
 }
 
 func startFleet(t *testing.T, dir string) *fleet {
@@ -153,8 +168,8 @@ func startFleet(t *testing.T, dir string) *fleet {
 	f := &fleet{t: t, cfg: cfg, admin: admin, dir: dir}
 	f.platform = startPlatform(t, cfg, admin, logs)
 	f.cache = f.platform.mgr.GetCache()
-	f.tenants = startTenants(t, admin, cfg, nodesPerTenant)
-	f.settings = operatorSettings{Tenants: f.tenants.address(), Etcd: testetcd.Start(t, testetcd.Config{}).ClientURL, Version: firstVersion, MaxConcurrentRollouts: operator.DefaultConfig().Fleet.MaxConcurrentRollouts}
+	f.tenants = startTenants(t, admin, cfg, nodesPerTenant, testetcd.Start(t, testetcd.Config{}).ClientURL)
+	f.settings = operatorSettings{Tenants: f.tenants.address(), Etcd: f.tenants.etcd, Version: firstVersion, MaxConcurrentRollouts: operator.DefaultConfig().Fleet.MaxConcurrentRollouts}
 	return f
 }
 
@@ -326,7 +341,8 @@ func waitsFor(cp *lodiav1alpha1.ControlPlane) string {
 	if first, _, ok := strings.Cut(c.Message, ":"); ok && c.Status != metav1.ConditionTrue {
 		reason = first + " " + reason
 	}
-	return fmt.Sprintf("Ready %s %s at %d of %d", c.Status, reason, c.ObservedGeneration, cp.Generation)
+	keys := cp.Status.Encryption
+	return fmt.Sprintf("Ready %s %s at %d of %d, encryption keys complete %t and waiting for %q", c.Status, reason, c.ObservedGeneration, cp.Generation, keys.Complete != "", keys.WaitsFor)
 }
 
 func (f *fleet) settle(timeout time.Duration) (operatorStats, time.Time) {
@@ -373,8 +389,8 @@ func busy(a, b operatorStats) string {
 }
 
 func (f *fleet) rest() {
-	f.waitFor("every tenant's own copies of the CAs looked at, five minutes after the bundles were made", time.Now(), 10*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
-		return cp.Status.Addons != nil && cp.Status.Addons.TrustTime != nil
+	f.waitFor("every tenant's own copies of the CAs looked at, and its encryption key in use, five minutes after they were made", time.Now(), 10*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
+		return cp.Status.Addons != nil && cp.Status.Addons.TrustTime != nil && cp.Status.Encryption.Rewritten != ""
 	})
 	f.settle(10 * time.Minute)
 	before, err := f.op.read(f.t.Context())
@@ -409,9 +425,17 @@ func (f *fleet) rest() {
 	if most := uint64(liveHeap + f.size*liveHeapPerTenant); last.HeapLive > most {
 		f.t.Errorf("at rest the operator holds %s of live heap, want at most %s: %s, and %s a tenant", mib(last.HeapLive), mib(most), mib(liveHeap), mib(liveHeapPerTenant))
 	}
+	f.wantNone(only(d.reconciles))
 	f.report("at rest: passes %s; errors %s; the status writes that conflicted: %s", counts(d.reconciles, restWindow), counts(d.errors, 0), counts(d.conflicts, 0))
 	f.report("at rest: health passes a tenant every %s; health-nodes every %s", quantiles(intervals[kindProbe+"/"+classHonest]), quantiles(intervals[kindNodeLeases+"/"+classHonest]))
 	f.report("at rest: memory at the end %s; peak %s; %s a tenant by RSS, %s by heap in use", last, peak, kib(last.RSS, f.size), kib(last.HeapInuse, f.size))
+}
+
+func (f *fleet) wantNone(passes map[string]float64) {
+	f.t.Helper()
+	if len(passes) > 0 {
+		f.t.Errorf("%d tenants at rest still have passes: %s; have the stand-ins answer what the reconciler waits for, or name it in periodic if it comes back by design", f.size, counts(passes, 0))
+	}
 }
 
 func (f *fleet) healthWithin(step string, intervals []time.Duration) {
