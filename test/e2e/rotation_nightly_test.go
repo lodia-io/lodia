@@ -248,7 +248,6 @@ func TestCARotations(t *testing.T) {
 			requestsStarted = requests.CreationTimestamp.Time
 			requestsLeft = oldCALeaves(ctx, t, k8s, key, trusted, 5*time.Minute)
 			t.Logf("the old request CA left the bundle at %s, %s after the object's creation", requestsLeft.UTC().Format(time.RFC3339), requestsLeft.Sub(requestsStarted))
-			late := time.After(10 * time.Minute)
 			for name, ended := range requestStreams {
 				select {
 				case e := <-ended:
@@ -256,7 +255,7 @@ func TestCARotations(t *testing.T) {
 					if e.at.Before(requestsLeft) {
 						t.Errorf("%s ended at %s, before the old request CA left at %s", name, e.at.Format(time.RFC3339Nano), requestsLeft.UTC().Format(time.RFC3339))
 					}
-				case <-late:
+				case <-time.After(10 * time.Minute):
 					t.Errorf("%s opened with the KubeconfigRequest's kubeconfig still runs 10 minutes after the old request CA left", name)
 				}
 			}
