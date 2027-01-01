@@ -21,6 +21,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -194,13 +195,21 @@ type situation struct {
 	members                      map[int]*member
 	quorumLost, full, unobserved bool
 	waits                        string
+	// quorum says that a read through it is answered.
+	quorum bool
 }
 
+// member is one as the options have it and, from pod on, as look finds it.
 type member struct {
 	down, older       bool
 	unscheduled, says string
 	waiting           *corev1.ContainerStateWaiting
 	ended             *corev1.ContainerStateTerminated
+
+	// pod is the one that stands, if any: it stays, or it goes and another is made, unless the claim is being deleted.
+	pod                    *corev1.Pod
+	stays, made            bool
+	votes, answers, serves bool
 }
 
 func (s *situation) of(ordinal int) *member {
@@ -210,18 +219,23 @@ func (s *situation) of(ordinal int) *member {
 	return s.members[ordinal]
 }
 
-func (s *situation) serves(ordinal int) bool { return s.of(ordinal).answers() && !s.quorumLost }
+func (m *member) runs() bool { return (m.stays || m.made) && m.unscheduled == "" && m.waiting == nil }
 
-func (m *member) runs() bool { return m.unscheduled == "" && m.waiting == nil }
-
-func (m *member) answers() bool { return m.runs() && !m.down }
+func (m *member) node() string {
+	if m.unscheduled != "" {
+		return ""
+	}
+	return node
+}
 
 func serve(ctx context.Context, c client.Client, namespace, cp string, options ...Option) error {
-	s := &situation{members: map[int]*member{}}
-	for _, option := range options {
-		option(s)
-	}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error { return s.write(ctx, c, namespace, cp) })
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		s := &situation{members: map[int]*member{}}
+		for _, option := range options {
+			option(s)
+		}
+		return s.write(ctx, c, namespace, cp)
+	})
 }
 
 func (s *situation) write(ctx context.Context, c client.Client, namespace, cp string) error {
@@ -241,38 +255,41 @@ func (s *situation) write(ctx context.Context, c client.Client, namespace, cp st
 	if err != nil {
 		return err
 	}
-	if err := s.possible(set, records, int(wanted)); err != nil {
-		return err
-	}
-	scaled := set.DeepCopy()
-	scaled.Spec.Replicas = &wanted
-	if err := record(ctx, c, scaled, set); err != nil {
-		return err
-	}
-	set = scaled
-	pods, err := s.pods(ctx, c, set, cp)
+	revision, err := revisionOf(set)
 	if err != nil {
 		return err
 	}
-	if records, err = s.records(records, set, owner, pods); err != nil {
+	if err := s.possible(set, records, wanted); err != nil {
 		return err
 	}
-	written := set.DeepCopy()
+	replicas, err := s.look(ctx, c, set, cp, revision, records, wanted)
+	if err != nil {
+		return err
+	}
+	scaled := set.DeepCopy()
+	scaled.Spec.Replicas = &replicas
+	if err := record(ctx, c, scaled, set); err != nil {
+		return err
+	}
+	pods, err := s.pods(ctx, c, scaled, cp, revision)
+	if err != nil {
+		return err
+	}
+	if records, err = s.records(records, scaled, owner); err != nil {
+		return err
+	}
+	written := scaled.DeepCopy()
 	if err := records.Write(written); err != nil {
 		return err
 	}
-	if err := record(ctx, c, written, set); err != nil {
+	if err := record(ctx, c, written, scaled); err != nil {
 		return err
 	}
 	before := written.DeepCopy()
 	if s.unobserved {
 		written.Status.ObservedGeneration = min(written.Status.ObservedGeneration, written.Generation-1)
 	} else {
-		revision, err := revisionOf(written)
-		if err != nil {
-			return err
-		}
-		written.Status = counted(written, revision, slices.DeleteFunc(slices.Clone(pods), func(pod *corev1.Pod) bool { return pod == nil }))
+		written.Status = counted(written, revision, pods)
 	}
 	return report(ctx, c, written, before)
 }
@@ -286,26 +303,97 @@ func controlPlaneOf(set *appsv1.StatefulSet, cp string) *metav1.OwnerReference {
 	return owner
 }
 
-// possible refuses what no cluster could show, or what would read as something else than it is named.
-func (s *situation) possible(set *appsv1.StatefulSet, records etcd.Records, wanted int) error {
-	answer := wanted
-	for ordinal, m := range s.members {
-		if ordinal >= wanted {
+// possible refuses options that no cluster could show, or that would read as something else than they are named.
+func (s *situation) possible(set *appsv1.StatefulSet, records etcd.Records, wanted int32) error {
+	for ordinal := range s.members {
+		if ordinal >= int(wanted) {
 			return fmt.Errorf("StatefulSet %s has no member %d: %d are wanted", set.Name, ordinal, wanted)
-		}
-		if !m.answers() {
-			answer--
 		}
 	}
 	switch {
 	case s.quorumLost && records.Formed == nil:
 		return fmt.Errorf("StatefulSet %s has no etcd cluster on record that could lose its quorum: serve it first", set.Name)
-	case s.full && answer == 0:
-		return fmt.Errorf("no member of StatefulSet %s answers and could name an alarm", set.Name)
 	case s.unobserved && set.Generation == 1 && set.Status.ObservedGeneration == 1:
 		return fmt.Errorf("StatefulSet %s has had one generation, and the status before it counts nothing: change its spec first", set.Name)
 	}
 	return nil
+}
+
+// look reads the pods, finds who votes, answers and serves, and returns how many replicas there are to be.
+// Before a cluster is on record its one voter is member 0, which begins it.
+// Who answers beside a quorum joins, and replicas goes down only while those that stay have one, too.
+func (s *situation) look(ctx context.Context, c client.Client, set *appsv1.StatefulSet, cp, revision string, records etcd.Records, wanted int32) (int32, error) {
+	replicas := max(wanted, ptr.Deref(set.Spec.Replicas, 1))
+	for i := range int(replicas) {
+		m, name := s.of(i), contract.EtcdPodName(cp, i)
+		if err := s.find(ctx, c, set, cp, revision, i); err != nil {
+			return 0, err
+		}
+		m.votes, m.answers = i == 0, m.runs() && !m.down
+		if records.Formed != nil {
+			m.votes = slices.ContainsFunc(records.Formed.Voters, func(v etcd.Voter) bool { return v.Name == name })
+		}
+	}
+	s.quorum = s.majority(replicas)
+	if s.quorum && s.majority(wanted) {
+		replicas = wanted
+	}
+	answered := false
+	for i := range int(replicas) {
+		m := s.of(i)
+		m.serves = m.answers && s.quorum
+		m.votes = m.votes || m.serves
+		m.answers = m.answers && m.votes
+		answered = answered || m.answers
+	}
+	if s.full && !answered {
+		return 0, fmt.Errorf("no member of StatefulSet %s answers and could name an alarm", set.Name)
+	}
+	return replicas, nil
+}
+
+// majority says that more than half of the voters among the first n members answer
+// (https://github.com/etcd-io/raft/blob/v3.7.0/quorum/majority.go#L190).
+func (s *situation) majority(n int32) bool {
+	voters, answer := 0, 0
+	for i := range int(n) {
+		if m := s.of(i); m.votes {
+			voters++
+			if m.answers {
+				answer++
+			}
+		}
+	}
+	return 2*answer > voters && !s.quorumLost
+}
+
+// find reads the pod of a member, and whether it stays or another is made.
+// One stays only where it can come to say what the member says.
+func (s *situation) find(ctx context.Context, c client.Client, set *appsv1.StatefulSet, cp, revision string, ordinal int) error {
+	m, pod := s.of(ordinal), &corev1.Pod{}
+	err := c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: contract.EtcdPodName(cp, ordinal)}, pod)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if err == nil && metav1.IsControlledBy(pod, set) {
+		m.pod = pod
+		hasRun := slices.ContainsFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool {
+			return c.State.Running != nil || c.LastTerminationState.Terminated != nil
+		})
+		newest := pod.Labels[appsv1.ControllerRevisionHashLabelKey] == revision
+		m.stays = pod.DeletionTimestamp.IsZero() && pod.Spec.NodeName == m.node() && (m.waiting == nil || m.ended != nil || !hasRun) &&
+			(s.unobserved || newest != m.older)
+	}
+	switch {
+	case m.stays, s.unobserved && m.pod == nil:
+		return nil
+	case s.unobserved, m.older:
+		return fmt.Errorf("no Pod %s-%d stands so, and the StatefulSet controller makes none of an older template: serve it so before the template changes", set.Name, ordinal)
+	}
+	claim := &corev1.PersistentVolumeClaim{}
+	err = c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: contract.EtcdClaimName(cp, ordinal)}, claim)
+	m.made = claim.DeletionTimestamp.IsZero()
+	return client.IgnoreNotFound(err)
 }
 
 // record writes as the members' controller does, and sends nothing where nothing changes.
@@ -316,69 +404,45 @@ func record(ctx context.Context, c client.Client, written, read *appsv1.Stateful
 	return c.Patch(ctx, written, client.MergeFromWithOptions(read, client.MergeFromWithOptimisticLock{}), client.FieldOwner(members.FieldManager))
 }
 
-// pods are by ordinal, and nil for a member without one.
-func (s *situation) pods(ctx context.Context, c client.Client, set *appsv1.StatefulSet, cp string) ([]*corev1.Pod, error) {
-	revision, err := revisionOf(set)
-	if err != nil {
-		return nil, err
-	}
-	pods := make([]*corev1.Pod, *set.Spec.Replicas)
+// pods has the pods stand as look has found them, and returns them.
+func (s *situation) pods(ctx context.Context, c client.Client, set *appsv1.StatefulSet, cp, revision string) ([]*corev1.Pod, error) {
+	replicas := int(*set.Spec.Replicas)
 	if err := end(ctx, c, set.Namespace, cp, func(pod *corev1.Pod) bool {
 		ordinal, err := strconv.Atoi(pod.Labels[appsv1.PodIndexLabel])
-		return !metav1.IsControlledBy(pod, set) || err == nil && ordinal >= len(pods) && !s.unobserved
+		return !metav1.IsControlledBy(pod, set) || err == nil && ordinal >= replicas && !s.unobserved
 	}); err != nil {
 		return nil, err
 	}
-	for i := range pods {
-		pod, err := s.pod(ctx, c, set, revision, i)
-		if err != nil {
-			return nil, err
+	var pods []*corev1.Pod
+	for i := range replicas {
+		m := s.of(i)
+		if m.pod != nil && !m.stays {
+			if err := client.IgnoreNotFound(c.Delete(ctx, m.pod, client.GracePeriodSeconds(0))); err != nil {
+				return nil, err
+			}
+			m.pod = nil
 		}
-		if pod == nil {
+		if m.made {
+			var err error
+			if m.pod, err = standing(ctx, c, set, revision, i, m.node()); err != nil {
+				return nil, err
+			}
+		}
+		if m.pod == nil {
 			continue
 		}
-		before := pod.DeepCopy()
-		s.of(i).tell(pod, s.serves(i))
-		if err := report(ctx, c, pod, before); err != nil {
+		before := m.pod.DeepCopy()
+		m.tell()
+		if err := report(ctx, c, m.pod, before); err != nil {
 			return nil, err
 		}
-		pods[i] = pod
+		pods = append(pods, m.pod)
 	}
 	return pods, nil
 }
 
-// pod is the one that stands or, where that could not come to say what the member says, one in its place.
-func (s *situation) pod(ctx context.Context, c client.Client, set *appsv1.StatefulSet, revision string, ordinal int) (*corev1.Pod, error) {
-	m, on := s.of(ordinal), node
-	if m.unscheduled != "" {
-		on = ""
-	}
-	pod := &corev1.Pod{}
-	err := c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: set.Name + "-" + strconv.Itoa(ordinal)}, pod)
-	if client.IgnoreNotFound(err) != nil {
-		return nil, err
-	}
-	stands := err == nil
-	hasRun := slices.ContainsFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool {
-		return c.State.Running != nil || c.LastTerminationState.Terminated != nil
-	})
-	fits := stands && pod.DeletionTimestamp.IsZero() && pod.Spec.NodeName == on && (m.waiting == nil || m.ended != nil || !hasRun)
-	switch newest := pod.Labels[appsv1.ControllerRevisionHashLabelKey] == revision; {
-	case s.unobserved && !stands:
-		return nil, nil
-	case fits && (s.unobserved || newest != m.older):
-		return pod, nil
-	case s.unobserved, m.older:
-		return nil, fmt.Errorf("no Pod %s-%d stands so, and the StatefulSet controller makes none of an older template: serve it so before the template changes", set.Name, ordinal)
-	case stands:
-		if err := client.IgnoreNotFound(c.Delete(ctx, pod, client.GracePeriodSeconds(0))); err != nil {
-			return nil, err
-		}
-	}
-	return standing(ctx, c, set, revision, ordinal, on)
-}
-
-func (m *member) tell(pod *corev1.Pod, serves bool) {
+func (m *member) tell() {
+	pod := m.pod
 	if m.unscheduled != "" {
 		pod.Status.Phase = corev1.PodPending
 		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: m.unscheduled}}
@@ -390,7 +454,7 @@ func (m *member) tell(pod *corev1.Pod, serves bool) {
 		container = pod.Status.ContainerStatuses[0]
 	}
 	spec := etcdOf(pod)
-	container.Name, container.Image, container.Ready, container.Started = spec.Name, spec.Image, serves, new(m.runs())
+	container.Name, container.Image, container.Ready, container.Started = spec.Name, spec.Image, m.serves, new(m.runs())
 	if m.ended != nil && !equality.Semantic.DeepEqual(container.LastTerminationState.Terminated, m.ended) {
 		container.LastTerminationState.Terminated, container.State = m.ended, corev1.ContainerState{}
 		container.RestartCount++
@@ -411,9 +475,9 @@ func addressOf(pod *corev1.Pod) string {
 	return net.IPv4(10, parts[1], parts[2], parts[3]).String()
 }
 
-// records are those on record with what these pods say.
-// A cluster goes on record with the first member that serves, and each that serves votes from then on.
-func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *metav1.OwnerReference, pods []*corev1.Pod) (etcd.Records, error) {
+// records are those on record with what the members say.
+// A cluster goes on record with member 0, and each other member with its first answer through the quorum.
+func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *metav1.OwnerReference) (etcd.Records, error) {
 	birth, err := etcd.BirthOf(set)
 	if err != nil {
 		return r, err
@@ -431,38 +495,40 @@ func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *meta
 		says.Started = r.Says.Started
 	}
 	var voters []etcd.Voter
-	for i, pod := range pods {
-		m, said := s.of(i), etcd.MemberSays{Name: contract.EtcdPodName(cp, i), Says: s.of(i).says}
-		voter := etcd.Voter{Name: said.Name, ID: idOf("member", said.Name)}
-		on := slices.IndexFunc(known, func(v etcd.Voter) bool { return v.Name == said.Name })
-		if on >= 0 {
-			voter = known[on]
+	for i := range int(*set.Spec.Replicas) {
+		m, said := s.of(i), etcd.MemberSays{Name: contract.EtcdPodName(cp, i)}
+		if m.pod != nil {
+			said.Pod, said.Revision = m.pod.UID, m.pod.Labels[appsv1.ControllerRevisionHashLabelKey]
 		}
-		if pod != nil {
-			said.Pod, said.Revision = pod.UID, pod.Labels[appsv1.ControllerRevisionHashLabelKey]
-			if m.runs() {
+		// Without a quorum no etcd runs in a pod that has yet to join.
+		if m.runs() {
+			said.State = etcdpage.StateNoData
+			if m.votes || s.quorum {
 				said.State = etcdpage.StateRuns
 			}
-			if m.answers() {
-				said.ID, said.Serves = &voter.ID, s.serves(i)
-				said.Votes = said.Serves || on >= 0
-				if s.full {
-					says.Alarms = []string{etcdserverpb.AlarmType_NOSPACE.String()}
-				}
-			}
 		}
-		if said.Serves {
-			says.Cluster = &cluster
+		said.Says, said.Serves = m.says, m.serves
+		voter := etcd.Voter{Name: said.Name, ID: idOf("member", said.Name)}
+		if on := slices.IndexFunc(known, func(v etcd.Voter) bool { return v.Name == said.Name }); on >= 0 {
+			voter = known[on]
 		}
-		if said.Serves || on >= 0 {
+		if m.votes {
 			voters = append(voters, voter)
+		}
+		// Without a quorum nobody lists the members that do not answer.
+		if m.answers || m.votes && s.quorum {
+			said.ID, said.Votes = &voter.ID, true
+		}
+		if m.answers && s.full {
+			says.Alarms = []string{etcdserverpb.AlarmType_NOSPACE.String()}
 		}
 		says.Members = append(says.Members, said)
 	}
 	r.Says = says
-	if says.Cluster == nil {
+	if !s.quorum {
 		return r, nil
 	}
+	says.Cluster = &cluster
 	if r.Formed == nil {
 		if birth != nil {
 			from = birth.From

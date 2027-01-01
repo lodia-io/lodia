@@ -137,14 +137,14 @@ func (n *tenant) claims() []corev1.PersistentVolumeClaim {
 
 type reading struct {
 	Formed, Answers        bool
-	Serve, Ready           int
+	Vote, Serve, Ready     int
 	Updated                string
 	Alarms, Unstarted, Say []string
 	Waits                  string
 }
 
 func atRest(members int) reading {
-	return reading{Formed: true, Answers: true, Serve: members, Ready: members, Updated: fmt.Sprintf("%d of %d", members, members)}
+	return reading{Formed: true, Answers: true, Vote: members, Serve: members, Ready: members, Updated: fmt.Sprintf("%d of %d", members, members)}
 }
 
 func (n *tenant) reads() reading {
@@ -174,6 +174,9 @@ func (n *tenant) reads() reading {
 		pod := byName[member.Name]
 		if want := contract.EtcdPodName("dev", i); member.Name != want || pod == nil || member.Pod != pod.UID || member.Revision != pod.Labels[appsv1.ControllerRevisionHashLabelKey] || member.Serves != podstatus.Ready(pod) {
 			n.t.Errorf("etcd-says has %+v as member %d, whose pod is %+v", member, i, pod)
+		}
+		if member.Votes {
+			said.Vote++
 		}
 		if member.Serves {
 			said.Serve++
@@ -248,11 +251,21 @@ func TestEachSituationReadsAsWhatItIsNamed(t *testing.T) {
 		},
 		"a lost quorum": {
 			members: 3, options: []etcdtest.Option{etcdtest.QuorumLost()},
-			want: func(r *reading) { r.Answers, r.Serve, r.Ready, r.Updated = false, 0, 0, "0 of 3" },
+			want: func(r *reading) {
+				r.Answers, r.Serve, r.Ready, r.Updated = false, 0, 0, "0 of 3"
+			},
+		},
+		"one of three that answers": {
+			members: 3, options: []etcdtest.Option{etcdtest.Down(1), etcdtest.Down(2)},
+			want: func(r *reading) {
+				r.Answers, r.Vote, r.Serve, r.Ready, r.Updated = false, 1, 0, 0, "0 of 3"
+			},
 		},
 		"a lost quorum of one": {
 			members: 1, options: []etcdtest.Option{etcdtest.Down(0)},
-			want: func(r *reading) { r.Answers, r.Serve, r.Ready, r.Updated = false, 0, 0, "0 of 1" },
+			want: func(r *reading) {
+				r.Answers, r.Vote, r.Serve, r.Ready, r.Updated = false, 0, 0, 0, "0 of 1"
+			},
 		},
 		"a full etcd": {
 			members: 1, options: []etcdtest.Option{etcdtest.Full()},
@@ -267,7 +280,8 @@ func TestEachSituationReadsAsWhatItIsNamed(t *testing.T) {
 		"a pod whose image is not there": {
 			members: 1, options: []etcdtest.Option{etcdtest.Waiting(0, "ImagePullBackOff", image)},
 			want: func(r *reading) {
-				r.Answers, r.Serve, r.Ready, r.Updated, r.Unstarted = false, 0, 0, "0 of 1", []string{"dev-etcd-0 waits: ImagePullBackOff: " + image}
+				r.Answers, r.Vote, r.Serve, r.Ready, r.Updated = false, 0, 0, 0, "0 of 1"
+				r.Unstarted = []string{"dev-etcd-0 waits: ImagePullBackOff: " + image}
 			},
 		},
 		"a roll under way": {
@@ -306,31 +320,41 @@ func TestEachSituationReadsAsWhatItIsNamed(t *testing.T) {
 
 func TestWhatNoClusterCouldShowIsRefusedBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
+	served := func(n *tenant) { n.serve() }
+	rolls := func(n *tenant) {
+		n.serve()
+		n.changesTheTemplate()
+		n.serve(etcdtest.Rolling(0, 1))
+	}
 	for name, c := range map[string]struct {
-		served bool
-		option []etcdtest.Option
-		says   string
+		members int32
+		before  func(*tenant)
+		options []etcdtest.Option
+		says    string
 	}{
-		"a quorum lost before a cluster":                 {false, []etcdtest.Option{etcdtest.QuorumLost()}, "no etcd cluster on record"},
-		"an alarm that no member names":                  {true, []etcdtest.Option{etcdtest.Full(), etcdtest.Down(0)}, "could name an alarm"},
-		"a member beyond those wanted":                   {true, []etcdtest.Option{etcdtest.Down(1)}, "has no member 1"},
-		"a roll without a template before":               {true, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
-		"a status before the only generation":            {true, []etcdtest.Option{etcdtest.Unobserved()}, "has had one generation"},
-		"a pod of a template before that never was made": {false, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
+		"a quorum lost before a cluster":                 {3, nil, []etcdtest.Option{etcdtest.QuorumLost()}, "no etcd cluster on record"},
+		"an alarm that no member names":                  {1, served, []etcdtest.Option{etcdtest.Full(), etcdtest.Down(0)}, "could name an alarm"},
+		"an alarm of members that have not joined":       {3, nil, []etcdtest.Option{etcdtest.Full(), etcdtest.Down(0)}, "could name an alarm"},
+		"a member beyond those wanted":                   {1, served, []etcdtest.Option{etcdtest.Down(1)}, "has no member 1"},
+		"a roll without a template before":               {1, served, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
+		"a roll that takes a pod back":                   {3, rolls, []etcdtest.Option{etcdtest.Rolling(1, 2)}, "no Pod dev-etcd-2 stands so"},
+		"a pod of a template before that never was made": {3, nil, []etcdtest.Option{etcdtest.Rolling(0)}, "no Pod dev-etcd-0 stands so"},
+		"a status before the only generation":            {1, served, []etcdtest.Option{etcdtest.Unobserved()}, "has had one generation"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			n := newTenant(t, 1)
+			n := newTenant(t, c.members)
 			n.apply()
-			if c.served {
-				n.serve()
+			if c.before != nil {
+				c.before(n)
 			}
-			before := n.set()
-			if err := n.try(c.option...); err == nil || !strings.Contains(err.Error(), c.says) {
+			var sent testenv.Requests
+			n.c = sent.Writes(n.c)
+			if err := n.try(c.options...); err == nil || !strings.Contains(err.Error(), c.says) {
 				t.Errorf("it is answered with %v, want %q", err, c.says)
 			}
-			if diff := cmp.Diff(before, n.set()); diff != "" {
-				t.Errorf("it is written all the same:\n%s", diff)
+			if requests := sent.Take(); len(requests) != 0 {
+				t.Errorf("before the refusal it sends %q", requests)
 			}
 		})
 	}
@@ -595,35 +619,63 @@ func TestServeGoesOnBesideABuilderThatWrites(t *testing.T) {
 	}
 }
 
-func TestAClusterGoesOnRecordWithTheFirstMemberThatServes(t *testing.T) {
+func TestMember0BeginsAClusterAndMembersJoinAndLeaveThroughItsQuorum(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t, 3)
 	n.apply()
-	n.serve(etcdtest.Down(0), etcdtest.Unscheduled(1, "no node"), etcdtest.Waiting(2, "ErrImagePull", "no image"))
-	if records := n.records(); records.Born != nil || records.Formed != nil || len(records.Says.Members) != 3 {
-		t.Errorf("before a member serves %v, %+v and %+v are on record", records.Born, records.Formed, records.Says)
+	for when, options := range map[string][]etcdtest.Option{
+		"before a member runs": {etcdtest.Down(0), etcdtest.Unscheduled(1, "no node"), etcdtest.Waiting(2, "ErrImagePull", "no image")},
+		"before member 0 runs": {etcdtest.Down(0)},
+	} {
+		n.serve(options...)
+		if records := n.records(); records.Born != nil || records.Formed != nil || records.Says.Cluster != nil || len(records.Says.Members) != 3 {
+			t.Errorf("%s %v, %+v and %+v are on record", when, records.Born, records.Formed, records.Says)
+		}
 	}
-	votes := func() (names []string) {
+	all, alone := []string{"dev-etcd-0", "dev-etcd-1", "dev-etcd-2"}, []string{"dev-etcd-0"}
+	votes := func(when string, want ...string) {
+		t.Helper()
+		var names []string
 		for _, voter := range n.records().Formed.Voters {
 			names = append(names, voter.Name)
 		}
-		return names
+		if !slices.Equal(names, want) {
+			t.Errorf("%s the voters on record are %v, want %v", when, names, want)
+		}
 	}
 	n.serve(etcdtest.Down(1), etcdtest.Down(2))
-	if got := votes(); !slices.Equal(got, []string{"dev-etcd-0"}) {
-		t.Errorf("beside two that have never served the voters are %v", got)
+	votes("beside two that have never served", alone...)
+
+	n.serve(etcdtest.Down(0))
+	votes("while the only voter is down", alone...)
+	n.expect("while the only voter is down", reading{Formed: true, Updated: "0 of 3"})
+	if member := n.records().Says.Members[1]; member.State != etcdpage.StateNoData {
+		t.Errorf("a member that waits to join says %+v", member)
 	}
+
+	n.serve(etcdtest.Down(2))
+	votes("once one has joined", "dev-etcd-0", "dev-etcd-1")
+	n.serve(etcdtest.Down(1))
+	if says := n.records().Says; says.Cluster != nil || says.Members[0].Serves {
+		t.Errorf("with one of two voters down etcd-says has %+v", says)
+	}
+
 	n.serve()
 	n.serve(etcdtest.Down(1))
-	if got := votes(); !slices.Equal(got, []string{"dev-etcd-0", "dev-etcd-1", "dev-etcd-2"}) {
-		t.Errorf("once each has served the voters are %v", got)
-	}
+	votes("once each has served", all...)
+
 	n.in.ControlPlane.Spec.HighAvailability = lodiav1alpha1.HighAvailability{}
 	n.apply()
+	n.serve(etcdtest.Down(0))
+	votes("while the one that is to stay is down", all...)
+	down := atRest(3)
+	down.Serve, down.Ready, down.Updated = 2, 2, "2 of 3"
+	n.expect("while the one that is to stay is down", down)
 	n.serve()
+	votes("after a shrink", alone...)
 	n.expect("after a shrink", atRest(1))
-	if got, pods := votes(), n.pods(); !slices.Equal(got, []string{"dev-etcd-0"}) || len(pods) != 1 {
-		t.Errorf("after a shrink the voters are %v, and %d pods stand", got, len(pods))
+	if pods := n.pods(); len(pods) != 1 {
+		t.Errorf("after a shrink %d pods stand", len(pods))
 	}
 }
 
@@ -661,7 +713,7 @@ func TestPodsEndAfterTheirStatefulSetAndTheirClaimsStay(t *testing.T) {
 	}
 }
 
-func TestAMemberWhoseClaimIsBeingDeletedHasNoPod(t *testing.T) {
+func TestAMemberWhoseClaimIsBeingDeletedHasNoPodAndDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t, 3)
 	n.apply()
@@ -674,6 +726,15 @@ func TestAMemberWhoseClaimIsBeingDeletedHasNoPod(t *testing.T) {
 	pods, status, member := n.pods(), n.set().Status, n.records().Says.Members[1]
 	if len(pods) != 2 || status.Replicas != 2 || status.ReadyReplicas != 2 || member.Pod != "" || member.Serves {
 		t.Errorf("without member 1 there are %d pods, the StatefulSet counts %+v, and etcd-says has %+v", len(pods), status, member)
+	}
+	if err := n.c.Delete(t.Context(), &n.claims()[2]); err != nil {
+		t.Fatal(err)
+	}
+	n.in.ControlPlane.Spec.HighAvailability = lodiav1alpha1.HighAvailability{}
+	n.apply()
+	n.serve()
+	if set, records := n.set(), n.records(); *set.Spec.Replicas != 3 || set.Status.ReadyReplicas != 0 || records.Says.Cluster != nil || len(records.Formed.Voters) != 3 {
+		t.Errorf("without the quorum a shrink leaves %d replicas, %d ready, the voters %+v and %+v", *set.Spec.Replicas, set.Status.ReadyReplicas, records.Formed.Voters, records.Says)
 	}
 }
 
