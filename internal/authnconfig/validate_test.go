@@ -113,9 +113,9 @@ jwt:
 
 func TestARefusalNamesItsFirstErrorsWithinBounds(t *testing.T) {
 	long := strings.Repeat("é", 300)
-	err := &invalid{Minor: "1.35", Errors: []string{long, "a" + long, "c", "d", "e"}}
+	err := &invalid{Minor: "1.36", Errors: []string{long, "a" + long, "c", "d", "e"}}
 	got := err.Error()
-	want := "kube-apiserver 1.35 refuses it: " + strings.Repeat("é", 128) + "…; a" + strings.Repeat("é", 127) + "…; c; and 2 more"
+	want := "kube-apiserver 1.36 refuses it: " + strings.Repeat("é", 128) + "…; a" + strings.Repeat("é", 127) + "…; c; and 2 more"
 	if got != want {
 		t.Errorf("the message is %q, want %q", got, want)
 	}

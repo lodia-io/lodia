@@ -16,7 +16,7 @@ So Lodia never asks a node which CA it trusts.
   There is no link, so the owner gets a grace to replace every node and every kubeconfig, 30 days unless the object says less.
     1. The tenant is told both CAs, and the servers go on with their certificates of the old one.
     2. A quarter of an hour after the tenant has the new CA the grace begins, and `Prepared` says since when a node trusts it.
-    3. When the grace is over the new CA signs, the API servers and a scheduler before 1.36 restart, and the old CA leaves.
+    3. When the grace is over the new CA signs, the API servers restart, and the old CA leaves.
 - **A certificate that cannot wait** is signed by the new CA alone.
   It is lost, ends in a quarter of an hour, or lacks an address of the endpoint.
 - **The old key put back meanwhile** heals it: the old CA signs again at once, and an object that is still there gets a plain rotation.
@@ -40,7 +40,7 @@ While a release waits, `cluster-info` gets the new CA alone.
   The hashes are of the bundle, so the two always share a CA.
 - A client checks a certificate only as it connects.
   Without the restart after the grace, a node that was missed would be cut off later.
-- client-go reads a changed CA file again only from 1.36 ([known_features.go](https://github.com/kubernetes/client-go/blob/v0.36.0/features/known_features.go#L115)), and so does the scheduler.
+- The scheduler needs no restart: client-go [looks at its CA file](https://github.com/kubernetes/client-go/blob/v0.36.0/transport/ca_rotation.go#L82-L138) every five minutes, and connects by what is there.
 
 ## Rejected
 

@@ -434,7 +434,6 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	const flag = "--enable-tls-certificate-reload=true"
 	reloads := map[string]map[string]bool{
-		"1.35": {"": false, "v0.37.2": false, "v0.37.3": true},
 		"1.36": {"": false, "v0.37.2": false, "v0.37.3": true},
 		"1.37": {"": true, "v0.34.0": false, "v0.37.2": false, "v0.37.3": true},
 		"1.38": {"": true, "v0.34.0": false, "v0.37.2": false, "v0.37.3": true},
@@ -462,16 +461,13 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 	}
 }
 
-func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAndTheSchedulerOf135(t *testing.T) {
+func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAlone(t *testing.T) {
 	issued := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
 	stamped := issued.Add(time.Hour)
 	for _, minor := range versions.Minors() {
 		latest, _ := versions.Latest(minor)
 		images, _ := versions.For(latest)
 		want := map[string]time.Time{apiServer: stamped, controllerManager: issued, scheduler: {}}
-		if minor == "1.35" {
-			want[scheduler] = stamped
-		}
 		in := &inputs{images: images, certificates: &pki.Answer{RestartTimes: map[lodiav1alpha1.Secret]time.Time{
 			lodiav1alpha1.ClientCASecret: issued, lodiav1alpha1.FrontProxyCASecret: issued, lodiav1alpha1.EtcdCASecret: issued, lodiav1alpha1.CABundleSecret: issued,
 			lodiav1alpha1.KonnectivityServerSecret: issued, lodiav1alpha1.APIServerServingSecret: stamped,

@@ -14,24 +14,23 @@ import (
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 )
 
 func TestDerivedNamesFitTheLongestControlPlaneName(t *testing.T) {
+	needsEnvtest(t)
 	longestRevisionHash := strconv.FormatUint(math.MaxUint32, 10)
 	for length, fits := range map[int]bool{32: true, 33: false} {
-		controlPlane := strings.Repeat("a", length)
+		controlPlane := "1" + strings.Repeat("a", length-1)
 		etcd := metav1.ObjectMeta{Name: contract.EtcdName(controlPlane)}
 		errs := slices.Concat(
-			validation.IsDNS1035Label(lodiav1alpha1.APIServerServiceName(controlPlane)),
-			validation.IsDNS1035Label(lodiav1alpha1.KonnectivityServiceName(controlPlane)),
-			validation.IsDNS1035Label(druidv1alpha1.GetClientServiceName(etcd)),
-			validation.IsDNS1035Label(druidv1alpha1.GetPeerServiceName(etcd)),
 			validation.IsValidLabelValue(druidv1alpha1.GetStatefulSetName(etcd)+"-"+longestRevisionHash),
 			validation.IsValidLabelValue(druidv1alpha1.GetCompactionJobName(etcd)),
 			validation.IsValidLabelValue(druidv1alpha1.GetDeltaSnapshotLeaseName(etcd)),
@@ -39,6 +38,18 @@ func TestDerivedNamesFitTheLongestControlPlaneName(t *testing.T) {
 			validation.IsValidLabelValue(strings.ReplaceAll(druidv1alpha1.GetRoleName(etcd), ":", "-")),
 			validation.IsValidLabelValue(strings.ReplaceAll(druidv1alpha1.GetRoleBindingName(etcd), ":", "-")),
 		)
+		for _, name := range []string{
+			lodiav1alpha1.APIServerServiceName(controlPlane), lodiav1alpha1.KonnectivityServiceName(controlPlane),
+			druidv1alpha1.GetClientServiceName(etcd), druidv1alpha1.GetPeerServiceName(etcd),
+		} {
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: name},
+				Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 443}}},
+			}
+			if err := k8s.Create(t.Context(), service, client.DryRunAll); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
 		if (len(errs) == 0) != fits {
 			t.Errorf("a ControlPlane name of %d characters: fits %t, want %t: %v", length, len(errs) == 0, fits, errs)
 		}

@@ -48,7 +48,7 @@ If each of two files has a key that the other lacks, put the `providers` of both
 ## When no copy has the key
 
 The Secrets that it wrote are lost.
-While they are there, nobody can list all Secrets, and from Kubernetes 1.36 on no API server starts, so delete them.
+While they are there, nobody can list all Secrets, and no API server starts, so delete them.
 Only `identity` is no key, and nothing is lost: add it as the last provider.
 
 ```sh

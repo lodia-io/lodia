@@ -13,7 +13,7 @@ Decided 2026-12-10.
 | `<cp>-sa-keys` | when [a key leaves](the-serviceaccount-key-in-three-steps.md) | the API server |
 | `<cp>-konnectivity-server` | with every change | the API server, where konnectivity is older than v0.37.3 |
 | `<cp>-ca-bundle` | with every change | the controller manager |
-| `<cp>-apiserver-serving` | when [a CA without a link](the-cluster-ca-waits-for-no-node.md) takes it over | the API server, and the scheduler before 1.36 |
+| `<cp>-apiserver-serving` | when [a CA without a link](the-cluster-ca-waits-for-no-node.md) takes it over | the API server |
 
 A new time is later than each that the ControlPlane's Secrets and pod templates carry.
 
