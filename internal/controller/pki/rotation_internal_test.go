@@ -50,10 +50,9 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 	for _, rot := range []struct {
 		credential lodiav1alpha1.RotationCredential
 		old        *certs.Certificate
-		waits      func(*tenant) rotationStatus
 	}{
-		{lodiav1alpha1.RotationCredentialClientCA, newCA("client-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).clientStands(tn).waits() }},
-		{lodiav1alpha1.RotationCredentialKubeconfigRequestCA, newCA("kubeconfig-requests-ca@1"), func(tn *tenant) rotationStatus { return (&Part{}).requestStands(tn).waits() }},
+		{lodiav1alpha1.RotationCredentialClientCA, newCA("client-ca@1")},
+		{lodiav1alpha1.RotationCredentialKubeconfigRequestCA, newCA("kubeconfig-requests-ca@1")},
 	} {
 		for _, c := range []struct {
 			name     string
@@ -87,7 +86,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 				for name, data := range content {
 					tn.existing[name] = &corev1.Secret{Data: data}
 				}
-				status := rot.waits(tn)
+				status := (&Part{}).verdict(tn, rotatableOf(rot.credential), o)
 				if status.ready.Reason != c.reason {
 					t.Errorf("the rotation reads %s: %s, want %s", status.ready.Reason, status.ready.Message, c.reason)
 				}
@@ -108,14 +107,9 @@ func TestAnObjectThatHasWaitedSaysThatItsOwnRotationCannotBeWritten(t *testing.T
 	o := &lodiav1alpha1.CredentialRotation{Status: lodiav1alpha1.CredentialRotationStatus{Conditions: []metav1.Condition{turn}}}
 	r, tn := &Part{}, newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}, time.Now())
 	tn.seen.NoEtcdYet, tn.writeErr = true, errors.New("exceeded quota")
-	for name, s := range map[string]standing{
-		"client CA":          r.clientStands(tn),
-		"cluster CA":         r.clusterStands(tn),
-		"internal CAs":       r.internalStands(tn, tn.internalStates()),
-		"ServiceAccount key": r.keyStands(tn),
-	} {
-		if reason, message := s.stalled(o); reason != lodiav1alpha1.ReasonWaitingForCertificates {
-			t.Errorf("%s: with its write refused the object says %q: %s, want %s", name, reason, message, lodiav1alpha1.ReasonWaitingForCertificates)
+	for _, c := range rotatables {
+		if status := r.verdict(tn, c, o); status == nil || status.ready.Reason != lodiav1alpha1.ReasonWaitingForCertificates {
+			t.Errorf("%s: with its write refused the object says %+v, want %s", c.name, status, lodiav1alpha1.ReasonWaitingForCertificates)
 		}
 	}
 }

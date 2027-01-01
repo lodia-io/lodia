@@ -45,6 +45,7 @@ func TestMain(m *testing.M) {
 
 type member struct {
 	t      *testing.T
+	name   string
 	cfg    Config
 	times  times
 	claim  string
@@ -52,6 +53,7 @@ type member struct {
 	client string
 	etcd   string
 	output string
+	tls    *testetcd.TLS
 	run    *run
 }
 
@@ -63,27 +65,55 @@ type run struct {
 	code   int
 }
 
+const runs = `exec "$ETCD" "$@"`
+
 func newMember(t *testing.T) *member {
 	t.Helper()
-	return memberOn(t, "127.0.0.1", `exec "$ETCD" "$@"`, testetcd.EngineBinary(t))
+	return memberOn(t, "127.0.0.1", runs, testetcd.EngineBinary(t))
 }
 
 func memberOn(t *testing.T, host, script, binary string) *member {
 	t.Helper()
+	return newTenant(t, host).member(t, 0, script, binary)
+}
+
+type tenant struct {
+	host           string
+	tls            *testetcd.TLS
+	clients, peers []string
+}
+
+func newTenant(t *testing.T, host string) *tenant {
+	t.Helper()
+	all := &tenant{host: host, tls: testetcd.NewTLS(t)}
+	for range 3 {
+		all.clients = append(all.clients, "https://"+net.JoinHostPort(host, testetcd.Port(t, host)))
+		all.peers = append(all.peers, "https://"+net.JoinHostPort(host, testetcd.Port(t, host)))
+	}
+	return all
+}
+
+func (all *tenant) member(t *testing.T, ordinal int, script, binary string) *member {
+	t.Helper()
 	dir := t.TempDir()
 	m := &member{
-		t: t, claim: filepath.Join(dir, "claim"), starts: filepath.Join(dir, "starts"), output: filepath.Join(dir, "output"),
-		client: "http://" + net.JoinHostPort(host, testetcd.Port(t, host)), etcd: "http://" + net.JoinHostPort(host, testetcd.Port(t, host)),
-		times: times{look: 50 * time.Millisecond, hurry: 10 * time.Millisecond, ask: time.Second, cut: 10 * time.Second, mute: time.Hour},
+		t: t, name: "cp-etcd-" + strconv.Itoa(ordinal), claim: filepath.Join(dir, "claim"), starts: filepath.Join(dir, "starts"), output: filepath.Join(dir, "output"),
+		client: all.clients[ordinal], etcd: "http://" + net.JoinHostPort(all.host, testetcd.Port(t, all.host)), tls: all.tls,
+		times: times{
+			look: 50 * time.Millisecond, table: 50 * time.Millisecond, hurry: 10 * time.Millisecond, dial: figures.dial, list: figures.list,
+			ask: time.Second, cut: 10 * time.Second, mute: time.Hour,
+		},
 	}
 	m.cfg = Config{
 		ControlPlane: controlPlane, Pod: "pod-1", Word: filepath.Join(dir, "word"), Own: filepath.Join(dir, "own"),
-		Page: net.JoinHostPort(host, testetcd.Port(t, host)),
+		Page: net.JoinHostPort(all.host, testetcd.Port(t, all.host)), Members: strings.Join(all.clients, ","),
 		Etcd: []string{
-			filepath.Join(dir, "etcd"), "--name=cp-etcd-0", "--data-dir=" + filepath.Join(m.claim, "etcd"),
+			filepath.Join(dir, "etcd"), "--name=" + m.name, "--data-dir=" + filepath.Join(m.claim, "etcd"),
 			"--listen-client-urls=" + m.client, "--advertise-client-urls", m.client,
-			"--listen-peer-urls=http://" + net.JoinHostPort(host, "0"), "--initial-advertise-peer-urls=http://" + net.JoinHostPort(host, "2380"),
-			"--listen-metrics-urls", m.etcd, "--unsafe-no-fsync",
+			"--listen-peer-urls=" + all.peers[ordinal], "--initial-advertise-peer-urls=" + all.peers[ordinal],
+			"--listen-metrics-urls", m.etcd, "--unsafe-no-fsync", "--strict-reconfig-check=false",
+			"--cert-file=" + all.tls.Cert, "--key-file=" + all.tls.Key, "--trusted-ca-file=" + all.tls.CACert, "--client-cert-auth=true",
+			"--peer-cert-file=" + all.tls.Cert, "--peer-key-file=" + all.tls.Key, "--peer-trusted-ca-file=" + all.tls.CACert, "--peer-client-cert-auth=true",
 		},
 	}
 	for _, d := range []string{m.claim, m.cfg.Own} {
@@ -97,7 +127,11 @@ func memberOn(t *testing.T, host, script, binary string) *member {
 	}
 	t.Cleanup(func() {
 		if m.run != nil {
-			m.stop()
+			m.run.tell()
+			if m.run.helper.current().State == etcdpage.StateRuns {
+				m.signal(syscall.SIGKILL)
+			}
+			m.ended()
 		}
 		if t.Failed() {
 			out, _ := os.ReadFile(m.output)
@@ -157,6 +191,7 @@ func (m *member) ended() (etcdpage.Page, int) {
 	select {
 	case <-r.done:
 	case <-time.After(within):
+		r.tell()
 		m.signal(syscall.SIGKILL)
 		<-r.done
 		m.t.Errorf("the helper had not ended after %s", within)
@@ -286,7 +321,11 @@ func (m *member) signal(s syscall.Signal) {
 
 func (m *member) dial() *clientv3.Client {
 	m.t.Helper()
-	c, err := clientv3.New(clientv3.Config{Endpoints: []string{m.client}, Logger: zap.NewNop()})
+	credentials, err := m.tls.Client()
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{m.client}, TLS: credentials, Logger: zap.NewNop()})
 	if err != nil {
 		m.t.Fatal(err)
 	}
@@ -325,8 +364,15 @@ func (m *member) brokeOff(head bool) {
 func (m *member) noted(dir string, want ...string) {
 	m.t.Helper()
 	n, err := readNote(dir)
-	if err != nil || n == nil || n.ControlPlane != m.cfg.ControlPlane || n.Member != "cp-etcd-0" || !slices.Equal(n.Words, want) {
+	if err != nil || n == nil || n.ControlPlane != m.cfg.ControlPlane || n.Member != m.name || !slices.Equal(n.Words, want) {
 		m.t.Errorf("%s in %s says %+v, %v, want the words %v", noteFile, dir, n, err, want)
+	}
+}
+
+func (m *member) notes(dir string, words ...string) {
+	m.t.Helper()
+	if err := (note{ControlPlane: m.cfg.ControlPlane, Member: "cp-etcd-0", Words: words}).keep(dir); err != nil {
+		m.t.Fatal(err)
 	}
 }
 

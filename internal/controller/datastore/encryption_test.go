@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/tools/clientcmd"
@@ -116,7 +117,7 @@ func encrypted(t *testing.T, name string, cfg testetcd.Config, file []byte) *enc
 
 func (e *encryptedTenant) begins(t *testing.T, name, endpoint string, quota int64, file, kubeconfig []byte, address string) {
 	t.Helper()
-	cp, etcd := sampledControlPlane(name, types.UID("uid-of-"+name))
+	cp, etcd := sampledControlPlane(name, uuid.NewUUID())
 	for _, ready := range []string{lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAccessReady} {
 		cp.Status.Conditions = append(cp.Status.Conditions, metav1.Condition{Type: ready, Status: metav1.ConditionTrue, Reason: "Example", LastTransitionTime: metav1.NewTime(sampledAt)})
 	}

@@ -19,6 +19,7 @@ E2E_HA_TEST ?= TestHighAvailabilityGate
 E2E_RESTORE_TEST ?= TestAFullEtcdTakesWritesAgain
 E2E_UPGRADE_TEST ?= TestMinorUpgradeGate
 E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
+E2E_ROTATION_TEST ?= TestCARotations
 FLEET_TENANTS ?= 1000
 FLEET_HANGING ?= 0.1
 FLEET_DELAY ?= 0s
@@ -457,8 +458,16 @@ e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the
 .PHONY: e2e-rotation
 e2e-rotation: E2E_TAGS = e2e,rotation
 e2e-rotation: E2E_TIMEOUT = 110m
-e2e-rotation: E2E_RUN = TestCARotations
-e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation with one of the ServiceAccount key and one of the encryption key beside it, then one of the internal CAs, and beside the last three CAs' a client CA rotation with Revoke and a grace in which one of the nodes joins again, on a kind cluster of its own that it deletes afterwards
+e2e-rotation: E2E_RUN = $(E2E_ROTATION_TEST)
+e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation with one of the ServiceAccount key and one of the encryption key beside it, then one of etcd's CA and one of the front proxy's, and beside the last three CAs' a kubelet signer rotation with a grace in which one of the nodes joins again, and a kubelet signer rotation with no grace, on a kind cluster of its own that it deletes afterwards; E2E_ROTATION_TEST=TestKeysLostUnderTwoNodes or TestTheManagementClusterFromYesterday runs the commands of the pages for a lost key or a restored management cluster instead
+	$(e2e-on-kind)
+
+.PHONY: e2e-every-rotation
+e2e-every-rotation: E2E_TAGS = e2e,hold
+e2e-every-rotation: E2E_TIMEOUT = 80m
+e2e-every-rotation: E2E_RUN = TestEveryRotationAtOnce
+e2e-every-rotation: E2E_KIND_CONFIG = test/e2e/testdata/kind-ha.yaml
+e2e-every-rotation: ## a rotation of every credential at once, of a tenant behind the Gateway with three API servers and three members of etcd, under a loop outside and one in a pod, on a kind cluster of its own from kind-ha.yaml that it deletes afterwards with the DNS container the gate starts
 	$(e2e-on-kind)
 
 .PHONY: conformance-gateway

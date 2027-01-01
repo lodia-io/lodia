@@ -5,6 +5,7 @@ package metrics_test
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -221,7 +222,32 @@ func golden() []client.Object {
 	crowded.Status.Nodes = lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(5000)), Ready: new(int32(4990))}, Truncated: new(true)}
 
 	tenants := []client.Object{fresh, edge, restored, failed, queued, upgrading, paused, starting, rolling, waiting, overdue, deleting, aging, legacy, crowded}
-	return append(tenants, goldenEtcds(tenants)...)
+	return slices.Concat(tenants, goldenEtcds(tenants), []client.Object{
+		rotation("edge", "edge-lost", lodiav1alpha1.RotationCredentialClusterCA, lodiav1alpha1.ReasonPrepared, nil),
+		rotation("edge", "edge-week", lodiav1alpha1.RotationCredentialKubeletSigner, lodiav1alpha1.ReasonPrepared, new(int64(604800))),
+		rotation("failed", "failed-month", lodiav1alpha1.RotationCredentialKubeletSigner, lodiav1alpha1.ReasonPrepared, nil),
+		rotation("failed", "failed-month-named", lodiav1alpha1.RotationCredentialKubeletSigner, lodiav1alpha1.ReasonPrepared, new(int64(2592000))),
+		rotation("failed", "failed-tokens", lodiav1alpha1.RotationCredentialServiceAccountKey, lodiav1alpha1.ReasonPrepared, new(int64(3600))),
+		rotation("restored", "restored-leak", lodiav1alpha1.RotationCredentialKubeletSigner, lodiav1alpha1.ReasonCompleting, new(int64(0))),
+		rotation("restored", "restored-over", lodiav1alpha1.RotationCredentialClusterCA, lodiav1alpha1.ReasonCompleted, nil),
+		rotation("paused", "paused-week", lodiav1alpha1.RotationCredentialKubeletSigner, lodiav1alpha1.ReasonPaused, new(int64(604800))),
+		&lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: "fresh-untold", Namespace: "tenants"}, Spec: lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "fresh"}}},
+	})
+}
+
+func rotation(cp, name string, credential lodiav1alpha1.RotationCredential, reason string, grace *int64) *lodiav1alpha1.CredentialRotation {
+	status := metav1.ConditionFalse
+	if reason == lodiav1alpha1.ReasonCompleted {
+		status = metav1.ConditionTrue
+	}
+	return &lodiav1alpha1.CredentialRotation{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenants"},
+		Spec:       lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp}, Credential: credential, GracePeriodSeconds: grace},
+		Status: lodiav1alpha1.CredentialRotationStatus{
+			Conditions:   []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: status, Reason: reason, Message: "the message of " + name, LastTransitionTime: *ago(time.Hour)}},
+			GraceEndTime: &metav1.Time{Time: now.Add(7 * 24 * time.Hour)},
+		},
+	}
 }
 
 func goldenCounts(key types.NamespacedName, uid types.UID) (silent, counted int, ok bool) {

@@ -214,30 +214,6 @@ func published(t *testing.T) (*lodiav1alpha1.ControlPlane, *controlplane.Reconci
 	return cp, publishing(discoveryURL), issuer
 }
 
-func plantDocuments(t *testing.T, cp *lodiav1alpha1.ControlPlane, ns string, change ...func(*corev1.ConfigMap)) {
-	t.Helper()
-	set, err := sakeys.Load(map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, sakeystest.RSAKey(sakeys.Bits))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := discovery.Render(discoveryURL+"/"+string(cp.UID), set.Keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	planted := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: string(cp.UID), Labels: map[string]string{
-			lodiav1alpha1.ControlPlaneLabel: cp.Name, discovery.ControlPlaneNamespaceLabel: cp.Namespace, lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID),
-		}},
-		Data: data,
-	}
-	for _, c := range change {
-		c(planted)
-	}
-	if err := k8s.Create(t.Context(), planted); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func deleteDocument(t *testing.T, doc *corev1.ConfigMap) {
 	t.Helper()
 	if err := k8s.Delete(t.Context(), doc); err != nil {
@@ -715,92 +691,14 @@ func TestAServiceThatIsRefusedOrGetsNoAnswerKeepsNoDocumentBack(t *testing.T) {
 	}
 }
 
-func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t *testing.T) {
-	cp, r, issuer := published(t)
-	g := get(t, cp).Generation
+func TestLostKeysLeaveTheStoredDocuments(t *testing.T) {
+	cp, r, _ := published(t)
 	stored := documentIn(t, cp, discoveryNamespace)
-	setVerificationKeys(t, cp, []byte("not a key"))
+	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name))
 	passOf(t, r, cp)
 	if kept := documentIn(t, cp, discoveryNamespace); kept == nil || kept.ResourceVersion != stored.ResourceVersion {
-		t.Errorf("a key set that does not load changed the stored documents: %+v", kept)
+		t.Errorf("once the keys are lost the stored documents are %+v, want them as they were", kept)
 	}
-	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; ")); err != nil {
-		t.Error(err)
-	}
-
-	deleteDocument(t, stored)
-	passOf(t, r, cp)
-	unloaded := allReady + unpublishedNote(issuer) + ": Secret dev-sa-keys does not load: "
-	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.HasPrefix(c.Message, unloaded) {
-		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported starting with %q", c, unloaded)
-	}
-
-	setVerificationKeys(t, cp, sakeystest.PublicPEM(t, sakeystest.RSAKey(4160)))
-	passOf(t, r, cp)
-	refused := allReady + unpublishedNote(issuer) + ": those that Secret dev-sa-keys gives are of no use: jwks: "
-	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.HasPrefix(c.Message, refused) {
-		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported starting with %q", c, refused)
-	}
-	if doc := documentIn(t, cp, discoveryNamespace); doc != nil {
-		t.Errorf("documents the checks refuse were written: %+v", doc.ObjectMeta)
-	}
-
-	setVerificationKeys(t, cp)
-	passOf(t, r, cp)
-	if err := expectedDocuments(cp, discoveryNamespace, issuer); err != nil {
-		t.Error(err)
-	}
-	if c := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c.Reason != lodiav1alpha1.ReasonReady {
-		t.Errorf("APIServerReady is %+v once the key set renders", c)
-	}
-
-	t.Run("stored documents created before the grace", func(t *testing.T) {
-		cp := running(t)
-		pause(t, cp)
-		ns := freshDiscoveryNamespace(t)
-		issuer := discoveryURL + "/" + string(cp.UID)
-		plantDocuments(t, cp, ns)
-		enforcedIn(t, ns)
-		setVerificationKeys(t, cp, []byte("not a key"))
-		update(t, cp, public)
-		passOf(t, publishingIn(ns), cp)
-		if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{defaultIssuer}) {
-			t.Errorf("the API server accepts %v, want no step to %s, whose only documents the server does not serve", got, issuer)
-		}
-		unloaded := allReady + unpublishedNote(issuer) + ": Secret dev-sa-keys does not load: "
-		if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.HasPrefix(c.Message, unloaded) {
-			t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported starting with %q", c, unloaded)
-		}
-	})
-
-	t.Run("stored documents being deleted", func(t *testing.T) {
-		cp, r, issuer := published(t)
-		g := get(t, cp).Generation
-		doc := documentIn(t, cp, discoveryNamespace)
-		keptBy(t, doc, keeper)
-		setVerificationKeys(t, cp, []byte("not a key"))
-		deleteDocument(t, doc)
-		through(r, interceptor.NewClient(unpaused(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if err := c.List(ctx, list, opts...); err != nil {
-				return err
-			}
-			if docs, ok := list.(*metav1.PartialObjectMetadataList); ok {
-				for i := range docs.Items {
-					docs.Items[i].DeletionTimestamp = nil
-				}
-			}
-			return nil
-		}}))
-		passOf(t, r, cp)
-		note := unpublishedNote(issuer) + " while ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " is being deleted: Lodia writes it again once it is gone"
-		if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, allReady+note); err != nil {
-			t.Error(err)
-		}
-		passOf(t, through(r, unpaused()), cp)
-		if gone := documentIn(t, cp, discoveryNamespace); gone != nil {
-			t.Errorf("the document being deleted kept its finalizers %v", gone.Finalizers)
-		}
-	})
 }
 
 func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
@@ -828,80 +726,11 @@ func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
 	if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{defaultIssuer}) {
 		t.Errorf("the API server accepts %v, want no step to %s, which has no documents", got, issuer)
 	}
-	held := allReady + unpublishedNote(issuer) + ": Secret dev-sa-keys is not this ControlPlane's, as CertificatesReady says"
-	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || c.Message != held {
-		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported saying %q", c, held)
-	}
 
 	own(owners)
 	passOf(t, r, cp)
 	if err := expectedDocuments(cp, discoveryNamespace, issuer); err != nil {
 		t.Error(err)
-	}
-}
-
-func TestKeptDocumentsOfAnotherURLAreNotTakenForServed(t *testing.T) {
-	const moved = "https://moved.example.com/lodia"
-	cp, _, issuer := published(t)
-	stored := documentIn(t, cp, discoveryNamespace)
-	setVerificationKeys(t, cp, []byte("not a key"))
-	passOf(t, publishing(moved), cp)
-	if kept := documentIn(t, cp, discoveryNamespace); kept == nil || kept.ResourceVersion != stored.ResourceVersion {
-		t.Errorf("a key set that does not load changed the stored documents: %+v", kept)
-	}
-	wanted := moved + "/" + string(cp.UID)
-	if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{issuer, defaultIssuer}) {
-		t.Errorf("the API server accepts %v, want no step to %s, whose documents the server does not serve", got, wanted)
-	}
-	note := unpublishedNote(wanted) + ": Secret dev-sa-keys does not load: "
-	unserved := ", and the discovery server does not serve the documents ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " keeps: openid-configuration names the issuer"
-	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.Contains(c.Message, note) || !strings.Contains(c.Message, unserved) {
-		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported holding %q and %q", c, note, unserved)
-	}
-}
-
-func TestKeptDocumentsWithLabelsTheServerRefusesAreNotTakenForServed(t *testing.T) {
-	for _, row := range []struct {
-		name, refusal string
-		stored, read  func(*corev1.ConfigMap)
-	}{
-		{name: "the UID label edited", refusal: "its label " + lodiav1alpha1.ControlPlaneUIDLabel + " is not its name", stored: func(cm *corev1.ConfigMap) {
-			cm.Labels[lodiav1alpha1.ControlPlaneUIDLabel] = "edited"
-		}},
-		{name: "the namespace label dropped after the list", refusal: "it lacks the label " + discovery.ControlPlaneNamespaceLabel, stored: func(*corev1.ConfigMap) {}, read: func(cm *corev1.ConfigMap) {
-			delete(cm.Labels, discovery.ControlPlaneNamespaceLabel)
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			cp := running(t)
-			pause(t, cp)
-			issuer := discoveryURL + "/" + string(cp.UID)
-			plantDocuments(t, cp, discoveryNamespace, row.stored)
-			setVerificationKeys(t, cp, []byte("not a key"))
-			update(t, cp, public)
-			r := publishing(discoveryURL)
-			if row.read != nil {
-				r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if err := c.Get(ctx, key, obj, opts...); err != nil {
-						return err
-					}
-					if cm, ok := obj.(*corev1.ConfigMap); ok && key.Namespace == discoveryNamespace {
-						row.read(cm)
-					}
-					return nil
-				}})
-				buildertest.Drive(r)
-			}
-			passOf(t, r, cp)
-			if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{defaultIssuer}) {
-				t.Errorf("the API server accepts %v, want no step to %s, whose only documents the server does not serve", got, issuer)
-			}
-			unloaded := allReady + unpublishedNote(issuer) + ": Secret dev-sa-keys does not load: "
-			unserved := ", and the discovery server does not serve the documents ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " keeps: " + row.refusal
-			if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.HasPrefix(c.Message, unloaded) || !strings.HasSuffix(c.Message, unserved) {
-				t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported starting with %q and ending with %q", c, unloaded, unserved)
-			}
-		})
 	}
 }
 

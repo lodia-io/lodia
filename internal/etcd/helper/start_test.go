@@ -5,6 +5,7 @@ package helper
 
 import (
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,7 +53,7 @@ func TestTheWordEmptyIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		t.Run(host, func(t *testing.T) {
 			t.Parallel()
-			m := memberOn(t, host, `exec "$ETCD" "$@"`, testetcd.EngineBinary(t))
+			m := memberOn(t, host, runs, testetcd.EngineBinary(t))
 			if err := os.Mkdir(filepath.Join(m.claim, "lost+found"), 0); err != nil {
 				t.Fatal(err)
 			}
@@ -100,12 +101,22 @@ func TestTheWordEmptyIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 func TestGoIsSeenSoonAfterTheWordIsTried(t *testing.T) {
 	t.Parallel()
 	m := newMember(t)
-	m.times.look = time.Hour
+	m.times.look, m.times.table = time.Hour, time.Hour
 	m.say(empty(wordA, false))
 	m.start()
 	m.await(etcdpage.StateTried)
 	m.say(empty(wordA, true))
 	m.awaitReady()
+}
+
+func TestAStartThatWaitsLooksByTheTablesOwnTime(t *testing.T) {
+	t.Parallel()
+	m := memberOn(t, "127.0.0.1", sleeps, "")
+	m.times.look = time.Hour
+	m.start()
+	m.await(etcdpage.StateNoData)
+	m.say(empty(wordA, false))
+	m.await(etcdpage.StateTried)
 }
 
 func sumsBut(t *testing.T, dir, name string) map[string]string {
@@ -175,6 +186,15 @@ func TestAMemberWithItsDataStarts(t *testing.T) {
 		{"that ended before its first note, in another pod", func(m *member) {
 			m.remove(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile), m.cfg.Word)
 		}, []string{}},
+		{"of a word in its notes, beside another that was obeyed", func(m *member) {
+			m.notes(m.claim, wordB, wordA)
+			m.say(empty(wordB, true))
+		}, []string{wordB, wordA}},
+		{"beside a word of another kind that was obeyed", func(m *member) {
+			m.notes(m.claim, wordB)
+			m.remove(filepath.Join(m.cfg.Own, noteFile))
+			m.say(`{"id":"` + wordB + `","from":"cluster","source":"0dff9075b40debe6"}`)
+		}, []string{wordB}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -215,7 +235,6 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 		{"empty on a volume with data", empty(wordB, true), wordB, "holds the data of the cluster " + full.cluster(wordA).String(), true},
 		{"snapshot", `{"id":"` + wordB + `","from":"snapshot","source":"key","go":true}`, wordB, `"snapshot"`, false},
 		{"member", `{"id":"` + wordB + `","from":"member","go":true}`, wordB, `"member"`, false},
-		{"cluster", `{"id":"` + wordB + `","from":"cluster","source":"0dff9075b40debe6"}`, wordB, `"cluster"`, false},
 		{"a field that the helper does not know", `{"id":"` + wordB + `","from":"empty","go":true,"bump":1}`, wordB, `"bump"`, false},
 		{"a field that stands twice", `{"id":"` + wordB + `","from":"empty","go":true,"go":true}`, wordB, `"go"`, false},
 		{"an id that is none", `{"id":"B","from":"empty","go":true}`, "", `"B"`, false},
@@ -250,6 +269,38 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 	if len(full.launches()) != 1 || len(bare.launches()) > 0 {
 		t.Errorf("etcd started as %v and %v, want no start by a word that does not hold", full.launches(), bare.launches())
 	}
+}
+
+func TestAWordThatWasObeyedFailsBesideTheDataOfAWordThatIsInNoNote(t *testing.T) {
+	t.Parallel()
+	m := newMember(t)
+	m.born()
+	m.stop()
+	m.remove(filepath.Join(m.claim, noteFile))
+	m.notes(m.cfg.Own, wordB)
+	claim, own := sums(t, m.claim), sums(t, m.cfg.Own)
+	m.say(empty(wordB, true))
+	m.start()
+
+	page := m.await(etcdpage.StateFailed)
+	if page.Word != wordB || page.Cluster == nil || *page.Cluster != m.cluster(wordA) || !strings.Contains(page.Failed, m.cluster(wordA).String()) {
+		t.Errorf("the page says %+v, want the cluster %s of the data, also in words", page, m.cluster(wordA))
+	}
+	m.says(livePath, http.StatusOK)
+	m.says(readyPath, http.StatusServiceUnavailable)
+	time.Sleep(5 * m.times.look)
+	if page := m.page(); page.State != etcdpage.StateFailed || len(m.launches()) != 1 {
+		t.Errorf("the page says %+v after %v, want no etcd under the word", page, m.launches())
+	}
+	m.unchanged(claim)
+	if after := sums(t, m.cfg.Own); !maps.Equal(own, after) {
+		t.Errorf("the pod's own directory held\n%v\nand holds\n%v", own, after)
+	}
+
+	m.say(empty(wordA, false))
+	m.awaitReady()
+	m.noted(m.claim, wordB, wordA)
+	m.noted(m.cfg.Own, wordB, wordA)
 }
 
 func TestAVolumeOfAnotherIsForeign(t *testing.T) {
@@ -587,22 +638,40 @@ func TestAMemberIsNotReadyAndNamesNoClusterBeforeBothNotesAreWritten(t *testing.
 
 func TestTheWordThatMadeTheDataIsNotedThoughItsFileHasAnotherByThen(t *testing.T) {
 	t.Parallel()
-	m := newMember(t)
-	m.born()
-	m.stop()
-	m.remove(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile))
-	h, _ := m.prepare()
-	m.run = nil
-	l := h.look()
-	if l == nil {
-		t.Fatalf("no etcd starts beside the word of its data: the page says %+v", h.current())
-	}
-	m.say(empty(wordB, false))
-	h.follow(l)
-	m.noted(m.claim, wordA)
-	m.noted(m.cfg.Own, wordA)
-	if page := h.current(); page.Word != wordB || page.Cluster == nil || *page.Cluster != m.cluster(wordA) || page.Failed == "" {
-		t.Errorf("the page says %+v, want the cluster of %s and that %s does not hold", page, wordA, wordB)
+	for _, c := range []struct {
+		name, word, id string
+		listed         bool
+	}{
+		{"empty, in silence", empty(wordA, true), wordA, false},
+		{"empty, by the list", empty(wordA, true), wordA, true},
+		{"cluster, in silence", join("0000000000000007"), "join-0000000000000007", false},
+		{"cluster, by the list", join("0000000000000007"), "join-0000000000000007", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			all := newTenant(t, "127.0.0.1")
+			m := all.member(t, 0, sleeps, "")
+			cluster := m.cluster(wordA)
+			oneEntry(makeLogOf(t, filepath.Join(m.claim, "etcd", "member", "wal"), identity{member: etcdpage.ID(mine), cluster: cluster}))
+			if c.listed {
+				all.answer(t, 1, lists(cluster, all.listed(0, mine, m.name, false)))
+			}
+			m.say(c.word)
+			h := m.helper()
+			l := h.look(soon(t))
+			if l == nil {
+				t.Fatalf("no etcd starts beside the word of its data: the page says %+v", h.current())
+			}
+			m.say(empty(wordB, false))
+			if err := h.follow(l); err != nil {
+				t.Fatal(err)
+			}
+			m.noted(m.claim, c.id)
+			m.noted(m.cfg.Own, c.id)
+			if page := h.current(); page.Word != wordB || page.Cluster == nil || *page.Cluster != cluster || page.Failed == "" {
+				t.Errorf("the page says %+v, want the cluster %s and that %s does not hold", page, cluster, wordB)
+			}
+		})
 	}
 }
 

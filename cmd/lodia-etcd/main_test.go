@@ -85,12 +85,13 @@ func flagsFor(t *testing.T, binary string) flags {
 	if err := os.WriteFile(filepath.Join(dir, "word"), []byte(`{"id":"a","from":"empty","go":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client := "http://127.0.0.1:" + testetcd.Port(t, "127.0.0.1")
-	f.own = []string{"start", "--control-plane=uid-1", "--pod=pod-1", "--word=" + filepath.Join(dir, "word"), "--own=" + filepath.Join(dir, "own"), "--page=" + f.page}
+	client, files := "https://127.0.0.1:"+testetcd.Port(t, "127.0.0.1"), testetcd.NewTLS(t)
+	f.own = []string{"start", "--control-plane=uid-1", "--pod=pod-1", "--word=" + filepath.Join(dir, "word"), "--own=" + filepath.Join(dir, "own"), "--page=" + f.page, "--members=" + client}
 	f.etcd = []string{
 		script, "--name=cp-etcd-0", "--data-dir=" + filepath.Join(dir, "claim", "etcd"), "--unsafe-no-fsync",
 		"--listen-client-urls=" + client, "--advertise-client-urls=" + client, "--listen-peer-urls=http://127.0.0.1:0",
 		"--initial-advertise-peer-urls=http://127.0.0.1:2380", "--listen-metrics-urls=http://127.0.0.1:" + testetcd.Port(t, "127.0.0.1"),
+		"--cert-file=" + files.Cert, "--key-file=" + files.Key, "--trusted-ca-file=" + files.CACert,
 	}
 	return f
 }
@@ -110,18 +111,25 @@ func TestACommandLineThatIsNotUnderstoodEndsWith64(t *testing.T) {
 		want string
 	}{
 		{"no flags", []string{"start"}, "--control-plane"},
-		{"an unknown flag", slices.Concat(f.own, []string{"--members=x", "--"}, f.etcd), "members"},
+		{"an unknown flag", slices.Concat(f.own, []string{"--no-such-flag", "--"}, f.etcd), "no-such-flag"},
 		{"no ControlPlane", slices.Concat([]string{"start"}, without(f.own[1:], "control-plane"), []string{"--"}, f.etcd), "--control-plane"},
 		{"no pod", slices.Concat([]string{"start"}, without(f.own[1:], "pod"), []string{"--"}, f.etcd), "--pod"},
 		{"no word", slices.Concat([]string{"start"}, without(f.own[1:], "word"), []string{"--"}, f.etcd), "--word"},
 		{"no directory of its own", slices.Concat([]string{"start"}, without(f.own[1:], "own"), []string{"--"}, f.etcd), "--own"},
 		{"no page", slices.Concat([]string{"start"}, without(f.own[1:], "page"), []string{"--"}, f.etcd), "--page"},
 		{"a page without a port", slices.Concat([]string{"start"}, without(f.own[1:], "page"), []string{"--page=127.0.0.1", "--"}, f.etcd), "--page"},
+		{"no members", slices.Concat([]string{"start"}, without(f.own[1:], "members"), []string{"--"}, f.etcd), "--members"},
+		{"a member without TLS", slices.Concat([]string{"start"}, without(f.own[1:], "members"), []string{"--members=https://a:2379,http://b:2379", "--"}, f.etcd), "--members"},
+		{"a member without a port", slices.Concat([]string{"start"}, without(f.own[1:], "members"), []string{"--members=https://a:2379,https://b", "--"}, f.etcd), "--members"},
 		{"no etcd", f.own, "etcd's binary"},
 		{"no name", without(plain, "name"), "--name"},
 		{"no data directory", without(plain, "data-dir"), "--data-dir"},
 		{"no peer address", without(plain, "initial-advertise-peer-urls"), "--initial-advertise-peer-urls"},
 		{"no metrics address", without(plain, "listen-metrics-urls"), "--listen-metrics-urls"},
+		{"no client address", without(plain, "advertise-client-urls"), "--advertise-client-urls"},
+		{"no certificate", without(plain, "cert-file"), "--cert-file"},
+		{"no key", without(plain, "key-file"), "--key-file"},
+		{"no CA", without(plain, "trusted-ca-file"), "--trusted-ca-file"},
 		{"a name twice", append(slices.Clone(plain), "--name", "other"), "--name"},
 		{"two peer addresses", append(without(plain, "initial-advertise-peer-urls"), "--initial-advertise-peer-urls=http://a:2380,http://b:2380"), "--initial-advertise-peer-urls"},
 		{"a metrics address with TLS", append(without(plain, "listen-metrics-urls"), "--listen-metrics-urls=https://127.0.0.1:2386"), "--listen-metrics-urls"},

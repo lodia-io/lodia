@@ -99,7 +99,7 @@ type encryptionFacts struct {
 	lowest *int64
 	// loaded says that every API server reads with the stored file.
 	loaded bool
-	// lacks says that a value needs a key that the file lacks, so that it takes no step: the newest copy is to take its place.
+	// lacks says that a value needs a key that the file lacks, so that nothing is added or put first: the newest copy is to take its place.
 	lacks bool
 	// uncopied says that CertificatesReady has been False for longer than the daily copy waits for it (docs/operate/ca-keys.md).
 	uncopied bool
@@ -107,14 +107,19 @@ type encryptionFacts struct {
 
 // step adds what has to write to the end of the file, and later puts it first. It takes nothing out.
 func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish, f encryptionFacts, now time.Time) (encryptionRecord, error) {
+	if f.lacks {
+		// Nobody copies the file meanwhile, so a grace begins anew after that, also one of 0.
+		rec.since = time.Time{}
+		return rec, nil
+	}
 	at := rec.target(want)
-	if w != nil && !f.open && !f.lacks && at <= 0 {
+	if w != nil && !f.open && at <= 0 {
 		rec.record, rec.after = record{uids: w.uids}, rec.newest()
 		at, f.lowest = rec.target(want), w.grace
 	}
 	grace := shorter(rec.grace, f.lowest)
 	switch {
-	case f.lacks || at >= 0 && f.uncopied && (grace == nil || *grace > 0):
+	case at >= 0 && f.uncopied && (grace == nil || *grace > 0):
 		// Nobody copies the file meanwhile, so the grace begins anew after that. One of 0 waits for no copy.
 		rec.since = time.Time{}
 	case at < 0:
@@ -200,23 +205,25 @@ func (t *tenant) encryptionProvider() lodiav1alpha1.EncryptionProvider {
 func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	name, want := t.secret(lodiav1alpha1.EncryptionConfigSecret), t.encryptionProvider()
 	stored := t.existing[name]
-	rec := readEncryption(stored)
+	rec, q := readEncryption(stored), t.queues[lodiav1alpha1.RotationCredentialEncryptionKey]
 	var labels map[string]string
 	var err error
-	if key := t.cp.Status.Encryption.MissingKey; rec.file != nil && key != "" && !encryptionkeys.Has(rec.providers, key) {
-		t.lackedKey = key
+	key := t.cp.Status.Encryption.MissingKey
+	lacks := rec.file != nil && key != "" && !encryptionkeys.Has(rec.providers, key)
+	if lacks {
+		t.lost[lodiav1alpha1.RotationCredentialEncryptionKey] = "Secret " + name + " lacks the encryption key " + key + ", which a Secret in etcd needs: put the newest copy that has it back, see " + lostEncryptionKey
 	}
 	switch {
 	case rec.file != nil:
 		facts := encryptionFacts{
-			open: t.encryptionQueue.open, lowest: t.encryptionQueue.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion,
-			lacks: t.lackedKey != "", uncopied: t.uncopied(),
+			open: q.open != "", lowest: q.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion,
+			lacks: lacks, uncopied: t.uncopied(),
 		}
-		if rec, err = rec.step(want, t.encryptionQueue.wish, facts, t.now); err == nil && !rec.since.IsZero() && rec.target(want) > 0 {
+		if rec, err = rec.step(want, q.wish, facts, t.now); err == nil && !rec.since.IsZero() && rec.target(want) > 0 {
 			t.wakeAt(rec.writes(facts.lowest))
 		}
 	case stored != nil || !t.seen.NoEtcdYet:
-		t.unreadable = append(t.unreadable, name)
+		t.lost[lodiav1alpha1.RotationCredentialEncryptionKey] = "Secret " + name + " is lost or cannot be read: put its newest copy back, since Lodia makes no other in its place, see " + lostEncryptionKey
 		return nil
 	default:
 		rec, err = firstEncryption(want, t.now, t.backupProviders)
@@ -227,7 +234,7 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, rec.content(), labels, nil, false)
+	r.apply(ctx, t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, Type: corev1.SecretTypeOpaque, Data: rec.content()})
 	return nil
 }
 
@@ -245,93 +252,53 @@ func (t *tenant) encryptionStatus() (rewritten bool, waitsFor string) {
 	return said.Rewritten == version, waitsFor
 }
 
-func (t *tenant) encryptionStands() standing {
-	name := t.secret(lodiav1alpha1.EncryptionConfigSecret)
-	left := readEncryption(t.existing[name])
-	at := left.target(t.encryptionProvider())
-	if at > 0 {
-		left.grace = shorter(left.grace, t.encryptionQueue.lowest)
+// encryptionRecord has the grace that counts now, which a lowered one does before it is stored (writes), and target.
+func (t *tenant) encryptionRecord() (left encryptionRecord, at int) {
+	left = readEncryption(t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)])
+	if at = left.target(t.encryptionProvider()); at > 0 {
+		left.grace = shorter(left.grace, t.queues[lodiav1alpha1.RotationCredentialEncryptionKey].lowest)
 	}
-	s := standing{left: left.record, waits: func() rotationStatus { return t.encryptionWaits(left, at) }}
-	switch {
-	case slices.Contains(t.unreadable, name):
-		s.irreplaceable = "Secret " + name + " is lost or cannot be read: put its newest copy back"
-	case t.lackedKey != "":
-		s.irreplaceable = t.keyLacked()
-	}
-	s.stalled = func(*lodiav1alpha1.CredentialRotation) (string, string) {
-		switch {
-		case s.irreplaceable != "":
-			return lodiav1alpha1.ReasonWaitingForCertificates, s.irreplaceable
-		case t.encryptionQueue.open || at > 0:
-			return lodiav1alpha1.ReasonRotationInProgress, t.encryptionTurn(left.record, at)
-		case left.file != nil && t.writeErr == nil:
-			return "", ""
-		}
-		return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
-	}
-	return s
+	return left, at
 }
 
-// encryptionTurn names no object that is over, since one of those does not ask for a change of the provider.
-func (t *tenant) encryptionTurn(rec record, at int) string {
-	if !t.encryptionQueue.open {
-		rec.uids = nil
-	}
-	message := t.encryptionQueue.turn(rec, "the encryption key")
-	if _, waitsFor := t.encryptionStatus(); at == 0 && waitsFor != "" {
-		message += waitsFor + "; to delete the CredentialRotation under way is safe, and starts this one"
-	}
-	return message
+func (t *tenant) encryptionStands() (record, bool) {
+	left, at := t.encryptionRecord()
+	return left.record, at > 0
 }
 
-func (t *tenant) keyLacked() string {
-	return "Secret " + t.secret(lodiav1alpha1.EncryptionConfigSecret) + " lacks the encryption key " + t.lackedKey + ", which a Secret in etcd needs: put the newest copy that has it back, see " + lostEncryptionKey
-}
-
-func (t *tenant) encryptionWaits(left encryptionRecord, at int) rotationStatus {
+func (r *Part) encryptionWaits(t *tenant) (reason, message string) {
+	left, at := t.encryptionRecord()
 	name, next := t.secret(lodiav1alpha1.EncryptionConfigSecret), "the new key"
 	if t.encryptionProvider() == encryptionkeys.Identity {
 		next = "identity"
 	}
-	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonCompleting}}
-	if !left.since.IsZero() {
-		status.graceEnd = &metav1.Time{Time: left.graceEnd()}
-	}
 	rewritten, waitsFor := t.encryptionStatus()
 	switch {
-	case t.lackedKey != "":
-		status.ready.Reason, status.ready.Message = lodiav1alpha1.ReasonWaitingForCertificates, t.keyLacked()
 	case at < 0 || at > 0 && left.since.IsZero():
-		status.ready.Reason, status.ready.Message = lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
+		return lodiav1alpha1.ReasonWaitingForCertificates, t.certificatesSay()
 	case at > 0 && t.now.Before(left.graceEnd()):
-		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = "copy Secret " + name + " now; " + next + " writes from " + rfc3339(left.graceEnd()) + " on, and a lower gracePeriodSeconds has it write sooner"
+		return lodiav1alpha1.ReasonPrepared, "copy Secret " + name + " now; " + next + " writes from " + rfc3339(left.graceEnd()) + " on, and a lower gracePeriodSeconds has it write sooner"
 	case at > 0:
-		status.ready.Message = "copy Secret " + name + " now; " + next + " writes once every API server has loaded it" + waitsFor
+		return lodiav1alpha1.ReasonCompleting, "copy Secret " + name + " now; " + next + " writes once every API server has loaded it" + waitsFor
 	case !rewritten:
-		status.ready.Message = next + " writes, and every Secret that an old one wrote is written again" + waitsFor
-	default:
-		status.completion = &metav1.Time{Time: t.now.UTC()}
-		status.ready.Status, status.ready.Reason = metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted
-		status.ready.Message = "every Secret in etcd is written by " + next + "; Secret " + name + " keeps the old ones, for reading, and they open older snapshots until those expire and older Backups until somebody deletes them"
+		return lodiav1alpha1.ReasonCompleting, next + " writes, and every Secret that an old one wrote is written again" + waitsFor
 	}
-	return status
+	return lodiav1alpha1.ReasonCompleted, "every Secret in etcd is written by " + next + "; Secret " + name + " keeps the old ones, for reading, and they open older snapshots until those expire and older Backups until somebody deletes them"
 }
 
 // encryptionNote tells of a change of the provider, too, which no object asks for.
 func (t *tenant) encryptionNote() string {
 	name := t.secret(lodiav1alpha1.EncryptionConfigSecret)
-	left := readEncryption(t.existing[name])
+	left, at := t.encryptionRecord()
 	rewritten, waitsFor := t.encryptionStatus()
 	_, first := encryptionkeys.Name(left.providers[0])
-	switch at := left.target(t.encryptionProvider()); {
+	switch {
 	case at > 0 && left.since.IsZero():
 		// The next run begins it.
 	case at > 0:
 		until := "every API server has loaded the file"
-		if writes := left.writes(t.encryptionQueue.lowest); t.now.Before(writes) {
-			until, waitsFor = rfc3339(writes), ""
+		if t.now.Before(left.graceEnd()) {
+			until, waitsFor = rfc3339(left.graceEnd()), ""
 		}
 		_, next := encryptionkeys.Name(left.providers[at])
 		return "; Secrets are written into etcd with " + first + " until " + until + ", and then with " + next + ": copy Secret " + name + " now" + waitsFor

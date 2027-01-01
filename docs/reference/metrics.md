@@ -24,6 +24,8 @@ Each carries the labels `namespace` and `controlplane`.
 | `lodia_controlplane_component_replicas` | how many pods a component should have; label `component` |
 | `lodia_controlplane_component_replicas_ready` | how many of them are ready; label `component` |
 | `lodia_controlplane_certificates_expiration_timestamp_seconds` | when the first of its certificates expires |
+| `lodia_controlplane_rotation` | 1 for each [`CredentialRotation`](../guides/rotate-credentials.md) that is not `Completed`; labels `credentialrotation`, `credential` and `reason` |
+| `lodia_controlplane_rotation_node_cutoff_timestamp_seconds` | when one of them cuts off each node that has not followed it; labels `credentialrotation` and `credential` |
 | `lodia_controlplane_kubernetes_end_of_support_timestamp_seconds` | when its Kubernetes version leaves support |
 
 ### Nodes

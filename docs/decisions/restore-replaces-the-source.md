@@ -10,7 +10,7 @@ Decided 2026-10-27.
 - **It serves at once, but runs no controller manager, and its components get no [credential](a-credential-per-component.md).**
   Both wait until the owner sets `release: Released` and no `ControlPlane` with the source's UID is left in the namespace; the controller manager also waits for the addons.
   A component that signs in through `spec.apiServer.authentication.jwt` is not held back, so [the guide](../guides/replace.md) stops it first.
-- **Its identity is new:** PKI makes new CAs and keys, and adopts none that it finds under its names.
+- **Its identity is new:** PKI makes new CAs and keys.
   So the old nodes join again.
 - **The data is unbound before any API server reads it.**
   Lodia deletes the source's Nodes, the Leases of its nodes and components, certificate requests, bootstrap tokens and the copy of its client CAs, to which the API server [only adds](trust-ends-with-a-restart.md).

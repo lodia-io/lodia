@@ -1,18 +1,26 @@
 ---
-description: "Runbook: most nodes went silent at once because the link to the control plane broke, or because their machines are gone. Find out which."
+description: "Runbook: most nodes went silent at once because the link to the control plane broke, a rotation cut them off, or their machines are gone. Find out which."
 ---
 
 # Nodes are cut off
 
 Alert: [`LodiaControllerManagerHeld`](../operate/alerts.md#lodiacontrollermanagerheld).
 
-Most nodes of a cluster went silent together: the link to them is broken, or their machines were removed or stopped without a drain.
+Most nodes of a cluster went silent together: the link to them is broken, a rotation ended their certificates, or their machines were removed or stopped without a drain.
 Lodia cannot tell which.
 It has [stopped the controller manager](../concepts/silent-nodes.md), so that nothing moves the pods, which keep running behind a broken link.
 
-## 1. See whether the machines run
+## 1. See what it is
 
-Look at the list of instances in the cloud, or ask whoever runs the machines.
+```sh
+kubectl -n team-a get credentialrotations -o custom-columns=\
+CLUSTER:.spec.controlPlaneRef.name,ENDED:.status.completionTime,REASON:'.status.conditions[0].reason',MESSAGE:'.status.conditions[0].message'
+```
+
+If a rotation of this cluster that runs or has just ended says that nodes are cut off, and not only from a later date on, no link is broken.
+None of these nodes comes back while the controller manager stands still, so [turn the hold off and join them again](#if-their-certificates-have-ended).
+
+Otherwise look at the list of instances in the cloud, or ask whoever runs the machines.
 
 - They run: the link is broken, so go on with step 2.
 - They are gone or stopped: [delete their Nodes](#if-the-machines-are-gone), and that is all.
@@ -55,17 +63,17 @@ Within five minutes the controller manager works again, and their pods start on 
 
 To turn the hold off instead may not be enough: in some clusters Kubernetes itself moves no pod while most nodes are not ready.
 
-## If the cut lasted more than three days
+## If their certificates have ended
 
-The certificates of some kubelets may have expired meanwhile, and those nodes stay silent.
+A rotation ends them, and so does a cut of more than three days, in which those of some kubelets may have expired.
 If you shortened `cluster-signing-duration`, a tenth of it is enough.
-This shows it on a node:
+This shows one that has expired, on a node:
 
 ```sh
 openssl x509 -noout -enddate -in /var/lib/kubelet/pki/kubelet-client-current.pem
 ```
 
-Turn the hold off, then [join them again](../guides/join-nodes.md):
+Turn the hold off, then [join them again](../guides/join-nodes.md), after a rotation by the page that its message names:
 
 ```sh
 kubectl -n team-a patch controlplane prod-eu --type merge \

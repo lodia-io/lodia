@@ -59,7 +59,7 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
   A tenant that hangs holds one half of the time, and many hang just when others need a hold.
 - A tenant with more nodes than `health.maxNodes` is never held, and its hold ends at once.
 - Machines that go without a mark look like a cut until somebody [deletes their Nodes](../runbooks/nodes-cut-off.md#if-the-machines-are-gone).
-  So does a rotation that revokes the kubelets' certificates: the hold is [turned off first](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again).
+  So does a rotation that cuts the nodes off: the hold is [turned off first](../guides/rotate-kubelet-signer.md#when-the-nodes-have-to-join-again).
 - A tenant of two with one cordoned is not held, and cordoning the silent nodes ends a hold.
 
 ## Code

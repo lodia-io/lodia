@@ -149,7 +149,7 @@ func (c *TLS) issue() error {
 	}
 	leaf, err := ca.Issue(certs.Profile{
 		CommonName:  "etcd",
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
 		Usages:      []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}, time.Now(), time.Hour)
 	if err != nil {
@@ -452,18 +452,19 @@ func freePort() (string, error) {
 	return port, err
 }
 
-var given sync.Map
-
-// Port is a free port for an address that a test's etcd keeps over its restarts, and never the same twice in a process.
+// Port is a free port for an address that a test's etcd keeps over its restarts, and no other test of this machine gets it before this one ends.
 // It lies below the ports that the kernel gives to connections: a client that dials while etcd is down could get one of those for its own end
 // (https://docs.kernel.org/networking/ip-sysctl.html#ip-variables, `ip_local_port_range`).
 func Port(t testing.TB, host string) string {
 	t.Helper()
 	for range 100 {
 		port := strconv.Itoa(10_000 + rand.IntN(20_000))
-		if _, twice := given.LoadOrStore(port, true); twice {
+		// Nothing here speaks UDP, so its socket holds the number against other test binaries and leaves TCP's free for etcd.
+		held, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", net.JoinHostPort(host, port))
+		if err != nil {
 			continue
 		}
+		t.Cleanup(func() { _ = held.Close() })
 		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(host, port))
 		if err == nil {
 			_ = l.Close()

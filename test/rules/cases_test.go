@@ -12,7 +12,7 @@ import (
 func cases() []testCase {
 	return slices.Concat(
 		operatorDown(), controlPlaneNotReady(), controlPlaneDeletionStuck(), redundancyLost(), rolloutStuck(),
-		certificateExpiring(), backupNotReady(), etcdSpaceNearQuota(), etcdNoLeader(),
+		certificateExpiring(), rotationStalled(), rotationCutsNodesOff(), backupNotReady(), etcdSpaceNearQuota(), etcdNoLeader(),
 		memberRestore("LodiaEtcdMemberRestored", "Snapshots", "LodiaEtcdMemberStartedEmpty", "Empty"),
 		memberRestore("LodiaEtcdMemberStartedEmpty", "Empty", "LodiaEtcdMemberRestored", "Snapshots"),
 		controllerManagerHeld(), controllerManagerHoldBlocked(), upgradeFailed(), upgradeStalled(),
@@ -75,7 +75,7 @@ func controlPlaneNotReady() []testCase {
 				ready0("unknown"), reason("unknown", "Ready", "Reconciling", "1x40"),
 				ready0("conflict"), reason("conflict", "Ready", "HostnameConflict", "1x40"),
 				reason("conflict", "ControllersLeading", "Leading", "1x40"),
-				ready0("held-ca"), reason("held-ca", "Ready", "CAMissing", "1x40"),
+				ready0("held-ca"), reason("held-ca", "Ready", "KeyMissing", "1x40"),
 				reason("held-ca", "ControllersLeading", "AwaitingRelease", "1x40"),
 				ready0("held"), reason("held", "Ready", "AwaitingRelease", "1x40"),
 				reason("held", "ControllersLeading", "AwaitingRelease", "1x40"),
@@ -319,6 +319,49 @@ func certificateExpiring() []testCase {
 			checks: []check{{7200, alert, nil}, {7230, alert, []alertLabels{tenantAlert("expiring"), tenantAlert("paused"), tenantAlert("unready")}}},
 		},
 		failover(alert, tenantAlert("a"), 3600, tenant(expiration, "a", "0")),
+	}
+}
+
+func rotationStalled() []testCase {
+	const alert = "LodiaRotationStalled"
+	in := func(cp, reason, values string) batch {
+		return tenant("lodia_controlplane_rotation", cp, values, "credentialrotation", cp+"-leak", "credential", "EtcdCA", "reason", reason)
+	}
+	want := func(cp, reason string) alertLabels {
+		return tenantAlert(cp, "credentialrotation", cp+"-leak", "credential", "EtcdCA", "reason", reason)
+	}
+	return []testCase{
+		{
+			name: alert + " past 3 hours in one step or without a first one, and for no wait that the owner knows of",
+			series: join(
+				in("preparing", "Preparing", "1x380"), in("completing", "Completing", "1x380"),
+				in("prepared", "Prepared", "1x380"), in("queued", "RotationInProgress", "1x380"),
+				in("lost", "WaitingForCertificates", "1x380"), in("paused", "Paused", "1x380"),
+				in("moving", "Preparing", "1x130 stale"), in("moving", "Completing", "_x131 1x250"),
+				in("unchecked", "PolicyNotEnforced", "1x380"), in("orphaned", "ControlPlaneNotFound", "1x380"),
+			),
+			checks: []check{{10770, alert, nil}, {10800, alert, []alertLabels{want("preparing", "Preparing"), want("completing", "Completing"), want("unchecked", "PolicyNotEnforced"), want("orphaned", "ControlPlaneNotFound")}}},
+		},
+		failover(alert, want("a", "Completing"), 10800, in("a", "Completing", "1")),
+	}
+}
+
+func rotationCutsNodesOff() []testCase {
+	const alert = "LodiaRotationCutsNodesOff"
+	const soon = 3*86400 + 3600
+	ends := func(cp string, at int) batch {
+		return tenant("lodia_controlplane_rotation_node_cutoff_timestamp_seconds", cp, fmt.Sprintf("%dx250", at), "credentialrotation", cp+"-lost", "credential", "ClusterCA")
+	}
+	want := func(cp string) alertLabels {
+		return tenantAlert(cp, "credentialrotation", cp+"-lost", "credential", "ClusterCA")
+	}
+	return []testCase{
+		{
+			name:   alert + " on each side of 3 days",
+			series: join(ends("soon", soon), ends("later", soon+3600)),
+			checks: []check{{7200, alert, nil}, {7230, alert, []alertLabels{want("soon")}}},
+		},
+		failover(alert, want("a"), 3600, tenant("lodia_controlplane_rotation_node_cutoff_timestamp_seconds", "a", "0", "credentialrotation", "a-lost", "credential", "ClusterCA")),
 	}
 }
 

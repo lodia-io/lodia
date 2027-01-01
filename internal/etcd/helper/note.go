@@ -61,6 +61,11 @@ func (n note) keep(dir string) error {
 	if err := os.Rename(made, filepath.Join(dir, noteFile)); err != nil {
 		return err
 	}
+	return flush(dir)
+}
+
+// flush writes the names in dir to the disk.
+func flush(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err

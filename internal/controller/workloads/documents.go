@@ -97,20 +97,12 @@ func (p *Parts) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pas
 		pub.unserved = p.beingDeleted(unpublished, stored.Name)
 		return pub, nil
 	}
-	switch {
-	case certificates == nil || len(certificates.ServiceAccountKeys) == 0 && certificates.KeysUnloaded == "":
+	if certificates == nil || len(certificates.ServiceAccountKeys) == 0 {
 		return pub, nil
-	case certificates.KeysUnloaded != "":
-		pub.unserved = unpublished + ": " + certificates.KeysUnloaded
-		return p.kept(ctx, pub, stored, unpublished, &from)
 	}
 	data, err := publicdiscovery.Render(issuer, certificates.ServiceAccountKeys)
 	if err != nil {
 		return pub, err
-	}
-	if err := publicdiscovery.Check(data, issuer); err != nil {
-		pub.unserved = fmt.Sprintf("%s: those that Secret %s gives are of no use: %v", unpublished, lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name), err)
-		return pub, nil
 	}
 	var ids []string
 	for _, key := range certificates.ServiceAccountKeys {
@@ -155,31 +147,6 @@ func (p *Parts) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pas
 		pub.requeue = paced
 	default:
 		pub.waits = false
-	}
-	return pub, nil
-}
-
-// kept is for keys that do not load.
-// The stored documents stay, as the signer goes on with its last good set, and count as served by the discovery server's own rule.
-func (p *Parts) kept(ctx context.Context, pub *publication, doc *metav1.PartialObjectMetadata, unpublished string, from *metav1.Time) (*publication, error) {
-	if doc == nil {
-		return pub, nil
-	}
-	stored := &corev1.ConfigMap{}
-	switch err := p.Reader.Get(ctx, client.ObjectKeyFromObject(doc), stored); {
-	case apierrors.IsNotFound(err):
-		return pub, nil
-	case err != nil:
-		return pub, fmt.Errorf("read ConfigMap %s/%s: %w", doc.Namespace, doc.Name, err)
-	}
-	switch why := publicdiscovery.Refusal(stored, p.DiscoveryURL); {
-	case stored.DeletionTimestamp != nil:
-		pub.unserved = p.beingDeleted(unpublished, stored.Name)
-	case stored.CreationTimestamp.Before(from):
-	case why != "":
-		pub.unserved += fmt.Sprintf(", and the discovery server does not serve the documents ConfigMap %s/%s keeps: %s", stored.Namespace, stored.Name, why)
-	default:
-		pub.waits, pub.unserved = false, ""
 	}
 	return pub, nil
 }
