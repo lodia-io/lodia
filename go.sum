@@ -218,6 +218,8 @@ github.com/vladimirvivien/gexe v0.5.0 h1:AWBVaYnrTsGYBktXvcO0DfWPeSiZxn6mnQ5nvL+
 github.com/vladimirvivien/gexe v0.5.0/go.mod h1:3gjgTqE2c0VyHnU5UOIwk7gyNzZDGulPb/DJPgcw64E=
 github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
 github.com/x448/float16 v0.8.4/go.mod h1:14CWIYCyZA/cWjXOioeEpHeN/83MdbZDRQHoFcYsOfg=
+go.etcd.io/bbolt v1.5.1 h1:v4da8N7R61m6hI4G2EsIU+ulvUSwtYwH9KYUuQZMX+U=
+go.etcd.io/bbolt v1.5.1/go.mod h1:wJ+gvLWjH/eyjGJU4UIt+a8xdTsqv5uk8W8XrutjDN8=
 go.etcd.io/etcd/api/v3 v3.7.5 h1:1Q8bv1g6UHmAWcgBvd0N7UANAry0okh6nom2Ko781ps=
 go.etcd.io/etcd/api/v3 v3.7.5/go.mod h1:xG3u97vijDUIg3FfRfUSWyMV3tXILLzdY75Lkq85RdQ=
 go.etcd.io/etcd/client/pkg/v3 v3.7.5 h1:7ic3cBY7yQyYoemmhXKx5IoDDCd0SvU9F3pFUrGZgco=

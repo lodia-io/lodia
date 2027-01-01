@@ -232,8 +232,10 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 		name, word, id, failed string
 		data                   bool
 	}{
-		{"empty on a volume with data", empty(wordB, true), wordB, "holds the data of the cluster " + full.cluster(wordA).String(), true},
-		{"snapshot", `{"id":"` + wordB + `","from":"snapshot","source":"key","go":true}`, wordB, `"snapshot"`, false},
+		{"empty on a volume with data", empty(wordB, true), wordB, "holds the data of the cluster " + full.cluster(wordA).String() + ", and the word gives up none", true},
+		{"empty for the data of another cluster", written(etcdpage.Word{ID: wordB, From: etcdpage.FromEmpty, GiveUp: new(full.cluster(wordB)), Go: true}), wordB, full.cluster(wordA).String() + ", and the word gives up " + full.cluster(wordB).String(), true},
+		{"snapshot on a volume with data", written(etcdpage.Word{ID: wordB, From: etcdpage.FromSnapshot, Source: "key", Go: true}), wordB, "holds the data of the cluster " + full.cluster(wordA).String() + ", and the word gives up none", true},
+		{"snapshot for the data of another cluster", written(etcdpage.Word{ID: wordB, From: etcdpage.FromSnapshot, Source: "key", GiveUp: new(full.cluster(wordB)), Go: true}), wordB, full.cluster(wordA).String() + ", and the word gives up " + full.cluster(wordB).String(), true},
 		{"member", `{"id":"` + wordB + `","from":"member","go":true}`, wordB, `"member"`, false},
 		{"a field that the helper does not know", `{"id":"` + wordB + `","from":"empty","go":true,"bump":1}`, wordB, `"bump"`, false},
 		{"a field that stands twice", `{"id":"` + wordB + `","from":"empty","go":true,"go":true}`, wordB, `"go"`, false},
@@ -273,34 +275,45 @@ func TestAWordThatDoesNotHoldFailsAndChangesNothing(t *testing.T) {
 
 func TestAWordThatWasObeyedFailsBesideTheDataOfAWordThatIsInNoNote(t *testing.T) {
 	t.Parallel()
-	m := newMember(t)
-	m.born()
-	m.stop()
-	m.remove(filepath.Join(m.claim, noteFile))
-	m.notes(m.cfg.Own, wordB)
-	claim, own := sums(t, m.claim), sums(t, m.cfg.Own)
-	m.say(empty(wordB, true))
-	m.start()
+	for name, word := range map[string]etcdpage.Word{
+		"empty":                          {ID: wordB, From: etcdpage.FromEmpty, Go: true},
+		"a save, over that very cluster": {ID: wordB, From: etcdpage.FromSnapshot, Source: "a/key", GiveUp: new(etcdpage.ID(0)), Go: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMember(t)
+			if word.GiveUp != nil {
+				*word.GiveUp = m.cluster(wordA)
+			}
+			m.born()
+			m.stop()
+			m.remove(filepath.Join(m.claim, noteFile))
+			m.notes(m.cfg.Own, wordB)
+			claim, own := sums(t, m.claim), sums(t, m.cfg.Own)
+			m.say(written(word))
+			m.start()
 
-	page := m.await(etcdpage.StateFailed)
-	if page.Word != wordB || page.Cluster == nil || *page.Cluster != m.cluster(wordA) || !strings.Contains(page.Failed, m.cluster(wordA).String()) {
-		t.Errorf("the page says %+v, want the cluster %s of the data, also in words", page, m.cluster(wordA))
-	}
-	m.says(livePath, http.StatusOK)
-	m.says(readyPath, http.StatusServiceUnavailable)
-	time.Sleep(5 * m.times.look)
-	if page := m.page(); page.State != etcdpage.StateFailed || len(m.launches()) != 1 {
-		t.Errorf("the page says %+v after %v, want no etcd under the word", page, m.launches())
-	}
-	m.unchanged(claim)
-	if after := sums(t, m.cfg.Own); !maps.Equal(own, after) {
-		t.Errorf("the pod's own directory held\n%v\nand holds\n%v", own, after)
-	}
+			page := m.await(etcdpage.StateFailed)
+			if page.Word != wordB || page.Cluster == nil || *page.Cluster != m.cluster(wordA) || !strings.Contains(page.Failed, m.cluster(wordA).String()+", whose own word is in no note") {
+				t.Errorf("the page says %+v, want the cluster %s of the data, also in words", page, m.cluster(wordA))
+			}
+			m.says(livePath, http.StatusOK)
+			m.says(readyPath, http.StatusServiceUnavailable)
+			time.Sleep(5 * m.times.look)
+			if page := m.page(); page.State != etcdpage.StateFailed || len(m.launches()) != 1 {
+				t.Errorf("the page says %+v after %v, want no etcd under the word", page, m.launches())
+			}
+			m.unchanged(claim)
+			if after := sums(t, m.cfg.Own); !maps.Equal(own, after) {
+				t.Errorf("the pod's own directory held\n%v\nand holds\n%v", own, after)
+			}
 
-	m.say(empty(wordA, false))
-	m.awaitReady()
-	m.noted(m.claim, wordB, wordA)
-	m.noted(m.cfg.Own, wordB, wordA)
+			m.say(empty(wordA, false))
+			m.awaitReady()
+			m.noted(m.claim, wordB, wordA)
+			m.noted(m.cfg.Own, wordB, wordA)
+		})
+	}
 }
 
 func TestAVolumeOfAnotherIsForeign(t *testing.T) {
@@ -483,7 +496,7 @@ func TestAWordStartsItsClusterOverWhatABrokenStartLeft(t *testing.T) {
 			m.say(empty(c.word, true))
 			m.awaitReady()
 			if m.deletions() != 1 {
-				t.Errorf("the log names %d deletions of %s, want one", m.deletions(), filepath.Join(m.claim, "etcd", "member"))
+				t.Errorf("the log names %d deletions of %s, want one", m.deletions(), filepath.Join(m.claim, "etcd"))
 			}
 			status, err := m.dial().Status(t.Context(), m.client)
 			if err != nil {
@@ -506,7 +519,7 @@ func (m *member) deletions() int {
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	return strings.Count(string(out), `"msg":"what is no data is deleted","path":"`+filepath.Join(m.claim, "etcd", "member")+`"`)
+	return strings.Count(string(out), `"msg":"what is no data is deleted","path":"`+filepath.Join(m.claim, "etcd")+`"`)
 }
 
 func TestAWordServesWhereverItsStartWasKilled(t *testing.T) {
@@ -568,13 +581,20 @@ func TestAWordThatDoesNotHoldEndsNoEtcdAndStartsNone(t *testing.T) {
 	m := newMember(t)
 	m.born()
 	m.put()
-	m.say(empty(wordB, true))
-	eventually(t, "the page names what failed", func() bool { return m.page().Failed != "" })
-	time.Sleep(5 * m.times.look)
-	if page := m.page(); page.State != etcdpage.StateRuns || page.Word != wordB || page.Failed == "" || len(m.launches()) != 1 {
-		t.Errorf("the page says %+v after %v, want the etcd that runs to go on, and the word as failed", page, m.launches())
+	for _, word := range []etcdpage.Word{
+		{ID: "save", From: etcdpage.FromSnapshot, Source: "a/key", Go: true},
+		{ID: "save-over-another", From: etcdpage.FromSnapshot, Source: "a/key", GiveUp: new(m.cluster(wordB)), Go: true},
+		{ID: "empty-over-another", From: etcdpage.FromEmpty, GiveUp: new(m.cluster(wordB)), Go: true},
+		{ID: wordB, From: etcdpage.FromEmpty, Go: true},
+	} {
+		m.say(written(word))
+		eventually(t, "the page names what failed", func() bool { page := m.page(); return page.Word == word.ID && page.Failed != "" })
+		time.Sleep(5 * m.times.look)
+		if page := m.page(); page.State != etcdpage.StateRuns || page.Word != word.ID || page.Failed == "" || len(m.launches()) != 1 {
+			t.Errorf("the page says %+v after %v, want the etcd that runs to go on, and the word as failed", page, m.launches())
+		}
+		m.says(readyPath, http.StatusOK)
 	}
-	m.says(readyPath, http.StatusOK)
 	m.stop()
 
 	before := sums(t, m.claim)
@@ -663,8 +683,8 @@ func TestTheWordThatMadeTheDataIsNotedThoughItsFileHasAnotherByThen(t *testing.T
 				t.Fatalf("no etcd starts beside the word of its data: the page says %+v", h.current())
 			}
 			m.say(empty(wordB, false))
-			if err := h.follow(l); err != nil {
-				t.Fatal(err)
+			if leaves, err := h.follow(l); leaves || err != nil {
+				t.Fatalf("etcd is ended: %t, %v, want it to run on", leaves, err)
 			}
 			m.noted(m.claim, c.id)
 			m.noted(m.cfg.Own, c.id)

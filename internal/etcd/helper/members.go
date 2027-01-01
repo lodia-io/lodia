@@ -5,6 +5,7 @@ package helper
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/url"
@@ -86,10 +87,7 @@ func (h *Helper) list(ctx context.Context, member *url.URL, conn net.Conn) (*cli
 	if err != nil {
 		return nil, err
 	}
-	client, err := clientv3.New(clientv3.Config{
-		Endpoints: []string{member.String()}, TLS: credentials, Logger: zap.NewNop(),
-		DialOptions: []grpc.DialOption{grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return conn, nil })},
-	})
+	client, err := over(conn, member, credentials)
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +100,14 @@ func (h *Helper) list(ctx context.Context, member *url.URL, conn net.Conn) (*cli
 	// (https://github.com/etcd-io/raft/blob/v3.7.0/raft.go#L1354-L1361,
 	// https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/server.go#L1213-L1215).
 	return client.MemberList(ctx)
+}
+
+// over is a client of the etcd behind conn, without TLS where credentials is nil.
+func over(conn net.Conn, etcd *url.URL, credentials *tls.Config) (*clientv3.Client, error) {
+	return clientv3.New(clientv3.Config{
+		Endpoints: []string{etcd.String()}, TLS: credentials, Logger: zap.NewNop(),
+		DialOptions: []grpc.DialOption{grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return conn, nil })},
+	})
 }
 
 // at is the member whose peer address is the pod's: one that was added and has never run has no name.

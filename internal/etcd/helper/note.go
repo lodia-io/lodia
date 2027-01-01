@@ -45,11 +45,16 @@ func (n note) keep(dir string) error {
 	if there, err := readNote(dir); err == nil && there != nil && there.ControlPlane == n.ControlPlane && there.Member == n.Member && slices.Equal(there.Words, n.Words) {
 		return nil
 	}
-	raw, err := json.Marshal(n)
+	return write(dir, noteFile, n)
+}
+
+// write puts what into the file name of dir, which has the whole of it or what it had before, whatever ends the helper or the node.
+func write(dir, name string, what any) error {
+	raw, err := json.Marshal(what)
 	if err != nil {
 		return err
 	}
-	made := filepath.Join(dir, noteFile+".new")
+	made := filepath.Join(dir, name+".new")
 	f, err := os.OpenFile(made, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -58,7 +63,7 @@ func (n note) keep(dir string) error {
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(made, filepath.Join(dir, noteFile)); err != nil {
+	if err := os.Rename(made, filepath.Join(dir, name)); err != nil {
 		return err
 	}
 	return flush(dir)

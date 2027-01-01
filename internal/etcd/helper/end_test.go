@@ -252,6 +252,9 @@ func TestAMemberEndsWithinItsPodsGrace(t *testing.T) {
 	if figures.look != time.Second || figures.table != 500*time.Millisecond || figures.hurry != 100*time.Millisecond || figures.mute != time.Hour {
 		t.Errorf("a look comes every %s, %s and %s, and a mute etcd is alive for %s, want 1s, 500ms, 100ms and 1h", figures.look, figures.table, figures.hurry, figures.mute)
 	}
+	if figures.trial != time.Hour || figures.keys != 10*time.Second {
+		t.Errorf("a trial has %s and its question %s, want 1h and 10s", figures.trial, figures.keys)
+	}
 	if figures.dial != 500*time.Millisecond || figures.list != 1500*time.Millisecond {
 		t.Errorf("a question has %s for its connection and %s for its answer, want 500ms and 1.5s", figures.dial, figures.list)
 	}

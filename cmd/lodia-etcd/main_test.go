@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
+
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/testetcd"
 )
@@ -28,7 +31,7 @@ const terminationLogEnv = "LODIA_ETCD_TEST_TERMINATION_LOG"
 func TestMain(m *testing.M) {
 	if path := os.Getenv(terminationLogEnv); path != "" {
 		terminationLog = path
-		os.Exit(run(os.Args[1:], os.Stderr))
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
 }
@@ -151,7 +154,7 @@ func TestACommandLineThatIsNotUnderstoodEndsWith64(t *testing.T) {
 			}
 		})
 	}
-	for _, args := range [][]string{nil, {"stop"}, {"install"}, {"install", "a", "b"}} {
+	for _, args := range [][]string{nil, {"stop"}, {"install"}, {"install", "a", "b"}, {"revision"}, {"revision", "a", "b"}} {
 		p := lodiaEtcd(t, args...)
 		_ = p.Run()
 		if code := p.ProcessState.ExitCode(); code != 64 || !strings.Contains(p.output.String(), "usage:") {
@@ -234,6 +237,57 @@ func TestTheHelperEndsAsItsEtcdDid(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRevisionPrintsOneObjectOrEndsWithOneLine(t *testing.T) {
+	t.Parallel()
+	f := flagsFor(t, testetcd.EngineBinary(t))
+	p := lodiaEtcd(t, f.line()...)
+	p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-p.Process.Pid, syscall.SIGKILL) })
+	if !runs(t, f.page) {
+		_ = syscall.Kill(-p.Process.Pid, syscall.SIGKILL)
+		_ = p.Wait()
+		t.Fatalf("etcd does not run\n%s", &p.output)
+	}
+	tls, err := (&testetcd.TLS{CACert: f.file("trusted-ca-file"), Cert: f.file("cert-file"), Key: f.file("key-file")}).Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := clientv3.New(clientv3.Config{Endpoints: []string{f.file("advertise-client-urls")}, TLS: tls, Logger: zap.NewNop()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	put, err := client.Put(t.Context(), "/held", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = p.Process.Signal(syscall.SIGTERM)
+	_ = p.Wait()
+
+	p = lodiaEtcd(t, "revision", filepath.Join(f.file("data-dir"), "member", "snap", "db"))
+	err = p.Run()
+	if want := fmt.Sprintf("{\"revision\":%d}\n", put.Header.GetRevision()); err != nil || p.output.String() != want {
+		t.Errorf("it printed %q and ended with %v, want %q", &p.output, err, want)
+	}
+	p = lodiaEtcd(t, "revision", f.own[3][len("--word="):])
+	_ = p.Run()
+	if code := p.ProcessState.ExitCode(); code != 70 || !strings.HasPrefix(p.output.String(), "Error: ") || strings.Count(p.output.String(), "\n") != 1 {
+		t.Errorf("for a text it printed %q and ended with %d, want one line and 70", &p.output, code)
+	}
+}
+
+func (f flags) file(name string) string {
+	for _, flag := range f.etcd {
+		if value, is := strings.CutPrefix(flag, "--"+name+"="); is {
+			return value
+		}
+	}
+	return ""
 }
 
 func pidIn(t *testing.T, file string) int {

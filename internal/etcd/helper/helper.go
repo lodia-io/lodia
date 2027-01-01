@@ -59,6 +59,8 @@ type times struct {
 	ask, serve, cut time.Duration
 	// mute is how long an etcd that has not answered yet counts as alive.
 	mute time.Duration
+	// trial bounds a trial, and keys its question for the number of keys.
+	trial, keys time.Duration
 }
 
 var figures = times{
@@ -67,27 +69,34 @@ var figures = times{
 	// Clients come to a pod that ends until kube-proxy writes its rules anew, once in a minSyncPeriod, and serve outlasts one of 10 s
 	// (https://kubernetes.io/docs/reference/networking/virtual-ips/#minsyncperiod).
 	ask: time.Second, serve: 13500 * time.Millisecond, cut: 20 * time.Second,
-	mute: time.Hour,
+	mute:  time.Hour,
+	trial: time.Hour, keys: 10 * time.Second,
 }
 
 type Helper struct {
 	cfg              Config
 	name, data, peer string
-	metrics          *url.URL
-	others           []*url.URL
-	tls              transport.TLSInfo
-	log              *slog.Logger
-	times            times
-	stdout, stderr   *os.File
-	transport        http.RoundTripper
-	proxy            *httputil.ReverseProxy
-	seen             seen
+	// quota is etcd's --quota-backend-bytes, and empty where etcd has none.
+	quota   string
+	metrics *url.URL
+	others  []*url.URL
+	// clients and peers are the addresses of a trial's etcd.
+	clients, peers *url.URL
+	free           func(dir string) (uint64, error)
+	tls            transport.TLSInfo
+	log            *slog.Logger
+	times          times
+	stdout, stderr *os.File
+	transport      http.RoundTripper
+	proxy          *httputil.ReverseProxy
+	seen           seen
 	// last is the ID of the last word, also once it is taken off.
 	last string
 	// silent counts the looks since the last answer, and said is what that answer makes of the volume, whatever word lies there.
-	// It is empty before the first answer, beside the listed member's own data, and beside a broken log.
+	// It is empty before the first answer, beside the listed member's own data, beside a broken log, and once etcd has run.
 	silent int
 	said   etcdpage.Page
+	failed failure
 
 	mu   sync.Mutex
 	page etcdpage.Page
@@ -122,7 +131,8 @@ func New(cfg Config, log *slog.Logger) (*Helper, error) {
 		return nil, err
 	}
 	h := &Helper{
-		cfg: cfg, name: flags["name"], data: filepath.Clean(flags["data-dir"]), peer: peer.String(), metrics: metrics,
+		cfg: cfg, name: flags["name"], data: filepath.Clean(flags["data-dir"]), peer: peer.String(), quota: flags[quotaFlag], metrics: metrics,
+		clients: loopback(etcdpage.PortTrialClients), peers: loopback(etcdpage.PortTrialPeers), free: free,
 		others: others, tls: transport.TLSInfo{CertFile: flags["cert-file"], KeyFile: flags["key-file"], TrustedCAFile: flags["trusted-ca-file"]},
 		log: log, times: figures, stdout: os.Stdout, stderr: os.Stderr,
 		page: etcdpage.Page{Pod: cfg.Pod, Understands: etcdpage.Understands},
@@ -139,7 +149,9 @@ func New(cfg Config, log *slog.Logger) (*Helper, error) {
 	return h, nil
 }
 
-// etcdFlags are those of etcd's flags that the helper goes by.
+const quotaFlag = "quota-backend-bytes"
+
+// etcdFlags are those of etcd's flags that the helper goes by, and only quotaFlag can be missing.
 func etcdFlags(etcd []string) (map[string]string, error) {
 	if len(etcd) == 0 {
 		return nil, errors.New("etcd's binary and its flags follow --")
@@ -161,7 +173,7 @@ func etcdFlags(etcd []string) (map[string]string, error) {
 			// https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/config.go#L768).
 			return nil, fmt.Errorf("the helper starts no etcd with --%s", name)
 		}
-		if !slices.Contains(asked, name) {
+		if name != quotaFlag && !slices.Contains(asked, name) {
 			continue
 		}
 		if read[name] != "" {
@@ -199,16 +211,24 @@ func (h *Helper) Run(told context.Context) (etcdpage.Page, int) {
 	broken := make(chan error, 1)
 	go func() { broken <- web.Serve(listener) }()
 	defer func() { _ = web.Close() }()
-	for {
+	for told.Err() == nil {
 		l := h.look(told)
-		if told.Err() != nil {
-			return h.end(etcdpage.Ended{Who: etcdpage.EndedHelper, Reason: "the helper was told to end"}, exitTold)
-		}
-		if l != nil {
-			return h.run(told, broken, l)
+		switch {
+		case told.Err() != nil:
+			continue
+		case l != nil && l.trial != nil:
+			if err := h.try(told, broken, l.trial); err != nil {
+				return h.fault(err)
+			}
+			continue
+		case l != nil:
+			if page, code := h.run(told, broken, l); page.Ended != nil {
+				return page, code
+			}
+			continue
 		}
 		wait := h.times.table
-		if h.current().State == etcdpage.StateTried {
+		if underWay(h.current().State) {
 			wait = h.times.hurry
 		}
 		select {
@@ -218,9 +238,12 @@ func (h *Helper) Run(told context.Context) (etcdpage.Page, int) {
 		case <-time.After(wait):
 		}
 	}
+	return h.end(etcdpage.Ended{Who: etcdpage.EndedHelper, Reason: "the helper was told to end"}, exitTold)
 }
 
+// run ends with the member's etcd, and the helper with it, but for an etcd that it ends for a word: that page has no Ended.
 func (h *Helper) run(told context.Context, broken <-chan error, l *launch) (etcdpage.Page, int) {
+	h.silent, h.said = 0, etcdpage.Page{}
 	// @todo: every listener of etcd is a Multipath TCP one until etcd-io/etcd#22683 is settled (todo.md).
 	// @todo: etcd stands still when nobody takes its output, until etcd-io/etcd#22326 is mended (todo.md).
 	etcd := exec.CommandContext(context.WithoutCancel(told), h.cfg.Etcd[0], slices.Concat(h.cfg.Etcd[1:], l.flags)...) //nolint:gosec // G204: etcd's command line is the helper's own
@@ -234,14 +257,14 @@ func (h *Helper) run(told context.Context, broken <-chan error, l *launch) (etcd
 		_ = etcd.Wait()
 		close(ended)
 	}()
-	h.probes(func(r *running) { *r = running{since: time.Now()} })
+	h.probed(&running{since: time.Now()})
 	for {
-		fault := h.follow(l)
+		leaves, fault := h.follow(l)
 		wait := h.times.look
 		if l.data == nil {
 			wait = h.times.hurry
 		}
-		if fault == nil {
+		if fault == nil && !leaves {
 			select {
 			case <-ended:
 				if told.Err() == nil {
@@ -254,16 +277,24 @@ func (h *Helper) run(told context.Context, broken <-chan error, l *launch) (etcd
 			}
 		}
 		h.probes(func(r *running) { r.leaves = true })
+		if leaves {
+			h.log.InfoContext(told, "etcd is ended for a word", "word", h.seen.id)
+			h.say(etcdpage.Page{State: etcdpage.StateTrying, Word: h.last, Waits: "etcd's end", Cluster: &l.data.cluster})
+			h.stop(etcd, ended, true)
+			h.probed(nil)
+			return h.current(), 0
+		}
 		reason := h.stop(etcd, ended, fault == nil)
 		if fault != nil && told.Err() == nil {
 			return h.fault(fault)
 		}
-		return h.end(etcdpage.Ended{Who: etcdpage.EndedHelper, Reason: reason}, exitTold)
+		return h.end(etcdpage.Ended{Who: etcdpage.EndedHelper, Reason: "the helper was told to end, and " + reason}, exitTold)
 	}
 }
 
-// follow keeps the notes and the page while etcd runs, and its error ends etcd.
-func (h *Helper) follow(l *launch) error {
+// follow keeps the notes and the page while etcd runs, and says whether etcd ends for a word that holds.
+// Its error ends etcd and the helper.
+func (h *Helper) follow(l *launch) (leaves bool, err error) {
 	// A file that cannot be read now says something at the next look.
 	_ = h.readWord()
 	if l.data == nil {
@@ -274,19 +305,20 @@ func (h *Helper) follow(l *launch) error {
 	if l.data == nil {
 		page.Waits = "etcd's first data"
 		h.say(page)
-		return nil
+		return false, nil
 	}
 	// etcd takes the ID that its peers give for its address, and one that lags, or a learner added meanwhile, gives another
 	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/bootstrap.go#L331-L347).
 	if l.joins != 0 && l.data.member != l.joins {
-		return fmt.Errorf("etcd has joined as the member %s, and the word is for the learner %s", l.data.member, l.joins)
+		return false, fmt.Errorf("etcd has joined as the member %s, and the word is for the learner %s", l.data.member, l.joins)
 	}
 	page.Cluster = &l.data.cluster
 	if h.made(l.data) && !slices.Contains(l.words, h.seen.id) {
 		l.words, l.noted = append(l.words, h.seen.id), false
 	}
 	holds, failed := h.judge(l.words, l.data)
-	if holds {
+	joins := holds && h.seen.word.From == etcdpage.FromCluster
+	if joins {
 		failed = fmt.Errorf("etcd runs as the member %s, and the word is for the learner %s", l.data.member, h.seen.word.Source)
 	}
 	if failed != nil {
@@ -303,8 +335,12 @@ func (h *Helper) follow(l *launch) error {
 		l.noted = err == nil
 		h.probes(func(r *running) { r.noted = l.noted })
 	}
+	// An etcd whose own word is in no note yet runs on, since nothing would name that word later.
+	if holds && !joins && l.noted {
+		return true, nil
+	}
 	h.say(page)
-	return nil
+	return false, nil
 }
 
 // note writes the claim's first: the pod's own goes with the pod, and the claim stays.
@@ -329,12 +365,12 @@ func (h *Helper) stop(etcd *exec.Cmd, ended <-chan struct{}, gently bool) string
 	_ = etcd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-ended:
-		return "the helper was told to end, and etcd has ended"
+		return "etcd has ended"
 	case <-time.After(h.times.cut):
 	}
 	_ = etcd.Process.Kill()
 	<-ended
-	return fmt.Sprintf("the helper was told to end, and etcd was cut after %s", h.times.cut)
+	return fmt.Sprintf("etcd was cut after %s", h.times.cut)
 }
 
 func (h *Helper) died(etcd *os.ProcessState) (etcdpage.Page, int) {
@@ -372,13 +408,18 @@ func (h *Helper) say(page etcdpage.Page) {
 	h.page = page
 }
 
+func (h *Helper) probed(etcd *running) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.runs = etcd
+}
+
 func (h *Helper) probes(change func(*running)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.runs == nil {
-		h.runs = &running{}
+	if h.runs != nil {
+		change(h.runs)
 	}
-	change(h.runs)
 }
 
 // The kubelet shares 12 KiB among the containers of a pod, and half of a JSON object is none: 2,048 bytes are the share of each of six

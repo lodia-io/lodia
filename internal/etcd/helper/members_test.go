@@ -206,6 +206,9 @@ func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 		data(m)
 		m.write(noteFile, `{"controlPlane":"`+controlPlane+`","member":"cp-etcd-1","words":[]}`)
 	}
+	ofItsWord := func(m *member) { m.holds("etcd", wordA) }
+	overIt := written(etcdpage.Word{ID: wordA, From: etcdpage.FromEmpty, GiveUp: new(inLog)})
+	save := written(etcdpage.Word{ID: wordA, From: etcdpage.FromSnapshot, Source: "a/key", Go: true})
 	const (
 		itsID     = "0000000000000007"
 		anotherID = "0000000000000008"
@@ -245,6 +248,15 @@ func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 		{"a learner that has run, no data, and its word", gaveItsName, older, join(anotherID), etcdpage.StateFailed, asItWas, anotherID, ""},
 		{"a voter that never ran, another's data, and its word", voterToBe, data, join(anotherID), etcdpage.StateFailed, asItWas, anotherID, ""},
 		{"a member that has run, no data, and a word for a new cluster", voter(another), nothing, empty(wordA, true), etcdpage.StateDataLost, asItWas, anotherID, ""},
+
+		{"a member that has run, its cluster's data, and a word that gives the cluster up", voter(another), dataAndOlder, overIt, etcdpage.StateTried, asItWas, "", "go"},
+		{"its member, its data, and a word that gives the cluster up", voter(mine), dataAndOlder, overIt, etcdpage.StateTried, asItWas, "", "go"},
+		{"a member that has run, no data, and a word that gives the cluster up", voter(another), older, overIt, etcdpage.StateTried, asItWas, "", "go"},
+		{"a member that has run, what is no data, and a word that gives the cluster up", voter(another), remains, overIt, etcdpage.StateTried, asItWas, "", "go"},
+		{"a member of another cluster that has run, no data, and a word that gives the cluster up", otherCluster, older, overIt, etcdpage.StateDataLost, asItWas, itsID, ""},
+		{"a member that has run, no data, and a word for a save", voter(another), nothing, save, etcdpage.StateDataLost, asItWas, anotherID, ""},
+		{"a member that has run, its data, and the word that it came of, which gave the cluster up", voter(another), ofItsWord, overIt, starts, asItWas, "", ""},
+		{"nothing, no data, and a word for a save", nil, older, save, etcdpage.StateTrying, asItWas, "", "the download of the save"},
 
 		{"no member, its data", unlisted, data, "", etcdpage.StateNotListed, setAside, "", ""},
 		{"no member, its data beside older", unlisted, dataAndOlder, "", etcdpage.StateNotListed, setAside, "", ""},
@@ -617,6 +629,7 @@ func TestThePageKeepsItsStateWhenAPortBeginsToAccept(t *testing.T) {
 	}{
 		{"no data", false, "", "", etcdpage.StateNoData, etcdpage.StateNoData},
 		{"a word that is tried", false, empty(wordA, false), empty(wordA, false), etcdpage.StateTried, etcdpage.StateTried},
+		{"a save that is downloaded", false, written(etcdpage.Word{ID: wordA, From: etcdpage.FromSnapshot, Source: "a/key"}), written(etcdpage.Word{ID: wordA, From: etcdpage.FromSnapshot, Source: "a/key"}), etcdpage.StateTrying, etcdpage.StateTrying},
 		{"another word than the one that was tried", false, empty(wordA, false), empty(wordB, false), etcdpage.StateTried, ""},
 		{"another word than the one that failed", true, join("0000000000000009"), join("0000000000000008"), etcdpage.StateFailed, etcdpage.StateNotListed},
 	} {

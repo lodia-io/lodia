@@ -63,6 +63,8 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 - When an etcd release ends its clients' watches as it begins to end, lower `cut` in `internal/etcd/helper/helper.go` by the time that this saves, and remove the `@todo` in `stop` there.
   Until then an etcd with a watch open, as every API server has, waits for `ReqTimeout`, 7 s by default, before it closes ([etcd.go](https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/etcd.go#L437-L448), [config.go](https://github.com/etcd-io/etcd/blob/v3.7.5/server/config/config.go#L320-L324)).
   Nobody has asked etcd for it, and the ask waits for the maintainer's word.
+- When the trial of a save that is only large takes longer than an hour, end a trial by the lack of any sign of its work, and remove the `@todo` in `bounded` of `internal/etcd/helper/try.go`.
+  Until then every trial ends after an hour, the one of a broken save too, on which `etcdutl` can hang without a word ([etcd#22750](https://github.com/etcd-io/etcd/issues/22750)).
 - When an etcd release has a member that caught up from a leader's snapshot end its start at once ([etcd#22524](https://github.com/etcd-io/etcd/issues/22524), with [a fix](https://github.com/etcd-io/etcd/pull/22525) in review), raise both to it, and remove the `@todo` in `waits` of `internal/etcd/members/says.go` if a voter that answers for itself and reads nothing through the quorum then comes back by itself.
   Until then Lodia names such a voter and leaves its pod, which a person deletes unless its claim is marked for deletion.
 
