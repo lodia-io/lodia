@@ -1,17 +1,6 @@
 discovery:
   url: https://oidc.lodia-discovery.test/lodia
 network:
-  storeEgress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: lodia-e2e-s3
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: lodia-e2e-s3-versioned
-      ports:
-        - protocol: TCP
-          port: 7070
   apiServerEgress:
     - to:
         - namespaceSelector:
