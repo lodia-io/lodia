@@ -8,13 +8,19 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"text/tabwriter"
 	"time"
@@ -36,6 +42,9 @@ const (
 	g6Bound         = 5.0
 	g6TunnelFactor  = 2.2
 	g6ServiceSuffix = "-g6-direct"
+
+	floodSessions  = 1500
+	floodInSockets = 100 << 20
 )
 
 type g6Path struct {
@@ -243,53 +252,50 @@ func TestGatewayClusterCARotation(t *testing.T) {
 				t.Fatalf("who trusts the new CA alone refuses the tunnel's certificate: %v", err)
 			}
 			_ = session.Close()
+			access = renewed
 			return ctx
 		}).
-		Assess("a credential-less flood of held sessions through the tunnel neither ends serve nor keeps a pod out, and is no weaker there than at the API's own name", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("clients without a credential that ask through the tunnel and read nothing leave serve running under its memory limit, and a pod's requests go through once they are gone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
 			}
-			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
-			throughTheGateway(kubeconfig)
-			fresh := connect(t, kubeconfig)
-			tunnel, api, cas := cp.Status.Endpoint.Tunnel, cp.Status.Endpoint.APIServer, trusting(t, fresh.cfg.CAData)
-			before, podUID := tunnelRestarts(ctx, t, k8s, key)
-
-			const target = 1500
-			held := flood(ctx, target, func(ctx context.Context) (net.Conn, error) {
-				outer, err := intoTheTunnel(ctx, tunnel, cas)
-				if err != nil {
-					return nil, err
+			pod := apiServerPod(ctx, t, k8s, key)
+			before := tunnelContainer(t, pod)
+			leave := flood(ctx, t, cp.Status.Endpoint.Tunnel, cp.Status.Endpoint.APIServer, trusting(t, access.cfg.CAData))
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+				t.Fatal(err)
+			}
+			if after := tunnelContainer(t, pod); after.ContainerID != before.ContainerID || after.State.Running == nil {
+				t.Errorf("the flood ended serve: after %d restarts, %d before, its container is %+v, and the last one %+v", after.RestartCount, before.RestartCount, after.State, after.LastTerminationState)
+			} else if memory, err := readMemory(ctx, pod.Spec.NodeName, after.ContainerID); err != nil {
+				t.Error(err)
+			} else {
+				t.Logf("serve took %d MiB at most, under a limit of %d MiB, and its sockets hold %d MiB", memory.peak>>20, memory.limit>>20, memory.sockets>>20)
+				if memory.peak >= memory.limit {
+					t.Errorf("serve took %d bytes at most, want less than its limit of %d", memory.peak, memory.limit)
 				}
-				return pipelineHeld(outer, api.Host, cas)
-			})
-			t.Logf("a credential-less flood through the Gateway to the tunnel held %d of %d sessions", len(held), target)
-			t.Log("the flood idles for two minutes")
-			time.Sleep(2 * time.Minute)
-			tunnelContainerMemory(ctx, t, managementNode(t, cfg), podUID)
-			for _, c := range held {
-				_ = c.Close()
-			}
-
-			if after, _ := tunnelRestarts(ctx, t, k8s, key); after != before {
-				t.Errorf("the tunnel sidecar restarted %d times under the flood, want none: it was killed for its memory", after-before)
-			}
-			until(ctx, t, 30*time.Second, "a pod's request through the tunnel is answered once the flood is over", func(ctx context.Context) error {
-				return tunnelAnswersUnauthorized(ctx, tunnel, api, cas, cp)
-			})
-
-			atAPI := flood(ctx, target, func(ctx context.Context) (net.Conn, error) {
-				raw, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", atTheGateway(api))
-				if err != nil {
-					return nil, err
+				if memory.sockets < floodInSockets {
+					t.Errorf("the flood left %d MiB in serve's sockets, want at least %d: fewer say nothing about its limit", memory.sockets>>20, floodInSockets>>20)
 				}
-				return pipelineHeld(raw, api.Host, cas)
-			})
-			t.Logf("the same flood at the API's own name held %d of %d sessions", len(atAPI), target)
-			for _, c := range atAPI {
-				_ = c.Close()
 			}
+			leave()
+			left := time.Now()
+			inside := loopsOf(loops, readsInside)[0]
+			var first loopCounts
+			until(ctx, t, 30*time.Second, "a pod's requests go through the tunnel, on new connections and on reused ones", func(ctx context.Context) error {
+				counts, _, err := readLoop(ctx, inside.api, inside.pod)
+				if err != nil {
+					return err
+				}
+				if first.Time.IsZero() && counts.Time.After(left) {
+					first = counts
+				}
+				if first.Time.IsZero() || counts.Fresh.OK == first.Fresh.OK || counts.Reused.OK == first.Reused.OK {
+					return fmt.Errorf("the flood left at %s, and the loop's counts were %+v and are %+v", left.Format(time.RFC3339Nano), first, counts)
+				}
+				return nil
+			})
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -304,6 +310,110 @@ func TestGatewayClusterCARotation(t *testing.T) {
 		}).
 		Feature()
 	testenv.Test(t, f)
+}
+
+func flood(ctx context.Context, t *testing.T, tunnel, api lodiav1alpha1.HostPort, cas *x509.CertPool) (leave func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: smallReceiveBuffer}
+	requests := []byte(strings.Repeat("GET /livez?verbose HTTP/1.1\r\nHost: "+api.Host+"\r\n\r\n", 8))
+	var opened, held, asked atomic.Int64
+	ask := func(dialed func()) {
+		defer dialed()
+		raw, err := dialer.DialContext(ctx, "tcp", atTheGateway(tunnel))
+		if err != nil {
+			return
+		}
+		defer func() { _ = raw.Close() }()
+		defer context.AfterFunc(ctx, func() { _ = raw.Close() })()
+		session := raw
+		for _, host := range []string{tunnel.Host, api.Host} {
+			session = tls.Client(session, &tls.Config{ServerName: host, RootCAs: cas, MinVersion: tls.VersionTLS13})
+		}
+		handshake, done := context.WithTimeout(ctx, 20*time.Second)
+		defer done()
+		if err := session.(*tls.Conn).HandshakeContext(handshake); err != nil {
+			return
+		}
+		dialed()
+		opened.Add(1)
+		held.Add(1)
+		defer held.Add(-1)
+		for {
+			if _, err := session.Write(requests); err != nil {
+				return
+			}
+			asked.Add(1)
+		}
+	}
+	var clients sync.WaitGroup
+	dialing := make(chan struct{}, 64)
+	clients.Go(func() {
+		for range floodSessions {
+			dialing <- struct{}{}
+			clients.Go(func() { ask(sync.OnceFunc(func() { <-dialing })) })
+		}
+	})
+	var last int64
+	moved := time.Now()
+	until(ctx, t, 5*time.Minute, "no session of the flood takes another request", func(context.Context) error {
+		if n := asked.Load(); n != last {
+			last, moved = n, time.Now()
+		}
+		if still := time.Since(moved); last == 0 || still < 10*time.Second {
+			return fmt.Errorf("%d sessions were opened, and %d writes of requests went through, the last %s ago", opened.Load(), last, still.Round(time.Second))
+		}
+		return nil
+	})
+	t.Logf("of %d sessions %d were opened and %d are held, after %d writes of requests", floodSessions, opened.Load(), held.Load(), last)
+	return func() {
+		cancel()
+		clients.Wait()
+	}
+}
+
+func smallReceiveBuffer(_, _ string, c syscall.RawConn) error {
+	var setErr error
+	err := c.Control(func(fd uintptr) {
+		setErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 4096)
+	})
+	return errors.Join(err, setErr)
+}
+
+func tunnelContainer(t *testing.T, pod *corev1.Pod) corev1.ContainerStatus {
+	t.Helper()
+	for _, status := range pod.Status.InitContainerStatuses {
+		if status.Name == "tunnel" {
+			return status
+		}
+	}
+	t.Fatalf("pod %s/%s reports no container tunnel: %+v", pod.Namespace, pod.Name, pod.Status.InitContainerStatuses)
+	return corev1.ContainerStatus{}
+}
+
+type cgroupMemory struct {
+	peak, limit, sockets int64
+}
+
+const readCgroupMemory = `
+pid=$(crictl inspect --output go-template --template '{{.info.pid}}' "$1")
+cgroup=/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$pid/cgroup")
+cat "$cgroup/memory.peak" "$cgroup/memory.max"
+awk '$1 == "sock" {print $2}' "$cgroup/memory.stat"
+`
+
+func readMemory(ctx context.Context, node, containerID string) (cgroupMemory, error) {
+	_, id, _ := strings.Cut(containerID, "://")
+	out, err := dockerStdout(ctx, "exec", node, "sh", "-euc", readCgroupMemory, "sh", id)
+	if err != nil {
+		return cgroupMemory{}, fmt.Errorf("read the memory of container %s on %s: %w", id, node, err)
+	}
+	var m cgroupMemory
+	if _, err := fmt.Sscan(out, &m.peak, &m.limit, &m.sockets); err != nil {
+		return cgroupMemory{}, fmt.Errorf("the peak, the limit and the sockets of container %s on %s read %q: %w", id, node, out, err)
+	}
+	return m, nil
 }
 
 func g6DirectService(key client.ObjectKey) *corev1.Service {

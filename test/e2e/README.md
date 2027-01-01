@@ -27,10 +27,10 @@ The minutes are the whole job's.
 | `e2e-loadbalancer` | PR, 16 | `TestLoadBalancerGate` | **The loadBalancer gate.** Nodes and pods reach the API behind a load balancer, by address or name. A wrong address is reported. Under `Local` the audit log names the caller. A deletion takes the balancers first. |
 | `e2e-hold` | `nightly-hold`, 30 | `TestControllerManagerHold` | **G4.** When both nodes lose the API for ten minutes, no pod is evicted. When one of the two does, its pods move. |
 | `e2e-gateway-g6` | `nightly-gateway`, 10 | `TestGatewayOverhead` | **G6.** The Gateway adds less than 5 ms to a request's p99, and the tunnel on new connections at most 2.2 times what a direct one takes. |
-| `e2e-gateway-rotation` | `nightly-gateway`, 30 | `TestGatewayClusterCARotation` | Behind a Gateway, rotating the cluster CA loses no request. |
+| `e2e-gateway-rotation` | `nightly-gateway`, 25 | `TestGatewayClusterCARotation` | Behind a Gateway, rotating the cluster CA loses no request, and a flood leaves the tunnel up. |
 | `conformance` | `nightly`, 60 | `TestConformance` | On each minor, a tenant with two nodes passes Kubernetes' whole conformance list. Its control plane's idle CPU, idle memory and peak memory are recorded. |
-| `conformance-gateway` | `nightly-gateway`, 52 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
-| `e2e-ha` | `nightly-ha`, 13 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
+| `conformance-gateway` | `nightly-gateway`, 52 | `TestGatewayConformance` | The same behind the Gateway. |
+| `e2e-ha` | `nightly-ha`, 13 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, `Ready` on the way back. |
 | `e2e-upgrade` | `nightly-upgrade`, 13 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
 | `e2e-upgrade-ha` | `nightly-upgrade`, 15 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup`, taken as its class moves to another prefix, is restored by its Job, with a full snapshot in the new place. |
 | `e2e-maintenance` | `nightly-upgrade`, 11 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
