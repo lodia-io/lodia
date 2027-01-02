@@ -5,7 +5,7 @@ description: "Back up the etcd of every hosted cluster to a bucket all the time:
 # Store backups
 
 With a bucket, Lodia saves the etcd of every cluster all the time: everything once a day, the changes every five minutes.
-An etcd that loses its only disk comes back from there once you [delete its claim](../runbooks/etcd-quorum.md#2-bring-them-back), and only the last few minutes are lost.
+An etcd that loses its only disk [waits for you](../runbooks/etcd-quorum.md#3-if-its-disk-is-lost).
 
 ## Give a class a bucket
 

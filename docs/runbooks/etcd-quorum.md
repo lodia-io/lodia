@@ -20,10 +20,12 @@ kubectl -n team-a get controlplane prod-eu \
 kubectl -n team-a get pods -o wide -l lodia.io/control-plane=prod-eu,app.kubernetes.io/name=etcd
 ```
 
-The message names the pod, what it waits for, and how its etcd last ended.
-For more, read etcd's own log, and with `--previous` the one before its last restart:
+The message names the pod and what it waits for.
+For more, see how etcd last ended, and read its log, with `--previous` the one before its last restart:
 
 ```sh
+kubectl -n team-a get pod prod-eu-etcd-0 \
+  -o jsonpath='{.status.containerStatuses[?(@.name=="etcd")].lastState.terminated}{"\n"}'
 kubectl -n team-a logs prod-eu-etcd-0 -c etcd --tail=50
 ```
 
@@ -31,7 +33,7 @@ kubectl -n team-a logs prod-eu-etcd-0 -c etcd --tail=50
 
 - **The node is down:** bring it back, and etcd comes back with it.
   If the node is gone for good, [let its pods go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost), and etcd starts on another one if its disk can follow.
-- **`Pending`:** the message says what the pod waits for.
+- **`Pending`, `ContainerCreating`, `ImagePullBackOff` or no pod at all:** the message says what the pod waits for.
 - **`OOMKilled`, the code 137 or the signal 9:** raise the memory limit in `etcd.resources` of the `DatastoreClass`, with its request.
   Every other cluster on the class restarts its etcd for this, too, each in its window.
   Then let this cluster take it at once:
@@ -43,6 +45,9 @@ kubectl -n team-a logs prod-eu-etcd-0 -c etcd --tail=50
 
     Within a few minutes Lodia replaces the pod by itself.
 
+- **etcd ends with another code, over and over:** its log with `--previous` says why.
+  If the disk is full or broken, mend it.
+  If the database is damaged, go on below as if the disk were lost.
 - **The pod is ready, and the message says `does not answer`:** etcd works, and Lodia cannot reach it.
   A network policy of yours may stand between them: Lodia's pods call etcd's on the ports 2379 and 2381.
 - **`reads nothing through its quorum`:** if it stays so for a few minutes, delete the pod:
@@ -55,7 +60,8 @@ kubectl -n team-a logs prod-eu-etcd-0 -c etcd --tail=50
   With `Foreign` it is another cluster's: keep it, and go on below.
   Otherwise mend the disk, or go on as if it were lost.
 - **`marked for deletion`:** somebody has deleted the claim, and the disk goes as soon as the pod ends.
-  Leave the pod and its node alone, copy the disk, and go on below.
+  Leave the pod and its node alone, and keep the disk at once with the second step of the next section.
+  Then copy it, and go on below.
 - **`holds no data`**, or a disk that is gone for good: go on below.
 
 ## 3. If its disk is lost
@@ -78,6 +84,8 @@ Without one it begins empty, and **everything in it is lost**.
     pv=$(kubectl -n team-a get pvc data-prod-eu-etcd-0 -o jsonpath='{.spec.volumeName}')
     kubectl patch pv "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
     ```
+
+    Go on only if it says `patched`.
 
 3. Delete etcd and its claim.
    This lasts until the pod has ended, and if it hangs, the pod sits on a lost node: [let it go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost).
@@ -120,6 +128,7 @@ Without one it begins empty, and **everything in it is lost**.
 
 ## 4. Restart the rest
 
+This is for after section 3 alone.
 The API server does not know that etcd went back in time, so it goes on showing objects that are gone.
 Restart it, and then the controller manager and the scheduler:
 
@@ -138,3 +147,4 @@ Lodia puts its own parts into an empty cluster again, and everything else is you
 
 Tell the cluster's owner what was lost.
 A disk or a load balancer that the cluster made since the copy may be left over.
+Once all is well, delete the old disk that you kept: its `PersistentVolume` is `Released`.
