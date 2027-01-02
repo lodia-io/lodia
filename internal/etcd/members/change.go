@@ -82,6 +82,11 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 				return nil, err
 			}
 		}
+		if start := s.records.Seeding; start != nil && start.Go != "" {
+			if stays, err := r.claimStillStays(ctx, of.claim); err != nil || !stays {
+				return nil, err
+			}
+		}
 		log.Info("the record of the etcd cluster changes", "formed", s.records.Formed, "seeding", s.records.Seeding, "replicas", s.replicas)
 		return nil, r.keep(ctx, read, s.records, s.replicas, m, now)
 	case join:
@@ -89,6 +94,9 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 	case writeWord:
 		if s.word.Go {
 			if stands, err := r.stillStarts(ctx, read); err != nil || !stands {
+				return nil, err
+			}
+			if stays, err := r.claimStillStays(ctx, of.claim); err != nil || !stays {
 				return nil, err
 			}
 		}
@@ -220,6 +228,13 @@ func (r *Reconciler) stillStarts(ctx context.Context, read *reading) (bool, erro
 		return false, err
 	}
 	return live.Annotations[lodiav1alpha1.EtcdSeedingAnnotation] == read.set.Annotations[lodiav1alpha1.EtcdSeedingAnnotation], nil
+}
+
+// claimStillStays asks the API server, since the cache may not show yet that the claim is marked for deletion.
+func (r *Reconciler) claimStillStays(ctx context.Context, claim *corev1.PersistentVolumeClaim) (bool, error) {
+	live := &corev1.PersistentVolumeClaim{}
+	stands, err := r.stands(ctx, claim, live)
+	return stands && live.DeletionTimestamp.IsZero(), err
 }
 
 // stands reads live the object that the cache has, and says whether it is the same one.

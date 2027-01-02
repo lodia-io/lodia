@@ -203,6 +203,8 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"two clusters answer", three(noRecord, func(r *reading) { r.members[1].answer.Cluster = makes(word2) }), 0, "the pods of StatefulSet dev-etcd serve two etcd clusters, and none of them is on record: look where the data on their volumes comes from"},
 		{"two of three do not answer", three(answersAlone(0), silent(1), silent(2)), 0, "Pod dev-etcd-1 does not answer"},
 		{"the volume of a member with data cannot be written", one(formed, page(0, etcdpage.StateUnwritable)), time.Hour, "the volume of PersistentVolumeClaim data-dev-etcd-0 has held data, and shows nothing now and cannot be written: a person has to look at it"},
+		{"the volume of the pod that was told to go cannot be written", one(start("this pod", word1), word(goes), shows(etcdpage.StateUnwritable, word1)), time.Hour, "the new etcd cluster can be on the volume of PersistentVolumeClaim data-dev-etcd-0, which shows nothing now and cannot be written: mend the volume, or delete the claim to begin another cluster"},
+		{"a pod has tried the word of the start, and its claim is gone", one(start("", word1), shows(etcdpage.StateTried, word1), word(etcdpage.Word{ID: word1}), noClaim(0)), 0, "PersistentVolumeClaim data-dev-etcd-0 is gone, and no etcd cluster begins without it: delete Pod dev-etcd-0"},
 		{"the volume of a birth cannot be written yet", one(start("", word1), page(0, etcdpage.StateUnwritable), claimIs(0, time.Minute)), 0, "PersistentVolumeClaim data-dev-etcd-0 cannot be written, and Lodia deletes it once it is 10m old"},
 
 		{"the claim of a member that serves ends", one(formed, answers(other), marked(0), claimGoing(0)), 0, ends0},

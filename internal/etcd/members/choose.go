@@ -452,12 +452,13 @@ func seed(r *reading, start etcd.Seeding, m memory, now time.Time) []step {
 	// An operator that was behind may have put another word on the pod, and beside data the helper obeys only the word that made it.
 	case (empty || tries || begun != "") && r.live(0) && !carries:
 		return []step{{do: writeWord, word: etcdpage.Word{ID: due, From: start.From}}}
-	case start.Go == "" && r.tried(newest):
+	// A cluster that begins on a claim that is marked for deletion would go with its pod.
+	case start.Go == "" && r.tried(newest) && r.claimStays(0):
 		start.Go = pod.UID
 		return record(start)
-	case carries && !word.Go && start.Go == pod.UID && r.tried(newest):
+	case carries && !word.Go && start.Go == pod.UID && r.tried(newest) && r.claimStays(0):
 		return []step{{do: writeWord, word: etcdpage.Word{ID: newest, From: start.From, Go: true}}}
-	case carries && r.unseen(0, m, now):
+	case carries && r.unseen(0, m, now) && (!word.Go || r.claimStays(0)):
 		return []step{r.sayAgain(0)}
 	}
 	return nil

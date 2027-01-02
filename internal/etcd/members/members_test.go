@@ -552,9 +552,11 @@ func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
 		t.Errorf("the pod was patched %d times, want the word, go and its removal", len(pod))
 	}
 	if live := asked.Take(); !slices.Equal(live, []string{
-		"get PersistentVolumeClaim data-dev-etcd-0", "get PersistentVolumeClaim data-dev-etcd-1", "get PersistentVolumeClaim data-dev-etcd-2", "get StatefulSet dev-etcd",
+		"get PersistentVolumeClaim data-dev-etcd-0", "get PersistentVolumeClaim data-dev-etcd-1", "get PersistentVolumeClaim data-dev-etcd-2",
+		"get PersistentVolumeClaim data-dev-etcd-0",
+		"get StatefulSet dev-etcd", "get PersistentVolumeClaim data-dev-etcd-0",
 	}) {
-		t.Errorf("the birth reads %q past the cache, want each claim and the StatefulSet once", live)
+		t.Errorf("the birth reads %q past the cache, want each claim, its own for go on record, and the StatefulSet with it for go", live)
 	}
 }
 
@@ -1472,6 +1474,91 @@ func TestNoWordGetsItsGoWhereOnlyTheCacheShowsItsStart(t *testing.T) {
 	n.members.Reader = env.Client
 	if _, sent := n.pass(); !slices.Equal(sent, []string{"patch Pod dev-etcd-0"}) || !n.word().Go {
 		t.Errorf("while the start stands the pass sends %q, and the word is %+v", sent, n.word())
+	}
+}
+
+func TestNoPodIsToldToGoWhereOnlyTheCacheShowsThatItsClaimStays(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.until("there is a claim", func() bool { return n.claim().UID != "" })
+	shows := func(change func(*corev1.PersistentVolumeClaim)) client.Reader {
+		claim := n.claim()
+		change(claim)
+		return &stale{Client: env.Client, shows: claim}
+	}
+	fails := func(with error) client.Reader {
+		return interceptor.NewClient(env.Client, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					return with
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+	}
+	refused := errors.New("the API server is away")
+	n.fails = func(err error) bool { return errors.Is(err, refused) }
+	live := map[string]client.Reader{
+		"it is marked for deletion": shows(func(claim *corev1.PersistentVolumeClaim) { claim.DeletionTimestamp = new(metav1.Now()) }),
+		"it is another":             shows(func(claim *corev1.PersistentVolumeClaim) { claim.UID = "another" }),
+		"it is not there":           fails(apierrors.NewNotFound(schema.GroupResource{Resource: "persistentvolumeclaims"}, "data-dev-etcd-0")),
+		"it cannot be read":         fails(refused),
+	}
+	n.members.Reader = live["it is marked for deletion"]
+	n.until("the word is tried", func() bool {
+		page, err := n.members.Etcd.Page(t.Context(), n.pod())
+		return err == nil && page.State == etcdpage.StateTried
+	})
+	for _, goes := range []string{"patch StatefulSet dev-etcd", "patch Pod dev-etcd-0"} {
+		for name, reader := range live {
+			n.members.Reader = reader
+			if _, sent := n.pass(); len(sent) != 0 {
+				t.Fatalf("before %q, where %s, the pass sends %q", goes, name, sent)
+			}
+		}
+		n.members.Reader = env.Client
+		if _, sent := n.pass(); !slices.Equal(sent, []string{goes}) {
+			t.Fatalf("while the claim stays the pass sends %q, want %q", sent, goes)
+		}
+	}
+	if !n.word().Go {
+		t.Errorf("the word is %+v", n.word())
+	}
+}
+
+func TestABirthWhoseClaimIsDeletedBeforeGoBeginsOnTheNextClaim(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilGoIsOnRecord(1)
+	claim, pod := n.claim().UID, n.pod().UID
+	n.marksTheClaim()
+	sent := n.until("there is another claim and another pod", func() bool {
+		return n.claim().UID != "" && n.claim().UID != claim && n.pod().UID != "" && n.pod().UID != pod
+	})
+	if deleted := slices.DeleteFunc(sent, func(request string) bool { return !strings.HasPrefix(request, "delete") }); !slices.Equal(deleted, []string{"delete Pod dev-etcd-0"}) {
+		t.Errorf("it deletes %q, want the pod alone", deleted)
+	}
+	n.bears()
+}
+
+func TestTheClaimThatTheNewClusterCanBeOnIsDeletedByAPersonAlone(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	first := n.untilToldToGoBy(1)[0]
+	n.untilRuns()
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	n.readOnly(0)
+	n.until("a person is awaited", func() bool { return strings.HasPrefix(n.waits(), "the new etcd cluster can be on the volume of") })
+	claim := n.claim().UID
+	n.after(time.Hour)
+	if sent := n.passes(3); len(sent) != 0 || n.claim().UID != claim || n.claim().DeletionTimestamp != nil {
+		t.Errorf("it sends %q, and the claim ends at %v", sent, n.claim().DeletionTimestamp)
+	}
+	n.marksTheClaim()
+	n.bears()
+	if started := n.records().Says.Started; n.claim().UID == claim || started.Word == first {
+		t.Errorf("the cluster of the word %s is on record on the claim %s, after the deletion of %s", started.Word, n.claim().UID, claim)
 	}
 }
 

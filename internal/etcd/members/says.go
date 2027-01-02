@@ -299,6 +299,8 @@ func (r *reading) stuck(i int) string {
 	switch {
 	case r.says(i, etcdpage.StateUnwritable) && (r.heldData(i) || r.onRecord(i)) && !r.answered():
 		return fmt.Sprintf("the volume of %s has held data, and shows nothing now and cannot be written: a person has to look at it", r.claim(i))
+	case r.says(i, etcdpage.StateUnwritable) && r.toldToGo(i):
+		return fmt.Sprintf("the new etcd cluster can be on the volume of %s, which shows nothing now and cannot be written: mend the volume, or delete the claim to begin another cluster", r.claim(i))
 	case r.says(i, etcdpage.StateUnreadable), r.says(i, etcdpage.StateForeign), r.says(i, etcdpage.StateFailed):
 		return fmt.Sprintf("%s starts no etcd on %s, and says %s: a person has to look at the volume", r.pod(i), r.claim(i), r.members[i].page.State)
 	}
@@ -318,6 +320,8 @@ func awaits(r *reading) string {
 		return r.goesWithPod(i)
 	case r.unclaimed(i) != "":
 		return r.unclaimed(i)
+	case start != nil && r.members[i].claim == nil && r.showsNothing(i):
+		return fmt.Sprintf("%s is gone, and no etcd cluster begins without it: delete %s", r.claim(i), r.pod(i))
 	case r.quorum != nil:
 		return r.strange()
 	// @todo: a person deletes the pod until etcd-io/etcd#22524 is mended in the etcd that runs (todo.md).

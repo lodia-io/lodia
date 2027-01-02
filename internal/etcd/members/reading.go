@@ -693,8 +693,14 @@ func (r *reading) unwritable(i int, now time.Time) bool {
 	return r.says(i, etcdpage.StateUnwritable) && r.claimStays(i) && lasts(r.members[i].claim.CreationTimestamp.Time, unwritten, now)
 }
 
+// toldToGo says that the cluster of the start can be on the member's volume, whatever that one shows now.
+func (r *reading) toldToGo(i int) bool {
+	start := r.records.Seeding
+	return start != nil && start.Go != "" && start.Member == r.podName(i)
+}
+
 // reclaims says that the claim goes, since etcd's list and the record have both lost its member.
-// Where nobody answers or no cluster is on record, it goes only for a volume that shows nothing and is not known to have held data.
+// Where nobody answers or no cluster is on record, it goes only for a volume that shows nothing and can hold no data.
 func (r *reading) reclaims(i int, m memory, now time.Time) bool {
 	switch {
 	case !r.claimStays(i) || r.listed(i) != nil || r.onRecord(i) || r.withheld(i):
@@ -702,7 +708,7 @@ func (r *reading) reclaims(i int, m memory, now time.Time) bool {
 	case r.answered():
 		return i >= r.replicas() || r.claimGoes(i, m, now)
 	default:
-		return r.unheld() && r.isWanted(i) && !r.heldData(i) && r.unwritable(i, now)
+		return r.unheld() && r.isWanted(i) && !r.heldData(i) && !r.toldToGo(i) && r.unwritable(i, now)
 	}
 }
 
@@ -718,7 +724,7 @@ func (r *reading) unheld() bool {
 
 // outlived is a pod whose claim is marked for deletion and whose member etcd's list and the record have both lost.
 // One that is ending already goes by force where nobody is left to end it.
-// Where nobody answers it is so only for a volume that shows nothing and is not known to have held data.
+// Where nobody answers it is so only for a volume that shows nothing and is not known to have held data: one that cannot be written, and under a start any.
 func (r *reading) outlived(i int, m memory, now time.Time) bool {
 	switch {
 	case r.members[i].pod == nil || !r.live(i) && !r.cutOff(i, m, now) || !r.claimEnds(i) || r.listed(i) != nil || r.onRecord(i):
@@ -726,8 +732,12 @@ func (r *reading) outlived(i int, m memory, now time.Time) bool {
 	case r.answered():
 		return true
 	default:
-		return r.unheld() && r.isWanted(i) && !r.heldData(i) && r.says(i, etcdpage.StateUnwritable)
+		return r.unheld() && r.isWanted(i) && !r.heldData(i) && r.showsNothing(i) && (r.records.Seeding != nil || r.says(i, etcdpage.StateUnwritable))
 	}
+}
+
+func (r *reading) showsNothing(i int) bool {
+	return r.says(i, etcdpage.StateUnwritable) || r.says(i, etcdpage.StateNoData) || r.says(i, etcdpage.StateTried)
 }
 
 func equal(a, b etcd.Formed) bool { return reflect.DeepEqual(a, b) }
