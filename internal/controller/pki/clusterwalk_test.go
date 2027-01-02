@@ -38,11 +38,12 @@ type clusterWalker struct {
 	*walkCertificates
 	ended [walkCAs]*certs.Certificate
 	runs  map[clusterWalk]*clusterStep
+	links map[clusterWalk]bool
 }
 
 func newClusterWalker(t *testing.T) *clusterWalker {
 	t.Helper()
-	w := &clusterWalker{walkCertificates: newWalkCertificates(t), runs: map[clusterWalk]*clusterStep{}}
+	w := &clusterWalker{walkCertificates: newWalkCertificates(t), runs: map[clusterWalk]*clusterStep{}, links: map[clusterWalk]bool{}}
 	for i := 1; i < walkCAs; i++ {
 		ended, err := w.cas[i].Issue(certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}, w.base.Add(-time.Hour), 30*time.Minute)
 		if err != nil {
@@ -83,7 +84,13 @@ func (w *clusterWalker) record(s clusterWalk) record {
 }
 
 func (w *clusterWalker) linked(s clusterWalk) bool {
-	return w.record(s).signs(nil, false, w.now(s))
+	of := clusterWalk{CA: s.CA, Quarter: s.Quarter, Grace: s.Grace}
+	linked, ok := w.links[of]
+	if !ok {
+		linked = w.record(of).signs(nil, false, w.now(of))
+		w.links[of] = linked
+	}
+	return linked
 }
 
 func (w *clusterWalker) counted(s clusterWalk) record {

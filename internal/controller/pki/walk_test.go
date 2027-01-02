@@ -34,6 +34,7 @@ func walk[S comparable](t *testing.T, begin S, of walkSpace[S]) {
 	var rests []bool
 	fail := func(i int32, why string) {
 		t.Helper()
+		t.Fail()
 		var path []string
 		for ; parents[i] >= 0; i = parents[i] {
 			before := states[parents[i]]

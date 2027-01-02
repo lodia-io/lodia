@@ -437,6 +437,13 @@ func (s encryptionWalk) older(key, born int8) bool {
 	return key == plain && s.Secret.First != plain || key > plain && key <= born
 }
 
+func (w *encryptionWalker) says(format string, args ...any) string {
+	if !w.t.Failed() {
+		return ""
+	}
+	return fmt.Sprintf(format, args...)
+}
+
 func (w *encryptionWalker) steps(s encryptionWalk) []encryptionStep {
 	var out []encryptionStep
 	add := func(what string, to encryptionWalk) {
@@ -461,12 +468,12 @@ func (w *encryptionWalker) steps(s encryptionWalk) []encryptionStep {
 				to.OldKey = to.OldKey || s.Secret.newest() == s.Made && first != plain && first <= o.Born && (o.State == completed || s.there(i) && s.names(i))
 			}
 		}
-		add(fmt.Sprintf("write %+v", pass.secret), to)
+		add(w.says("write %+v", pass.secret), to)
 	}
 	if pass.secret == s.Secret && pass.unready != s.Unready {
 		to := s
 		to.Unready = pass.unready
-		add(fmt.Sprintf("CertificatesReady is False: %t", pass.unready), to)
+		add(w.says("CertificatesReady is False: %t", pass.unready), to)
 	}
 	if s.OtherLost {
 		to := s
@@ -480,27 +487,27 @@ func (w *encryptionWalker) steps(s encryptionWalk) []encryptionStep {
 			for _, k := range []int8{s.Value, s.Servers[0].Flying, s.Servers[1].Flying, s.Servers[0].Loaded.First, s.Servers[1].Loaded.First} {
 				to.Untrue = to.Untrue || !s.Rough && k != 0 && s.older(k, s.Objects[i].Born)
 			}
-			add(fmt.Sprintf("object %d is Completed", i), to)
+			add(w.says("object %d is Completed", i), to)
 		case s.Stuck && reason == lodiav1alpha1.ReasonRotationInProgress && s.there(1-i) && s.names(1-i):
 			to.Objects[1-i].State = deleted
-			add(fmt.Sprintf("the owner deletes object %d, which a Secret holds", 1-i), to)
+			add(w.says("the owner deletes object %d, which a Secret holds", 1-i), to)
 		}
 	}
 	for i := range s.Servers {
 		if to := s; !s.Secret.lost() {
 			to.Servers[i].Mounted = s.Secret
-			add(fmt.Sprintf("the kubelet brings %+v to API server %d", s.Secret, i), to)
+			add(w.says("the kubelet brings %+v to API server %d", s.Secret, i), to)
 		}
 		to := s
 		to.Servers[i].Loaded = s.Servers[i].Mounted.walkedFile
-		add(fmt.Sprintf("API server %d loads %+v", i, to.Servers[i].Loaded), to)
+		add(w.says("API server %d loads %+v", i, to.Servers[i].Loaded), to)
 		if to = s; s.Servers[i].Flying != 0 {
 			to.Value, to.Servers[i].Flying = s.Servers[i].Flying, 0
-			add(fmt.Sprintf("etcd takes the write of API server %d on %d", i, to.Value), to)
+			add(w.says("etcd takes the write of API server %d on %d", i, to.Value), to)
 		}
 		if to = s; !s.Stuck && s.Settled && s.Loaded && !s.Rewritten && s.Servers[i].Loaded.has(s.Value) {
 			to.Value = s.Servers[i].Loaded.First
-			add(fmt.Sprintf("an empty patch through API server %d brings the value to %d", i, to.Value), to)
+			add(w.says("an empty patch through API server %d brings the value to %d", i, to.Value), to)
 		}
 	}
 	if !s.Secret.lost() {
@@ -521,11 +528,11 @@ func (w *encryptionWalker) steps(s encryptionWalk) []encryptionStep {
 	switch {
 	case s.Secret.lost():
 		for i, server := range s.Servers {
-			put(fmt.Sprintf("the owner puts the files of API server %d back: %+v", i, server.Mounted), server.Mounted)
+			put(w.says("the owner puts the files of API server %d back: %+v", i, server.Mounted), server.Mounted)
 		}
-		put(fmt.Sprintf("the owner puts the daily copy back: %+v", s.Kept), s.Kept)
+		put(w.says("the owner puts the daily copy back: %+v", s.Kept), s.Kept)
 	case s.Missing != 0 && !s.Secret.has(s.Missing) && s.Kept.has(s.Missing):
-		put(fmt.Sprintf("the owner puts the newest copy back: %+v", s.Kept), s.Kept)
+		put(w.says("the owner puts the newest copy back: %+v", s.Kept), s.Kept)
 	}
 	return out
 }
@@ -544,7 +551,7 @@ func (w *encryptionWalker) events(s encryptionWalk) []encryptionStep {
 	for i, server := range s.Servers {
 		if to := s; server.Flying == 0 && !s.Stuck {
 			to.Servers[i].Flying = server.Loaded.First
-			out = append(out, encryptionStep{fmt.Sprintf("* API server %d encrypts a write on %d", i, server.Loaded.First), w.normal(to)})
+			out = append(out, encryptionStep{w.says("* API server %d encrypts a write on %d", i, server.Loaded.First), w.normal(to)})
 		}
 	}
 	if to := s; s.Looked != 0 {
@@ -552,13 +559,13 @@ func (w *encryptionWalker) events(s encryptionWalk) []encryptionStep {
 		out = append(out, encryptionStep{"* THE OPERATOR starts again", w.normal(to)})
 	}
 	if i := slices.IndexFunc(s.Objects[:], func(o walkedAsk) bool { return o.State == 0 }); i >= 0 {
-		add("o", fmt.Sprintf("OBJECT %d", i), func(to *encryptionWalk) { to.Objects[i] = walkedAsk{State: asks, Born: s.Made} })
-		add("z", fmt.Sprintf("OBJECT %d with a grace of 0", i), func(to *encryptionWalk) { to.Objects[i] = walkedAsk{State: asks, Born: s.Made, Zero: true} })
+		add("o", w.says("OBJECT %d", i), func(to *encryptionWalk) { to.Objects[i] = walkedAsk{State: asks, Born: s.Made} })
+		add("z", w.says("OBJECT %d with a grace of 0", i), func(to *encryptionWalk) { to.Objects[i] = walkedAsk{State: asks, Born: s.Made, Zero: true} })
 	}
 	for i := range s.Objects {
 		if s.there(i) {
-			add("l", fmt.Sprintf("THE GRACE OF OBJECT %d IS LOWERED to 0", i), func(to *encryptionWalk) { to.Objects[i].Zero = true })
-			add("x", fmt.Sprintf("OBJECT %d IS DELETED", i), func(to *encryptionWalk) { to.Objects[i].State = deleted })
+			add("l", w.says("THE GRACE OF OBJECT %d IS LOWERED to 0", i), func(to *encryptionWalk) { to.Objects[i].Zero = true })
+			add("x", w.says("OBJECT %d IS DELETED", i), func(to *encryptionWalk) { to.Objects[i].State = deleted })
 		}
 	}
 	for want := plain; want <= firstWalkedKey+1; want++ {
@@ -578,7 +585,7 @@ func (w *encryptionWalker) events(s encryptionWalk) []encryptionStep {
 		add("s", "THE FILE is lost", func(to *encryptionWalk) { to.stored(walkedEncryption{}) })
 		for _, copied := range []walkedEncryption{{walkedFile: fileOf(firstWalkedKey)}, s.Middle} {
 			if !copied.lost() {
-				add("c", fmt.Sprintf("A COPY, %+v, takes the place of the file", copied), func(to *encryptionWalk) {
+				add("c", w.says("A COPY, %+v, takes the place of the file", copied), func(to *encryptionWalk) {
 					to.stored(copied)
 					to.Rough = true
 				})
