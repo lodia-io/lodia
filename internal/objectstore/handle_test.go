@@ -186,7 +186,10 @@ func TestAnEndThatFailsIsSaidWithTheUploadsKeyAndID(t *testing.T) {
 	f := storetest.New(t, bucket)
 	f.Failing["AbortMultipartUpload"] = storetest.Failure{Status: http.StatusForbidden, Code: "AccessDenied"}
 	broke := errors.New("the source broke off")
-	err := handle(t, f).Put(t.Context(), savedKey, io.MultiReader(bytes.NewReader(content(partSize)), iotest.ErrReader(broke)))
+	storetest.Clean(t)
+	credentials := secret("")
+	credentials["accessKeyID"] = []byte("Denied")
+	err := opened(t, location(f, ownPrefix), credentials).Put(t.Context(), savedKey, io.MultiReader(bytes.NewReader(content(partSize)), iotest.ErrReader(broke)))
 	_, uploads := f.Under(stored)
 	if len(uploads) != 1 {
 		t.Fatalf("the store has the uploads %v, want the one that could not be ended", uploads)
@@ -364,11 +367,14 @@ func TestAnEntryWithoutATimeOrASizeFailsItsListing(t *testing.T) {
 	} {
 		t.Run(c.element, func(t *testing.T) {
 			p := s3InMemory(t)
-			c.listing.plant(p)
+			telling := ownPrefix + "/" + directory + "/" + p.secrets[0]
+			p.Put(telling)
+			p.startUpload(telling)
 			named := regexp.MustCompile(`<` + c.element + `>[^<]*</` + c.element + `>`)
 			p.replace(c.listing.operation, func(body string) string { return named.ReplaceAllString(body, "") })
 			_, err := c.listing.list(t.Context(), p.open(t))
 			refused(t, err, "ListingIncomplete")
+			p.tellsNoSecret(t, err)
 		})
 	}
 }

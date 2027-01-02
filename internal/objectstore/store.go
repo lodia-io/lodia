@@ -39,7 +39,7 @@ var stores = map[string]func(location Location, credentials Credentials, watched
 	"GCS": openGCS,
 }
 
-func open(location Location, credentials Credentials, watched bool) (backend, error) {
+func open(location Location, credentials Credentials, watched bool) (*hiding, error) {
 	store, secrets, err := stores[location.Provider](location, credentials, watched)
 	if err != nil {
 		return nil, err

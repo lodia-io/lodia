@@ -46,6 +46,9 @@ func gcsOver(t *testing.T, f *storetest.GCS) *promising {
 	return &promising{
 		fake: f, location: gcsLocation(f.Bucket, f.URL), credentials: f.Account(),
 		secrets: []string{strings.TrimSpace(file["private_key"]), file["private_key_id"], file["client_email"], file["client_id"]},
+		valued: func(value string) objectstore.Credentials {
+			return without(t, f.Account(), func(file map[string]any) { file["client_id"] = value })
+		},
 		page:    func(entries int) { f.Page = entries },
 		replace: func(operation string, edit func(string) string) { f.Replace[operation] = edit },
 		keepHistory: func(keys ...string) {
@@ -677,12 +680,14 @@ func TestAnEntryOfGooglesWithoutATimeOrAGenerationFailsItsListing(t *testing.T) 
 	for field, l := range map[string]listed{"timeCreated": ofGoogle.listings()[0], "generation": ofGoogle.listings()[1]} {
 		t.Run(field, func(t *testing.T) {
 			p := gcsInMemory(t)
+			p.Put(ownPrefix + "/" + directory + "/" + p.secrets[2])
 			l.plant(p)
 			before := p.left()
 			named := regexp.MustCompile(`,"` + field + `":"[^"]*"`)
 			p.replace(l.operation, func(body string) string { return named.ReplaceAllString(body, "") })
 			_, err := l.list(t.Context(), p.open(t))
 			refused(t, err, "ListingIncomplete")
+			p.tellsNoSecret(t, err)
 			if got := p.left(); len(got) != len(before) {
 				t.Errorf("the store keeps %v, want all of %v", got, before)
 			}

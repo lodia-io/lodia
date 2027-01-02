@@ -7,24 +7,70 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 )
 
 // hiding is every store that this package hands out: it takes the values of the Secret out of a failure, in whichever words the store quotes them.
 type hiding struct {
 	store  backend
-	values *strings.Replacer
+	values pattern
 }
+
+// pattern finds the values, and is empty where there is none.
+type pattern string
+
+// space is what strings.Fields parts by.
+const space = `[\s\v\x{85}\p{Z}]+`
 
 func hide(store backend, secrets []string) *hiding {
 	var values []string
 	for _, secret := range secrets {
-		// A store may quote a value of several lines in one.
-		if line := strings.Join(strings.Fields(secret), " "); line != "" {
-			values = append(values, strings.TrimSpace(secret), "…", line, "…")
+		// A store may quote a value with other white space: on one line, or with an LF for a CRLF, as XML has it.
+		if fields := strings.Fields(secret); len(fields) > 0 {
+			for i, field := range fields {
+				fields[i] = literal(field)
+			}
+			values = append(values, strings.Join(fields, space))
 		}
 	}
-	return &hiding{store: store, values: strings.NewReplacer(values...)}
+	return &hiding{store: store, values: pattern(strings.Join(values, "|"))}
+}
+
+// literal is a pattern of text, which may hold bytes that are no UTF-8: a pattern takes none, and finds each by U+FFFD.
+func literal(text string) string { return regexp.QuoteMeta(string([]rune(text))) }
+
+// outOf takes the values out of the words of err, and leaves its codes as the store gave them, since decisions are made by them.
+func (p pattern) outOf(words string, err error) string {
+	if p == "" {
+		return words
+	}
+	all, kept := string(p), codes(err)
+	for i, code := range kept {
+		kept[i] = code + ": "
+		all = literal(kept[i]) + "|" + all
+	}
+	return regexp.MustCompile(all).ReplaceAllStringFunc(words, func(found string) string {
+		if slices.Contains(kept, found) {
+			return found
+		}
+		return "…"
+	})
+}
+
+func codes(err error) []string {
+	var all []string
+	if u, ok := errors.AsType[*unended](err); ok {
+		all = codes(u.why)
+	}
+	if r, ok := errors.AsType[*Refused](err); ok {
+		all = append(all, r.Code)
+	}
+	if api, ok := errors.AsType[apiError](err); ok {
+		all = append(all, api.ErrorCode())
+	}
+	return all
 }
 
 func (h *hiding) put(ctx context.Context, key string, r *source) error {
@@ -65,13 +111,13 @@ func (h *hiding) end(ctx context.Context, key, id string) error {
 	return without(h.values, h.store.end(ctx, key, id))
 }
 
-func without(values *strings.Replacer, err error) error {
+func without(values pattern, err error) error {
 	if err == nil {
 		return nil
 	}
 	// The fields of a refusal are read, and it is this call's own.
 	if r, ok := errors.AsType[*Refused](err); ok {
-		r.Code, r.Message, r.Err = values.Replace(r.Code), values.Replace(r.Message), without(values, r.Err)
+		r.Message, r.Err = values.outOf(r.Message, nil), without(values, r.Err)
 	}
 	return &hidden{error: err, values: values}
 }
@@ -79,8 +125,8 @@ func without(values *strings.Replacer, err error) error {
 // hidden is a failure whose words hold no value of the Secret.
 type hidden struct {
 	error
-	values *strings.Replacer
+	values pattern
 }
 
-func (h *hidden) Error() string { return h.values.Replace(h.error.Error()) }
+func (h *hidden) Error() string { return h.values.outOf(h.error.Error(), h.error) }
 func (h *hidden) Unwrap() error { return h.error }

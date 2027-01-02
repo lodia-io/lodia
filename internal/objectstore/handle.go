@@ -16,7 +16,7 @@ import (
 // Each key and directory that its calls take and return is relative to that prefix.
 // A call is bounded by its context alone, and given up once it moves no byte for patience.
 type Handle struct {
-	store backend
+	store *hiding
 	// prefix ends in a slash.
 	prefix string
 }
@@ -110,7 +110,7 @@ func (h *Handle) List(ctx context.Context, directory string) ([]Object, error) {
 		}
 		for _, object := range objects {
 			if object.Size < 0 || object.Modified.IsZero() {
-				return at, incomplete(prefix, fmt.Sprintf("names no size or no time of %q", object.Key))
+				return at, without(h.store.values, incomplete(prefix, fmt.Sprintf("names no size or no time of %q", object.Key)))
 			}
 			object.Key = strings.TrimPrefix(object.Key, h.prefix)
 			all = append(all, object)
@@ -141,7 +141,7 @@ func (h *Handle) Unfinished(ctx context.Context, directory string) ([]Upload, er
 		for _, upload := range uploads {
 			if upload.Started.IsZero() {
 				// Without a time it would look old to whoever ends the old ones.
-				return at, incomplete(prefix, fmt.Sprintf("names no time of an upload of %q", upload.Key))
+				return at, without(h.store.values, incomplete(prefix, fmt.Sprintf("names no time of an upload of %q", upload.Key)))
 			}
 			upload.Key = strings.TrimPrefix(upload.Key, h.prefix)
 			all = append(all, upload)

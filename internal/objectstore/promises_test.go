@@ -44,6 +44,7 @@ type promising struct {
 	location    objectstore.Location
 	credentials objectstore.Credentials
 	secrets     []string
+	valued      func(value string) objectstore.Credentials
 
 	page        func(entries int)
 	replace     func(operation string, edit func(body string) string)
@@ -103,8 +104,16 @@ func s3InMemory(t *testing.T) *promising {
 	t.Helper()
 	storetest.Clean(t)
 	f := storetest.New(t, bucket)
+	const lines = "the-tenants-secret\nin-two\xff-lines"
+	credentials := secret("")
+	credentials["secretAccessKey"] = []byte(lines)
 	return &promising{
-		fake: f, location: location(f, ownPrefix), credentials: secret(""), secrets: []string{"the-tenants-key", "the-tenants-secret"},
+		fake: f, location: location(f, ownPrefix), credentials: credentials, secrets: []string{"the-tenants-key", lines},
+		valued: func(value string) objectstore.Credentials {
+			credentials := secret("")
+			credentials["accessKeyID"] = []byte(value)
+			return credentials
+		},
 		page:    func(entries int) { f.Page = entries },
 		replace: func(operation string, edit func(string) string) { f.Replace[operation] = edit },
 		keepHistory: func(keys ...string) {
@@ -319,15 +328,43 @@ var promises = []struct {
 				p := k.start(t)
 				p.keepHistory(stored)
 				for _, secret := range p.secrets {
-					p.Next(c.operation, storetest.Fault{Status: http.StatusForbidden, Code: "no-" + secret, Says: "the caller " + secret + " may not as " + strings.Join(strings.Fields(secret), " ")})
+					said := "the caller " + secret
+					for _, space := range []string{" ", "  ", "\r\n", "\n\t", "\u00a0", "\u2028"} {
+						said += " or " + strings.Join(strings.Fields(secret), space)
+					}
+					p.Next(c.operation, storetest.Fault{Status: http.StatusForbidden, Code: k.forbidden, Says: said + " may not"})
 					err := c.call(t.Context(), p.open(t))
-					refused(t, err, "no-…")
+					refused(t, err, k.forbidden)
 					p.tellsNoSecret(t, err)
-					if got := objectstore.Quote(err); !strings.Contains(got, "the caller … may not as …") {
+					if got := objectstore.Quote(err); !strings.Contains(got, "the caller …"+strings.Repeat(" or …", 6)+" may not") {
 						t.Errorf("Quote is %q, want the store's words around the value", got)
 					}
 				}
 			})
+		}
+	}},
+	{"a code is told as the store gave it, whatever the credentials hold", func(t *testing.T, k kind) {
+		for name, kept := range map[string]storetest.Fault{
+			"of a refusal": {Status: http.StatusForbidden, Code: k.forbidden},
+			"of a failure": {Status: http.StatusInternalServerError, Code: "internalError"},
+		} {
+			for _, value := range []string{kept.Code[1:4], kept.Code} {
+				t.Run(name+" that has "+value+" in it", func(t *testing.T) {
+					t.Parallel()
+					p := k.start(t)
+					fault := kept
+					fault.Says = "no right of " + value
+					p.Next(k.list, times(3, fault)...)
+					_, err := opened(t, p.location, p.valued(value)).List(t.Context(), directory)
+					want := fault.Code + ": no right of …"
+					if got := objectstore.Quote(err); got != want || !strings.HasSuffix(err.Error(), want) {
+						t.Errorf("Quote is %q of %q, want %q", got, err, want)
+					}
+					if fault.Code == k.forbidden {
+						refused(t, err, k.forbidden)
+					}
+				})
+			}
 		}
 	}},
 	{"a call before the last that gets no answer leaves nothing and no doubt", func(t *testing.T, k kind) {

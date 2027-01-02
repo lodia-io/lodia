@@ -84,7 +84,7 @@ func (a *answered) ErrorMessage() string { return a.message }
 // A request without an answer is quoted without its path and query, which may hold a save's time, an upload's ID and a part's number.
 func Quote(err error) string {
 	if h, ok := errors.AsType[*hidden](err); ok {
-		return h.values.Replace(quote(err))
+		return h.values.outOf(quote(err), err)
 	}
 	return quote(err)
 }

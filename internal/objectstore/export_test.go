@@ -36,12 +36,12 @@ func SetLeaving(d time.Duration) func() {
 }
 
 func (h *Handle) TrustRoots(pool *x509.CertPool) {
-	h.store.(*hiding).store.(*s3Store).client.Options().HTTPClient.(*patient).client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+	h.store.store.(*s3Store).client.Options().HTTPClient.(*patient).client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
 }
 
 func (h *Handle) ConnectBy(dial func(ctx context.Context, network, address string) (net.Conn, error)) {
 	var client *http.Client
-	switch store := h.store.(*hiding).store.(type) {
+	switch store := h.store.store.(type) {
 	case *s3Store:
 		client = store.client.Options().HTTPClient.(*patient).client
 	case *gcsStore:
