@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: "30 5 * * *"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/nightly-stores.yml
+      - internal/objectstore/servers_test.go
 
 permissions:
   contents: read
