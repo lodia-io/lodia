@@ -647,44 +647,6 @@ func begun(e walkedEncryption, value int8, events int8) encryptionWalk {
 	return s
 }
 
-func (w *encryptionWalker) lead(t *testing.T, s encryptionWalk, path ...string) encryptionWalk {
-	t.Helper()
-	for _, what := range path {
-		for taken := false; ; taken = true {
-			offered := slices.Concat(w.steps(s), w.events(s))
-			i := slices.IndexFunc(offered, func(step encryptionStep) bool { return strings.Contains(step.what, what) })
-			if i < 0 && taken {
-				break
-			}
-			if i < 0 {
-				t.Fatalf("no step %q from %+v", what, s)
-			}
-			s = offered[i].to
-			if why := w.broken(s); why != "" {
-				t.Fatalf("after %q %s", offered[i].what, why)
-			}
-		}
-	}
-	return s
-}
-
-func TestAKeyAddedBesideAnObjectOfZeroIsNotLostAfterALaterChangeOfTheProvider(t *testing.T) {
-	t.Parallel()
-	w := newEncryptionWalker(t)
-	w.kinds = "zes"
-	s := w.normal(begun(walkedEncryption{walkedFile: fileOf(firstWalkedKey)}, firstWalkedKey, 5))
-	loads := []string{"the kubelet brings", " loads ", "the reconciler asks", "five minutes are over", "the reconciler asks"}
-	s = w.lead(t, s, "OBJECT 0 with a grace of 0", "write {")
-	s = w.lead(t, s, loads...)
-	s = w.lead(t, s, "write {", "SPEC asks for aescbc", "write {", "SPEC asks for secretbox")
-	s = w.lead(t, s, loads...)
-	s = w.lead(t, s, "an empty patch", "the reconciler asks", "object 0 is Completed", "SPEC asks for aescbc")
-	if w.pass(s).secret == s.Secret {
-		s = w.lead(t, s, "a day is over")
-	}
-	w.lead(t, s, "write {", "the kubelet brings", " loads ", "encrypts a write on 5", "etcd takes the write", "THE FILE is lost", "the owner puts the daily copy back")
-}
-
 func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 	t.Parallel()
 	w := newEncryptionWalker(t)
@@ -706,6 +668,13 @@ func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w.walk(t, begun(walkedEncryption{walkedFile: fileOf(firstWalkedKey)}, firstWalkedKey, c.events), c.kinds)
+		})
+	}
+	for first, behind := range map[int8]int8{4: 5, plain: 3} {
+		t.Run(fmt.Sprintf("key %d of a change beside an object with a grace of 0 has never written, behind %s", behind, providerNamed(walkedProvider(first))), func(t *testing.T) {
+			s := begun(walkedEncryption{walkedFile: fileOf(first, firstWalkedKey, behind), After: firstWalkedKey, Grace: graceZero, UIDs: 1, Begun: true}, first, 3)
+			s.Objects[0], s.Kept.walkedFile = walkedAsk{State: completed, Born: firstWalkedKey, Zero: true}, fileOf(firstWalkedKey, first)
+			w.walk(t, s, "eas")
 		})
 	}
 	for _, c := range []struct {

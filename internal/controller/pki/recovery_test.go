@@ -452,6 +452,11 @@ func TestWhatIsPutBackWithoutATimeGetsOneWhileTheKeyOfTheClusterCAIsLost(t *test
 	if at := bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation]; at == "" || string(bundle.Data[volumewatch.TimeFile]) != at || !bytes.Equal(bundle.Data[lodiav1alpha1.CACertKey], copied) {
 		t.Errorf("the bundle has the time %q beside %q, for which a controller manager waits", bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation], bundle.Data)
 	}
+	clock.SetTime(clock.Now().Add(time.Hour))
+	reconcileOnce(t, r, cp)
+	if again := secretOf(t, cp, "dev-apiserver-serving"); again.ResourceVersion != serving.ResourceVersion {
+		t.Errorf("an hour later the serving certificate has the time %q beside it, want that of before, %q", again.Data[volumewatch.TimeFile], serving.Data[volumewatch.TimeFile])
+	}
 }
 
 func TestACAOrKeyThatIsLostBeforeTheFirstEtcdIsMadeAgain(t *testing.T) {

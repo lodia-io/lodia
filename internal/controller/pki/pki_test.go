@@ -879,6 +879,11 @@ func reconcileOnce(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) ct
 	if err != nil {
 		t.Fatal(err)
 	}
+	for name, s := range secretsOf(t, cp) {
+		if asked, beside := s.Annotations[lodiav1alpha1.RestartTimeAnnotation], string(s.Data[volumewatch.TimeFile]); beside < asked {
+			t.Errorf("a pod asks for %s as of %s and waits for ever, since the time beside it is %q", name, asked, beside)
+		}
+	}
 	return result
 }
 

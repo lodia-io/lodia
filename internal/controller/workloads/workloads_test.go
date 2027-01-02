@@ -570,7 +570,7 @@ func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBackUnder
 func TestAServingCertificateThatIsLostRestartsNobodyAndIsAsNewAsAPodAsksFor(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
-	at := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	var at string
 	put := func(change func(*corev1.Secret)) {
 		t.Helper()
 		s := secretOf(t, cp, lodiav1alpha1.APIServerServingSecret)
@@ -579,14 +579,18 @@ func TestAServingCertificateThatIsLostRestartsNobodyAndIsAsNewAsAPodAsksFor(t *t
 			t.Fatal(err)
 		}
 	}
-	put(func(s *corev1.Secret) {
-		metav1.SetMetaDataAnnotation(&s.ObjectMeta, lodiav1alpha1.RestartTimeAnnotation, at)
-		s.Data["restart-time"] = []byte(at)
-	})
-	passOf(t, operatorAt(unpaused(), next), cp)
-	before := templatesOf(t, cp)
-	if asked := before["kube-apiserver"].Annotations[secretTimes]; !strings.HasSuffix(asked, ",tls-cert-file="+at) {
-		t.Fatalf("an API server asks for %q after a restart for its certificate of %s", asked, at)
+	var before map[string]corev1.PodTemplateSpec
+	for _, later := range []time.Duration{time.Hour, 2 * time.Hour} {
+		at = time.Now().Add(later).UTC().Format(time.RFC3339)
+		put(func(s *corev1.Secret) {
+			metav1.SetMetaDataAnnotation(&s.ObjectMeta, lodiav1alpha1.RestartTimeAnnotation, at)
+			s.Data["restart-time"] = []byte(at)
+		})
+		passOf(t, operatorAt(unpaused(), next), cp)
+		before = templatesOf(t, cp)
+		if asked := before["kube-apiserver"].Annotations[secretTimes]; !strings.HasSuffix(asked, ",tls-cert-file="+at) {
+			t.Fatalf("an API server asks for %q after a restart for its certificate of %s", asked, at)
+		}
 	}
 	for _, c := range []struct {
 		name   string

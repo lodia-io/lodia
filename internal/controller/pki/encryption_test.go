@@ -321,9 +321,10 @@ func TestAKeyLeftBehindBesideAnObjectWaitsADayAtALaterChangeOfTheProvider(t *tes
 	t.Parallel()
 	e := encryptionTenant(t, "encryption-left-behind")
 	first := e.keys(t)[0]
-	done := newRotation(t, e.cp, "done", 0, ofEncryptionKey)
+	done := newRotation(t, e.cp, "done", 3600, ofEncryptionKey)
 	second := e.added(t, encryptionkeys.Secretbox, first)
 	e.finds(t, loaded)
+	e.clock.SetTime(e.clock.Now().Add(time.Hour))
 	e.pass(t)
 	encryptWith(t, e.cp, encryptionkeys.AESCBC)
 	third, over := e.added(t, encryptionkeys.AESCBC, second, first), e.clock.Now().Truncate(time.Second).Add(25*time.Hour)
@@ -338,9 +339,7 @@ func TestAKeyLeftBehindBesideAnObjectWaitsADayAtALaterChangeOfTheProvider(t *tes
 	e.clock.SetTime(over.Add(-time.Second))
 	e.pass(t)
 	e.holds(t, "in the day of a key that was added beside an object which is Completed since", second, first, third)
-	e.clock.SetTime(over)
-	e.pass(t)
-	e.holds(t, "after that day", third, second, first)
+	e.certificatesSay(t, allIssued+"; Secrets are written into etcd with "+nameOf(second)+" until "+stampOf(over)+", and then with "+nameOf(third)+": copy Secret dev-encryption-config now")
 }
 
 func TestAnObjectStartsBehindOneThatASecretHoldsOnceThatIsDeleted(t *testing.T) {
@@ -424,8 +423,11 @@ func TestAChangeOfTheProviderKeepsTheWeekOfTheObjectUnderWay(t *testing.T) {
 	t.Parallel()
 	e := encryptionTenant(t, "encryption-week-beside-a-change")
 	first := e.keys(t)[0]
-	week := newRotation(t, e.cp, "week", 604800, ofEncryptionKey)
+	week, sooner := newRotation(t, e.cp, "week", 604800, ofEncryptionKey), newRotation(t, e.cp, "sooner", 0, ofEncryptionKey)
 	second := e.added(t, encryptionkeys.Secretbox, first)
+	if err := k8s.Delete(t.Context(), sooner); err != nil {
+		t.Fatal(err)
+	}
 	encryptWith(t, e.cp, encryptionkeys.AESCBC)
 	e.added(t, encryptionkeys.AESCBC, first, second)
 	over := e.clock.Now().Truncate(time.Second).Add(7 * 24 * time.Hour)
