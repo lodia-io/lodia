@@ -49,12 +49,9 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
-	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/operator"
-	"go.lodia.io/lodia/internal/secretcache"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -146,7 +143,8 @@ func TestMain(m *testing.M) {
 	if err := readsThePolicy(context.Background(), "lodia-controlplane"); err != nil {
 		env.Fatal("the discovery policy's ClusterRole", err)
 	}
-	mgr := env.Manager(env.AsController("controlplane", "workloads"), true, operator.DiscoveryConfig{URL: discoveryURL, Namespace: discoveryNamespace})
+	managerRole = env.AsController("controlplane", "workloads")
+	mgr := env.Manager(managerRole, true, operator.DiscoveryConfig{URL: discoveryURL, Namespace: discoveryNamespace})
 	apiReader = mgr.GetAPIReader()
 	served := operator.Served{GatewayAPI: true, BackendTrafficPolicy: true}
 	recorded, err := testenv.Records(mgr, served)
@@ -155,7 +153,6 @@ func TestMain(m *testing.M) {
 	}
 	record, recording, reader := recorded()
 	managerReads = &reads{Client: recording, paused: map[client.ObjectKey]*lodiav1alpha1.ControlPlane{}}
-	secrets := secretcache.New(mgr.GetCache(), apiReader)
 	built := buildertest.Builder(managerReads, reader, revision)
 	built.Record = record
 	built.Parts.BackendTrafficPolicy, built.Parts.DiscoveryURL, built.Parts.DiscoveryNamespace = true, discoveryURL, discoveryNamespace
@@ -165,37 +162,15 @@ func TestMain(m *testing.M) {
 	if err := druidtest.SetupWithManager(mgr, k8s); err != nil {
 		env.Fatal("etcd-druid's stand-in", err)
 	}
-	copies := startCopies(env)
-	newRehearsal = func() *workloads.RehearsalReconciler {
-		return &workloads.RehearsalReconciler{
-			Client: mgr.GetClient(), Reader: apiReader, Secrets: secrets, Clock: rehearsalClock, SignerImage: signerImage,
-			Network: network, Resources: resources, Druid: &etcddruid.Engine{}, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: copies.dial,
-		}
-	}
-	startedRehearsal = func() (*workloads.RehearsalReconciler, error) {
-		recorded, err := testenv.Records(mgr, served)
-		if err != nil {
-			return nil, err
-		}
-		r := newRehearsal()
-		r.Record, r.Client, r.Reader = recorded()
-		return r, nil
-	}
-	rehearses, err := startedRehearsal()
-	if err != nil {
-		env.Fatal("records of the rehearsal", err)
-	}
-	if err := rehearses.SetupWithManager(mgr, 2); err != nil {
-		env.Fatal("rehearsal", err)
+	if err := startCopies(env); err != nil {
+		env.Fatal("the copy", err)
 	}
 	env.StartManager(mgr)
 	time.Sleep(time.Until(enforced))
 	if err := buildertest.Node(context.Background(), k8s, "node-z", "192.0.2.99"); err != nil {
 		env.Fatal("the node of the nodePort endpoints", err)
 	}
-	code := m.Run()
-	copies.Close()
-	os.Exit(env.Finish(code))
+	os.Exit(env.Finish(m.Run()))
 }
 
 func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
