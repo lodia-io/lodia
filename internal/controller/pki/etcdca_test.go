@@ -142,13 +142,13 @@ func TestAGenerationThatNoMemberCanStartWithIsReplacedAtOnce(t *testing.T) {
 	}
 }
 
-func rotatedRecord(t *testing.T, cp *lodiav1alpha1.ControlPlane, ca string, linked bool, at time.Time) *certs.Certificate {
+func rotatedRecord(t *testing.T, cp *lodiav1alpha1.ControlPlane, linked bool, at time.Time) *certs.Certificate {
 	t.Helper()
-	next, err := certs.NewCA(ca+"-ca@"+fmt.Sprint(at.UnixNano()), at, 30*365*day)
+	next, err := certs.NewCA("etcd-ca@"+fmt.Sprint(at.UnixNano()), at, 30*365*day)
 	if err != nil {
 		t.Fatal(err)
 	}
-	updateSecret(t, cp, "dev-cakey-"+ca, func(s *corev1.Secret) {
+	updateSecret(t, cp, "dev-cakey-etcd", func(s *corev1.Secret) {
 		old := parseTLS(t, s)
 		s.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, next.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, next.Key), "replaced.crt": mustPEM(t, old.Cert), "rotation-uid": []byte("rotate")}
 		if linked {
@@ -210,7 +210,7 @@ func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt
 		t.Run(string(role), func(t *testing.T) {
 			lost := contract.EtcdCertificateSecretName("dev", role, 3)
 			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-named-lost-%d", i))
-			rotatedRecord(t, cp, "etcd", true, clock.Now())
+			rotatedRecord(t, cp, true, clock.Now())
 			reconcileOnce(t, r, cp)
 			etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
 			reconcileOnce(t, r, cp)
@@ -230,7 +230,7 @@ func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt
 func TestCertificatesReadySendsNobodyToTheMembersWhileTheAPIServersHaveYetToTrustANewCA(t *testing.T) {
 	t.Parallel()
 	cp, r, clock := etcdTenant(t, "etcd-servers-wait")
-	rotatedRecord(t, cp, "etcd", false, clock.Now().Add(time.Second))
+	rotatedRecord(t, cp, false, clock.Now().Add(time.Second))
 	clock.SetTime(clock.Now().Add(2 * time.Second))
 	reconcileOnce(t, r, cp)
 	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
@@ -244,7 +244,7 @@ func TestCertificatesReadySendsNobodyToTheMembersWhileTheAPIServersHaveYetToTrus
 func TestAPairThatIsLostWaitsForTheMembersToTrustItsNewCA(t *testing.T) {
 	t.Parallel()
 	cp, r, clock := etcdTenant(t, "etcd-pair-waits")
-	next := rotatedRecord(t, cp, "etcd", false, clock.Now().Add(time.Second))
+	next := rotatedRecord(t, cp, false, clock.Now().Add(time.Second))
 	deleteSecrets(t, cp, "dev-apiserver-etcd-client")
 	clock.SetTime(clock.Now().Add(2 * time.Second))
 	reconcileOnce(t, r, cp)

@@ -587,7 +587,7 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 		next  string
 	}{
 		{"the generation that names it lacks a certificate", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part, clock *clocktesting.FakePassiveClock) {
-			rotatedRecord(t, cp, "etcd", false, clock.Now())
+			rotatedRecord(t, cp, false, clock.Now())
 			reconcileOnce(t, r, cp)
 			expectGenerations(t, cp, 1, 2)
 		}, []string{"dev-etcd-client-2"}, "dev-etcd-client-3"},
