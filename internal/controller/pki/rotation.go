@@ -138,6 +138,8 @@ type queue struct {
 	wish *wish
 	// lowest is the shortest grace that one of them names for the rotation under way, or that one of the open ones has.
 	lowest *int64
+	// own is that of the open ones alone.
+	own *int64
 	// open is one that the record names and that is neither Completed nor refused, so that no other rotation begins, and empty without one.
 	open string
 }
@@ -181,7 +183,7 @@ func (r *Part) readQueue(ctx context.Context, t *tenant, c rotatable, objects []
 				continue
 			}
 		case !final(o, t.cp) && rec.names(*o):
-			q.open, named = o.Name, grace
+			q.open, named, q.own = o.Name, grace, shorter(q.own, grace)
 		default:
 			continue
 		}

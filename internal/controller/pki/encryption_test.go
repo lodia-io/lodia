@@ -379,6 +379,59 @@ func TestAnObjectStartsBehindOneThatASecretHoldsOnceThatIsDeleted(t *testing.T) 
 	e.holds(t, "after the grace of an object that is deleted", third, second, first)
 }
 
+func TestTheWordOfAnObjectThatStoodBesideAnotherGoesWithIt(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, encryptionRotation) func(){
+		"provider": func(t *testing.T, e encryptionRotation) func() {
+			t.Helper()
+			encryptWith(t, e.cp, encryptionkeys.AESCBC)
+			return func() {}
+		},
+		"uncopied": func(t *testing.T, e encryptionRotation) func() {
+			t.Helper()
+			held := secretOf(t, e.cp, "dev-cakey-front-proxy")
+			deleteSecrets(t, e.cp, held.Name)
+			e.pass(t)
+			e.clock.SetTime(e.clock.Now().Add(3 * time.Minute))
+			e.pass(t)
+			return func() { putBack(t, e.cp, held) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := encryptionTenant(t, "encryption-beside-another-"+name)
+			first := e.keys(t)[0]
+			newRotation(t, e.cp, "rotates", 90000, ofEncryptionKey)
+			e.added(t, encryptionkeys.Secretbox, first)
+			goOn := change(t, e)
+			beside := newRotation(t, e.cp, "beside", 0, ofEncryptionKey)
+			e.pass(t)
+			if err := k8s.Delete(t.Context(), beside); err != nil {
+				t.Fatal(err)
+			}
+			goOn()
+			e.pass(t)
+			e.finds(t, loaded)
+			e.pass(t)
+			if writes := e.keys(t)[0]; writes != first {
+				t.Errorf("%s writes minutes after it was added, once the object with a grace of 0 that stood beside it is deleted, want %s for a day", writes, first)
+			}
+		})
+	}
+}
+
+func TestAChangeOfTheProviderKeepsTheWeekOfTheObjectUnderWay(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-week-beside-a-change")
+	first := e.keys(t)[0]
+	week := newRotation(t, e.cp, "week", 604800, ofEncryptionKey)
+	second := e.added(t, encryptionkeys.Secretbox, first)
+	encryptWith(t, e.cp, encryptionkeys.AESCBC)
+	e.added(t, encryptionkeys.AESCBC, first, second)
+	over := e.clock.Now().Truncate(time.Second).Add(7 * 24 * time.Hour)
+	e.says(t, week, lodiav1alpha1.ReasonPrepared, "copy Secret dev-encryption-config now; the new key writes from "+stampOf(over)+" on, and a lower gracePeriodSeconds has it write sooner", over)
+}
+
 func TestNothingIsRotatedWhileTheFileLacksAKey(t *testing.T) {
 	t.Parallel()
 	e := encryptionTenant(t, "encryption-lacks")

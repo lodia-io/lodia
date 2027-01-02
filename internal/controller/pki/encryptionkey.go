@@ -94,9 +94,9 @@ func (rec encryptionRecord) target(want lodiav1alpha1.EncryptionProvider) int {
 
 // encryptionFacts are what the pass has found beside the record.
 type encryptionFacts struct {
-	// open and lowest are the queue's.
-	open   bool
-	lowest *int64
+	// open, own and lowest are the queue's.
+	open        bool
+	own, lowest *int64
 	// loaded says that every API server reads with the stored file.
 	loaded bool
 	// lacks says that a value needs a key that the file lacks, so that nothing is added or put first: the newest copy is to take its place.
@@ -115,7 +115,7 @@ func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish,
 	at := rec.target(want)
 	if w != nil && !f.open && at <= 0 {
 		rec.record, rec.after = record{uids: w.uids}, rec.newest()
-		at, f.lowest = rec.target(want), w.grace
+		at, f.own, f.lowest = rec.target(want), w.grace, w.grace
 	}
 	grace := rec.counts(f.lowest)
 	switch {
@@ -127,9 +127,10 @@ func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish,
 		if err != nil {
 			return encryptionRecord{}, err
 		}
-		return rec.begun(f.lowest, now).with(append(slices.Clone(rec.providers), added)...)
+		// What an object that waits asks for is not stored, since it counts only while that is there.
+		return rec.begun(f.own, now).with(append(slices.Clone(rec.providers), added)...)
 	case at > 0 && rec.since.IsZero():
-		return rec.begun(grace, now), nil
+		return rec.begun(rec.grace, now), nil
 	case at > 0 && f.loaded && !now.Before(rec.writes(f.lowest)):
 		rec.grace = grace
 		first := rec.providers[at]
@@ -228,7 +229,7 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	switch {
 	case rec.file != nil:
 		facts := encryptionFacts{
-			open: q.open != "", lowest: q.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion,
+			open: q.open != "", own: q.own, lowest: q.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion,
 			lacks: lacks, uncopied: t.uncopied(),
 		}
 		if rec, err = rec.step(want, q.wish, facts, t.now); err == nil && !rec.since.IsZero() && rec.target(want) > 0 {
