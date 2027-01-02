@@ -231,13 +231,15 @@ func (m *Member) Signal(signal os.Signal) {
 
 // Restart starts the member on the data that it has, so that a Token in cfg changes nothing.
 func (m *Member) Restart(cfg Config) {
-	m.cluster.t.Helper()
-	m.relaunch(cfg, true)
-}
-
-func (m *Member) StartEmpty(cfg Config) {
-	m.cluster.t.Helper()
-	m.relaunch(cfg, false)
+	c := m.cluster
+	c.t.Helper()
+	m.Stop()
+	m.mu.Lock()
+	m.cfg, m.keep = cfg, true
+	m.Name, m.PeerURL = cmp.Or(cfg.Name, m.Name), cmp.Or(cfg.PeerURL, m.listenPeer)
+	m.attempts = 0
+	m.mu.Unlock()
+	c.boot([]*Member{m}, "new", c.initialCluster([]*Member{m}))
 }
 
 // Restore leaves the member stopped, and Restart starts it on the restored data.
@@ -256,17 +258,6 @@ func (m *Member) Restore(snapshot string, cfg Config) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		c.t.Fatalf("etcdutl snapshot restore %s: %v\n%s", snapshot, err, out)
 	}
-}
-
-func (m *Member) relaunch(cfg Config, keep bool) {
-	c := m.cluster
-	m.Stop()
-	m.mu.Lock()
-	m.cfg, m.keep = cfg, keep
-	m.Name, m.PeerURL = cmp.Or(cfg.Name, m.Name), cmp.Or(cfg.PeerURL, m.listenPeer)
-	m.attempts = 0
-	m.mu.Unlock()
-	c.boot([]*Member{m}, "new", c.initialCluster([]*Member{m}))
 }
 
 func newCluster(t testing.TB) *Cluster {

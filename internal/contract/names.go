@@ -13,7 +13,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// EtcdCertificateRole is a Secret of one generation of etcd certificates, which the builder writes, and names in the Etcd.
+// EtcdCertificateRole is a Secret of one generation of etcd certificates, which the builder writes, and names in the StatefulSet.
 type EtcdCertificateRole string
 
 const (
@@ -37,8 +37,6 @@ const (
 	Builder             = "controlplane"
 	BuilderFieldManager = "lodia/" + Builder
 )
-
-const etcdSuffix = "-etcd"
 
 func EtcdCertificateRoles() []EtcdCertificateRole {
 	return []EtcdCertificateRole{EtcdCARole, EtcdServerRole, EtcdClientRole, EtcdPeerRole, EtcdBackupRestoreRole}
@@ -64,9 +62,7 @@ func ParseEtcdCertificateSecretName(controlPlane, name string) (generation int, 
 	return 0, false
 }
 
-func EtcdName(controlPlane string) string { return controlPlane + etcdSuffix }
-
-func ControlPlaneOfEtcd(etcd string) (string, bool) { return strings.CutSuffix(etcd, etcdSuffix) }
+func EtcdName(controlPlane string) string { return controlPlane + "-etcd" }
 
 // EtcdClientServiceName is the Service of an etcd of one member.
 func EtcdClientServiceName(controlPlane string) string { return EtcdName(controlPlane) + "-client" }

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -82,7 +83,7 @@ func Apply(ctx context.Context, c client.Client, in etcd.Inputs) (*appsv1.Statef
 // It leaves one that a test has served since as that test wants it, until the spec changes.
 func SetupWithManager(mgr ctrl.Manager, c client.Client) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("etcd-stand-in").For(&appsv1.StatefulSet{}).Complete(reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-		cp, ok := contract.ControlPlaneOfEtcd(req.Name)
+		cp, ok := strings.CutSuffix(req.Name, contract.EtcdName(""))
 		if !ok {
 			return reconcile.Result{}, nil
 		}
