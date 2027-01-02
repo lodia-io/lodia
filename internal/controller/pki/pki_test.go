@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"maps"
 	"net"
 	"os"
@@ -75,6 +76,9 @@ var (
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the certificates' tests")
 	env := buildertest.Start(testenv.Options{EnforceOwnerReferences: true})
+	if err := flag.Set("test.parallel", "16"); err != nil {
+		env.Fatal("tests at once", err)
+	}
 	k8s, scheme, kubeconfig = env.Client, env.Scheme, env.Kubeconfig()
 	controllerCfg, pkiCfg = env.AsController(controlplane.Name), env.AsController("pki")
 	clients := func(cfg *rest.Config) (client.Client, client.Reader) {

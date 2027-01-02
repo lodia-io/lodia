@@ -288,6 +288,7 @@ func (w *internalWorld) expectRefused(want ...string) {
 }
 
 func TestARotationOfAnInternalCAEndsAcrossEachStopOfTheOperator(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		internalPair
 		members int
@@ -318,6 +319,7 @@ func TestARotationOfAnInternalCAEndsAcrossEachStopOfTheOperator(t *testing.T) {
 }
 
 func TestARotationOfEtcdsCAWaitsForAnAPIServerWhoseKubeletIsLate(t *testing.T) {
+	t.Parallel()
 	w := newInternalWorld(t, "internal-late-kubelet", 3)
 	before := secretsOf(t, w.cp)
 	o := newRotation(t, w.cp, "rotate", 0, etcdPair.of)
@@ -328,6 +330,7 @@ func TestARotationOfEtcdsCAWaitsForAnAPIServerWhoseKubeletIsLate(t *testing.T) {
 }
 
 func TestARotationReplacesAnInternalCAWhateverOfItIsLost(t *testing.T) {
+	t.Parallel()
 	type world = *internalWorld
 	lose := func(names ...string) func(world, map[string]*corev1.Secret) {
 		return func(w world, _ map[string]*corev1.Secret) { deleteSecrets(w.t, w.cp, names...) }
@@ -419,6 +422,7 @@ func TestAnOldCopyOfAnInternalCACountsAsLostAfterTheEnd(t *testing.T) {
 }
 
 func TestAnObjectOfAnInternalCASaysWhatHoldsItsEndUp(t *testing.T) {
+	t.Parallel()
 	const (
 		long    = "; if that takes long, the conditions of ControlPlane dev say why"
 		restart = "etcd's members and the API servers restart until they use the new etcd CA alone" + long
@@ -645,6 +649,7 @@ func TestTheRotationIsNotOverWhileAMemberTrustsEtcdsOldCA(t *testing.T) {
 }
 
 func TestAnInternalCAIsReplacedOnceItsOwnerHasDeletedTheEtcd(t *testing.T) {
+	t.Parallel()
 	for _, c := range internalPairs {
 		t.Run(c.ca, func(t *testing.T) {
 			t.Parallel()
