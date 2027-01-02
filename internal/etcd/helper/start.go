@@ -243,6 +243,9 @@ func (h *Helper) goes(v volume, tried *facts) (*launch, error) {
 			return nil, err
 		}
 	}
+	if err := h.begun(); err != nil {
+		return nil, err
+	}
 	if err := h.vacate(v); err != nil {
 		return nil, err
 	}
@@ -363,7 +366,7 @@ const (
 )
 
 type volume struct {
-	// words are those of both notes, and lived says that the claim has one.
+	// words are those of both notes, and lived says that the claim has one without Begun.
 	words []string
 	lived bool
 	// trials are the IDs of the words that have a trial's directory here.
@@ -408,7 +411,7 @@ func (h *Helper) volume() (v volume, page etcdpage.Page) {
 	if err != nil {
 		return unreadable(err)
 	}
-	v.lived, v.words = onClaim != nil, []string{}
+	v.lived, v.words = onClaim != nil && !onClaim.Begun, []string{}
 	for _, n := range []*note{onClaim, inPod} {
 		if n == nil {
 			continue

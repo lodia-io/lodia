@@ -352,6 +352,16 @@ func (h *Helper) note(words []string) error {
 	return n.keep(h.cfg.Own)
 }
 
+// begun marks the claim's note, where there is one.
+func (h *Helper) begun() error {
+	n, err := readNote(h.claim())
+	if n == nil {
+		return err
+	}
+	n.Begun = true
+	return n.keep(h.claim())
+}
+
 // stop ends etcd, after a time of serving on where gently is asked and etcd is ready, and says how it went.
 func (h *Helper) stop(etcd *exec.Cmd, ended <-chan struct{}, gently bool) string {
 	if gently && h.ready() {

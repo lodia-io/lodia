@@ -546,6 +546,110 @@ func TestAWordServesWhereverItsStartWasKilled(t *testing.T) {
 	}
 }
 
+func TestAWordServesWhereverItsStartOverDataThatItGivesUpWasKilled(t *testing.T) {
+	t.Parallel()
+	m := newMember(t)
+	m.born()
+	m.put()
+	m.stop()
+	kept := m.claim + ".kept"
+	copied(t, m.claim, kept)
+	m.say(written(etcdpage.Word{ID: wordB, From: etcdpage.FromEmpty, GiveUp: new(m.cluster(wordA)), Go: true}))
+	for i := range 12 {
+		m.remove(m.claim, filepath.Join(m.cfg.Own, noteFile), m.starts)
+		copied(t, kept, m.claim)
+		m.start()
+		eventually(t, "etcd has started", func() bool { return m.pid() > 0 })
+		time.Sleep(time.Duration(i) * 5 * time.Millisecond)
+		m.signal(syscall.SIGKILL)
+		m.ended()
+
+		m.start()
+		var page etcdpage.Page
+		eventually(t, "the member runs or says why not", func() bool {
+			page = m.page()
+			return page.State == etcdpage.StateRuns && page.Cluster != nil || page.State == etcdpage.StateFailed
+		})
+		if page.State != etcdpage.StateRuns || *page.Cluster != m.cluster(wordB) {
+			t.Errorf("after a kill %d ms into the start the page says %+v, want the cluster %s", 5*i, page, m.cluster(wordB))
+		}
+		m.stop()
+	}
+}
+
+func TestAStartThatBrokeOffWhereAClusterHadLivedIsNoClusterThatHas(t *testing.T) {
+	t.Parallel()
+	over := func(id string, from etcdpage.From) func(*member) etcdpage.Word {
+		return func(m *member) etcdpage.Word {
+			w := etcdpage.Word{ID: id, From: from, GiveUp: new(m.cluster(wordA)), Go: true}
+			if from == etcdpage.FromSnapshot {
+				w.Source = "a/key"
+			}
+			return w
+		}
+	}
+	gaveUp := func(m *member) { m.holds("etcd", wordA) }
+	wasSetAside := func(m *member) { m.holds("etcd.aside", wordA) }
+	database := func(m *member) { m.write("etcd/member/snap/db", "begun") }
+	head := func(m *member) { database(m); m.log(func(*logged) {}) }
+	for _, c := range []struct {
+		name     string
+		had      func(*member)
+		left     func(*member)
+		then     func(*member) etcdpage.Word
+		restored bool
+	}{
+		{"a database, and the same word", gaveUp, database, over(wordC, etcdpage.FromEmpty), false},
+		{"the head of a log, and the same word", gaveUp, head, over(wordC, etcdpage.FromEmpty), false},
+		{"a database, and another word", gaveUp, database, over(wordB, etcdpage.FromEmpty), false},
+		{"a database, and a word for a save", gaveUp, database, over(wordB, etcdpage.FromSnapshot), true},
+		{"a database where data had been set aside before, and the same word", wasSetAside, database, over(wordC, etcdpage.FromEmpty), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m := memberOn(t, "127.0.0.1", sleeps, "")
+			c.had(m)
+			m.notes(m.claim, wordA)
+			m.say(written(over(wordC, etcdpage.FromEmpty)(m)))
+			if h := m.helper(); h.look(soon(t)) == nil {
+				t.Fatalf("the word starts no etcd, and the page says %+v", h.current())
+			}
+			c.left(m)
+			aside := sums(t, filepath.Join(m.claim, "etcd.aside"))
+
+			m.say("")
+			before, h := sums(t, m.claim), m.helper()
+			if l := h.look(soon(t)); l != nil || h.current().State != etcdpage.StateNoData {
+				t.Errorf("without a word etcd is to start with %+v, and the page says %+v, want NoData", l, h.current())
+			}
+			m.unchanged(before)
+
+			then := c.then(m)
+			if c.restored {
+				m.holds("etcd.trial-"+wordB+"/restored", wordB)
+				m.foundB(false)
+			}
+			m.say(written(then))
+			h = m.helper()
+			l := h.look(soon(t))
+			if l == nil || l.trial != nil {
+				t.Fatalf("what is to run is %+v, and the page says %+v, want etcd as the word has it", l, h.current())
+			}
+			m.isGone(filepath.Join(m.claim, "etcd", "member", "snap", "db"))
+			if !c.restored {
+				m.holds("etcd", then.ID)
+			}
+			if _, err := h.follow(l); err != nil {
+				t.Fatal(err)
+			}
+			m.noted(m.claim, wordA, then.ID)
+			if after := sums(t, filepath.Join(m.claim, "etcd.aside")); !maps.Equal(aside, after) {
+				t.Errorf("set aside lay\n%v\nand lies\n%v", aside, after)
+			}
+		})
+	}
+}
+
 func TestWhatIsNoDataIsKeptWhereAClusterHasLived(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

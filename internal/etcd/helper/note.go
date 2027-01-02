@@ -15,12 +15,15 @@ import (
 
 const noteFile = "member.json"
 
-// note lies beside etcd's directory and again in the pod's own, and is written only once there is data.
+// note lies beside etcd's directory and again in the pod's own, and is first written once there is data.
 type note struct {
 	ControlPlane string `json:"controlPlane"`
 	Member       string `json:"member"`
 	// Words are the IDs of the words that the clusters here have come of.
 	Words []string `json:"words"`
+	// Begun stands on the claim from before the helper takes the data there away for a word until a cluster's data is noted again.
+	// What is no data is then the helper's own doing, and not what is left of a cluster that has lived here.
+	Begun bool `json:"begun,omitzero"`
 }
 
 // readNote returns nil where there is none.
@@ -42,7 +45,7 @@ func readNote(dir string) (*note, error) {
 
 // keep makes the note in dir say what n says, and writes nothing where it does.
 func (n note) keep(dir string) error {
-	if there, err := readNote(dir); err == nil && there != nil && there.ControlPlane == n.ControlPlane && there.Member == n.Member && slices.Equal(there.Words, n.Words) {
+	if there, err := readNote(dir); err == nil && there != nil && there.ControlPlane == n.ControlPlane && there.Member == n.Member && there.Begun == n.Begun && slices.Equal(there.Words, n.Words) {
 		return nil
 	}
 	return write(dir, noteFile, n)

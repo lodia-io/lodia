@@ -411,8 +411,8 @@ func (m *member) brokeOff(head bool) {
 func (m *member) noted(dir string, want ...string) {
 	m.t.Helper()
 	n, err := readNote(dir)
-	if err != nil || n == nil || n.ControlPlane != m.cfg.ControlPlane || n.Member != m.name || !slices.Equal(n.Words, want) {
-		m.t.Errorf("%s in %s says %+v, %v, want the words %v", noteFile, dir, n, err, want)
+	if err != nil || n == nil || n.ControlPlane != m.cfg.ControlPlane || n.Member != m.name || n.Begun || !slices.Equal(n.Words, want) {
+		m.t.Errorf("%s in %s says %+v, %v, want the words %v and no start that is under way", noteFile, dir, n, err, want)
 	}
 }
 
