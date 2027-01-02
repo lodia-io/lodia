@@ -17,7 +17,7 @@ What each CA adds is when the last write may come:
 - **The cluster CA:** the servers show the new one's certificates, the tenant has it, and [no node is asked](the-cluster-ca-waits-for-no-node.md).
 - **The client CA:** Lodia and the components show the new one's.
 - **etcd's CA:** every member and the API servers show certificates of the new one, over [two generations](etcds-certificates-are-generations.md).
-- **The front proxy's CA:** its new certificate is written.
+- **The front proxy's CA:** its new certificate is five minutes old.
 - **The request CA:** the grace is over.
   It ends 25 hours after the new one was made at the latest, for nothing that an old one signed is valid then.
 
@@ -42,7 +42,8 @@ A lost CA certifies nobody, so the next one signs later:
 ## Why
 
 - The API server verifies a client's certificate through whatever the client sends behind it ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L154-L163)).
-- Whoever has the front proxy's certificate names any user and groups to the API server ([requestheader.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/authentication/request/headerrequest/requestheader.go#L121-L141)), so its old CA waits for no replica.
+- An API server reads the front proxy's certificate again ([apiserver.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/kube-aggregator/pkg/apiserver/apiserver.go#L304-L318)), and one that starts takes its kubelet's copy ([watch_based_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/util/manager/watch_based_manager.go#L315-L343)).
+  So the old CA waits until every kubelet has it.
 - The controller manager answers a kubelet with the certificate alone ([signer.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/certificates/signer/signer.go#L201-L217)), so a link would not reach the API server.
 - An API server has a changed bundle once the kubelet has updated the mounted file, about a minute later ([secret.md](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/concepts/configuration/secret.md?plain=1#L538-L553), [defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/apis/config/v1beta1/defaults.go#L76-L77)).
 - A kubelet shows its certificate until it expires ([certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L392-L400)), after 30 days at most, and gets no other one while it is refused.

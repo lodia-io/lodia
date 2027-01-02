@@ -69,6 +69,7 @@ A `ControlPlane` and a `DatastoreClass` can [set their own](../guides/components
 
 The containers are `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`, `konnectivity-server`, `konnectivity-gate`, `lodia-signer`, `tunnel`, `audit`, `etcd` and `etcd-backup-restore`.
 The init containers `install`, of the API server and the scheduler, and `wait-secrets`, of the controller manager, always request 10m and 16Mi, with a limit of 128Mi.
+An API server whose konnectivity is older than v0.37.3 has a `wait-secrets`, too.
 That adds nothing to the default requests of their pods.
 Behind a Gateway the limit of `tunnel` also sets how many connections to its hostname each API server takes, strangers' included: 1,600 with the default 1Gi, and 3,200 with 2Gi.
 Once it has them all, the log of `tunnel` says `sessions at their cap`.

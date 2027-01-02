@@ -1062,6 +1062,8 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"coordinated election on the scheduler alone", []func(*testing.T, *unstructured.Unstructured){gates("scheduler", map[string]any{"CoordinatedLeaderElection": true})}, leader},
 		{"coordinated election off on the controller manager alone", []func(*testing.T, *unstructured.Unstructured){gates("controllerManager", map[string]any{"CoordinatedLeaderElection": false})}, elects},
 		{"coordinated election off on the controller manager and kube-apiserver", []func(*testing.T, *unstructured.Unstructured){gates("controllerManager", map[string]any{"CoordinatedLeaderElection": false}), gates("apiServer", map[string]any{"CoordinatedLeaderElection": false})}, ""},
+		{"the scheduler's reading of a new CA off", []func(*testing.T, *unstructured.Unstructured){gates("scheduler", map[string]any{"ClientsAllowCARotation": false})}, "ClientsAllowCARotation must stay on"},
+		{"the scheduler's reading of a new CA on", []func(*testing.T, *unstructured.Unstructured){gates("scheduler", map[string]any{"ClientsAllowCARotation": true})}, ""},
 		{"coordinated election off on the scheduler", []func(*testing.T, *unstructured.Unstructured){gates("scheduler", map[string]any{"CoordinatedLeaderElection": false})}, ""},
 		{"coordinated election on the controller manager and kube-apiserver", []func(*testing.T, *unstructured.Unstructured){gates("controllerManager", map[string]any{"CoordinatedLeaderElection": true}), elected, beta}, ""},
 		{"coordinated election on the controller manager and kube-apiserver without runtime-config", []func(*testing.T, *unstructured.Unstructured){gates("controllerManager", map[string]any{"CoordinatedLeaderElection": true}), elected}, served},

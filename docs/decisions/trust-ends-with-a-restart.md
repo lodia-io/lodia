@@ -28,8 +28,9 @@ Tenant then reports the later of their times in `status.addons.trustTime`, and a
 
 ## Why
 
-- A component reads three of the seven only when it starts.
-  An API server waits for [three bundles of CAs](an-api-server-waits-for-etcd.md) and [its keys](tokens-signed-by-a-sidecar.md), and a controller manager for [its bundle](the-cluster-ca-waits-for-no-node.md#why).
+- A component reads some of the seven only when it starts, and a kubelet can start it on an older copy of each.
+  So a pod waits for every one that it restarts for, as of its time: [an API server](an-api-server-waits-for-etcd.md), [lodia-signer](tokens-signed-by-a-sidecar.md) for the keys, and a controller manager for [its bundle](the-cluster-ca-waits-for-no-node.md#why).
+  An init container waits for a konnectivity-server that reads its certificate [once](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.36.0/cmd/server/app/server.go#L408-L412).
 - The API server loads a changed client CA bundle by itself, and refuses the next request.
   But it checks a certificate only when a request begins ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203)), and a `watch` or an `exec` runs on until the replica that serves it stops.
 - The tenant's extension API servers learn from that ConfigMap whom to trust.

@@ -278,7 +278,7 @@ func TestCARotations(t *testing.T) {
 			holdsTheBundleAlone(ctx, t, k8s, key, person)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the ServiceAccount key is Preparing, and goes on beside the next three", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the ServiceAccount key is Preparing, and goes on beside the next two", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			ofOldKey = loopToken(ctx, t, person)
 			serviceAccountKey = createRotation(ctx, t, k8s, key, "serviceaccount-key", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialServiceAccountKey})
 			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonPreparing, time.Minute)
@@ -347,6 +347,66 @@ func TestCARotations(t *testing.T) {
 					t.Errorf("a kubeconfig from %s the rotation refuses the API server's certificate: %v", name, err)
 				}
 			}
+			return ctx
+		}).
+		Assess("within ten minutes of a restart of the kubelets, which the guide asks for, a running pod goes on with a token of the new ServiceAccount key", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			before = readLoops(ctx, t, "the loop's counts are read before the kubelets are restarted", loops)
+			ofNewKey := loopToken(ctx, t, person)
+			held := func() string {
+				t.Helper()
+				token, err := dockerStdout(ctx, "exec", nodes[1], "sh", "-c", "cat /var/lib/kubelet/pods/"+string(loops[0].pod.UID)+"/volumes/kubernetes.io~projected/*/token")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return token
+			}
+			if signingKey(held()) != signingKey(ofOldKey) {
+				t.Fatal("the loop's pod has no token of the old ServiceAccount key any more, so a restart of its kubelet would prove nothing")
+			}
+			for _, node := range nodes {
+				if _, err := docker(ctx, "exec", node, "systemctl", "restart", "kubelet"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			until(ctx, t, 9*time.Minute, "the loop's pod has a token of the new ServiceAccount key", func(context.Context) error {
+				if signingKey(held()) != signingKey(ofNewKey) {
+					return errors.New("its token is still of the old one")
+				}
+				return nil
+			})
+			t.Log("a program built on client-go reads its token's file again within a minute")
+			time.Sleep(time.Minute)
+			return ctx
+		}).
+		Assess("beside a lost key of etcd's CA, the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: through it and the restart of the kubelets the pod lost no request, the tunnel carries logs, a token of the old key is refused, a watch of every Secret that it opened has ended, and one of the new key is answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			ofNewKey := loopToken(ctx, t, person)
+			stolen := watchUntilItEnds(ctx, t, readsEverySecret(ctx, t, person, ofOldKey))
+			lost = losesASecret(ctx, t, k8s, key, "cakey-etcd")
+			patch := client.MergeFrom(serviceAccountKey.DeepCopy())
+			serviceAccountKey.Spec.GracePeriodSeconds = new(int64)
+			if err := k8s.Patch(ctx, serviceAccountKey, patch); err != nil {
+				t.Fatal(err)
+			}
+			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
+			ended := time.Now()
+			select {
+			case e := <-stolen:
+				t.Logf("the watch opened with a token of the old ServiceAccount key ended at %s", e.at.Format(time.RFC3339Nano))
+			case <-time.After(time.Minute):
+				t.Error("the watch opened with a token of the old ServiceAccount key still runs a minute after the rotation")
+			}
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionFalse)
+			create(ctx, t, k8s, lost)
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionTrue)
+			if err := signsIn(ctx, person, ofOldKey); !apierrors.IsUnauthorized(err) {
+				t.Errorf("after the grace a token of the old ServiceAccount key is answered %v, want 401 Unauthorized", err)
+			}
+			if err := signsIn(ctx, person, ofNewKey); err != nil {
+				t.Errorf("a token of the new ServiceAccount key is answered %v", err)
+			}
+			after, logs := readLoopsPast(ctx, t, ended, loops)
+			checkLoops(t, loops, before, after, logs)
+			logsComeThroughTheTunnel(ctx, t, person, web)
 			return ctx
 		}).
 		Assess("before a rotation of etcd's CA and one of the front proxy's, etcd takes the API servers' certificate, and an API server takes a user's name from who shows that of the front proxy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -425,7 +485,7 @@ func TestCARotations(t *testing.T) {
 			stayedReady(ctx, t, person, nodes[1:], rejoined)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the kubelet signer with no grace has the certificates of both nodes refused within five minutes, while their holder goes on asking for new ones, and goes on beside the next one", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the kubelet signer with no grace has the certificates of both nodes refused within five minutes, while their holder goes on asking for new ones", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			joinAgain(ctx, t, k8s, key, person, nodes[0])
 			kubelets = nil
 			for _, node := range nodes {
@@ -445,33 +505,6 @@ func TestCARotations(t *testing.T) {
 					}
 					return nil
 				})
-			}
-			return ctx
-		}).
-		Assess("beside a lost key of etcd's CA, the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: a token of the old key is refused, a watch of every Secret that it opened has ended, and one of the new key is answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			ofNewKey := loopToken(ctx, t, person)
-			stolen := watchUntilItEnds(ctx, t, readsEverySecret(ctx, t, person, ofOldKey))
-			lost = losesASecret(ctx, t, k8s, key, "cakey-etcd")
-			patch := client.MergeFrom(serviceAccountKey.DeepCopy())
-			serviceAccountKey.Spec.GracePeriodSeconds = new(int64)
-			if err := k8s.Patch(ctx, serviceAccountKey, patch); err != nil {
-				t.Fatal(err)
-			}
-			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
-			select {
-			case e := <-stolen:
-				t.Logf("the watch opened with a token of the old ServiceAccount key ended at %s", e.at.Format(time.RFC3339Nano))
-			case <-time.After(time.Minute):
-				t.Error("the watch opened with a token of the old ServiceAccount key still runs a minute after the rotation")
-			}
-			certificatesRead(ctx, t, k8s, key, metav1.ConditionFalse)
-			create(ctx, t, k8s, lost)
-			certificatesRead(ctx, t, k8s, key, metav1.ConditionTrue)
-			if err := signsIn(ctx, person, ofOldKey); !apierrors.IsUnauthorized(err) {
-				t.Errorf("after the grace a token of the old ServiceAccount key is answered %v, want 401 Unauthorized", err)
-			}
-			if err := signsIn(ctx, person, ofNewKey); err != nil {
-				t.Errorf("a token of the new ServiceAccount key is answered %v", err)
 			}
 			return ctx
 		}).
@@ -672,6 +705,11 @@ func loopToken(ctx context.Context, t *testing.T, access *tenantAccess) string {
 		t.Fatal(err)
 	}
 	return request.Status.Token
+}
+
+func signingKey(token string) string {
+	header, _, _ := strings.Cut(token, ".")
+	return header
 }
 
 func signsIn(ctx context.Context, access *tenantAccess, token string) error {

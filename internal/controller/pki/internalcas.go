@@ -59,13 +59,13 @@ func (r *Part) frontProxyTaken(t *tenant) bool {
 	return t.tenantFollows(t.existing[t.secret(lodiav1alpha1.FrontProxyCASecret)])
 }
 
-// frontProxyGone is at once, since the tenant's copy drops a CA only once every API server has restarted, and had time to read the new pair
-// (docs/decisions/trust-ends-with-a-restart.md).
+// frontProxyGone is once every kubelet has the pair, since an API server starts with whichever its kubelet has.
 func (r *Part) frontProxyGone(t *tenant, rec record) time.Time {
-	if leaf := t.ownCertificate(lodiav1alpha1.FrontProxyClientSecret); leaf == nil || !signedBy(leaf, rec.own.Cert) {
+	const pair = lodiav1alpha1.FrontProxyClientSecret
+	if leaf := t.ownCertificate(pair); leaf == nil || !signedBy(leaf, rec.own.Cert) {
 		return time.Time{}
 	}
-	return t.now
+	return settled(t.existing[t.secret(pair)], r.SignerPropagation)
 }
 
 // record is that of c as it counts, and lost where an old copy lies in its place.

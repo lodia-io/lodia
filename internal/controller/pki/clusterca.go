@@ -15,6 +15,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -214,6 +215,14 @@ func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) e
 	if leaf != kept && (refuses || l.secret == lodiav1alpha1.KonnectivityServerSecret) {
 		annotations = t.restartTime(stored, true)
 	}
+	if slices.Contains(timed, l.secret) {
+		// A pod may ask for the time of a certificate that has been lost since, so one that restarts nobody gets a new time, too.
+		beside := data(stored, volumewatch.TimeFile)
+		if beside == nil || leaf != kept {
+			beside = []byte(rfc3339(t.newTime))
+		}
+		content[volumewatch.TimeFile] = beside
+	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, annotations)
 	return nil
 }
@@ -247,7 +256,7 @@ func (r *Part) clusterWaits(t *tenant) (reason, message string) {
 	if links := left.own.Links; len(links) == maxLinks {
 		next = "; the next rotation cuts off those from before " + rfc3339(made(links[maxLinks-1]).Add(joinWithin))
 	}
-	return lodiav1alpha1.ReasonCompleted, "every node that joined before " + rfc3339(t.now.Add(joinWithin)) + " and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work" + next + ", see " + afterClusterCA
+	return lodiav1alpha1.ReasonCompleted, "every node and kubeconfig from before " + rfc3339(t.now.Add(joinWithin)) + " still trusts the old cluster CA: if its key or a certificate of it leaked, replace them; join commands and MachinePools that pin it fail" + next + ", see " + afterClusterCA
 }
 
 // clusterCut is when whoever trusts only an older CA is refused, and the words for it.
