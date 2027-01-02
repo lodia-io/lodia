@@ -50,6 +50,7 @@ func unchanged(t *testing.T, file *corev1.ConfigMap, what string) {
 }
 
 func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		strip func(*corev1.ConfigMap)
@@ -106,6 +107,7 @@ func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testin
 }
 
 func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMissingOne(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	r := operatorAt(unpaused(), revision)
@@ -173,6 +175,7 @@ func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMis
 }
 
 func TestAScoringStrategyEditedIntoARunningControlPlaneRollsTheSchedulerAloneOnTheFileWithTheDefaultsTheAPIServerWrote(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	before, generations := hashes(t, cp), generationsOf(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {

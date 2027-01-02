@@ -58,6 +58,7 @@ func expectIssuers(t *testing.T, cp *lodiav1alpha1.ControlPlane, template []stri
 }
 
 func TestAnIssuerChangeTakesTwoRolloutsAndKeepsTheIssuerItReplaces(t *testing.T) {
+	t.Parallel()
 	const issuer = "https://issuer.example.com/dev"
 	cp := running(t)
 	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
@@ -112,6 +113,7 @@ func acceptsStoppedIssuer(t *testing.T, r *controlplane.Reconciler, cp *lodiav1a
 }
 
 func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLeaves(t *testing.T) {
+	t.Parallel()
 	const kept = "https://kept.example.com/dev"
 	cp := running(t, withJWT(oidc()))
 	pause(t, cp)
@@ -165,6 +167,7 @@ func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLe
 }
 
 func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atAnyTime)
 	pause(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
@@ -192,6 +195,7 @@ func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
 }
 
 func TestAReleaseBetweenTheTwoStepsIsGrantedAtOnceOnceNoOlderReplicaIsLeft(t *testing.T) {
+	t.Parallel()
 	const issuer = "https://issuer.example.com/dev"
 	cp := running(t)
 	pause(t, cp)
@@ -216,6 +220,7 @@ func TestAReleaseBetweenTheTwoStepsIsGrantedAtOnceOnceNoOlderReplicaIsLeft(t *te
 }
 
 func TestAHeldPassTriesTheIssuersTheGrantRenders(t *testing.T) {
+	t.Parallel()
 	const issuer = "https://issuer.example.com/dev"
 	cp := running(t)
 	pause(t, cp)

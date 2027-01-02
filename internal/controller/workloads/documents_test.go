@@ -230,6 +230,7 @@ func keptBy(t *testing.T, doc *corev1.ConfigMap, finalizer string) {
 }
 
 func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	issuer := discoveryURL + "/" + string(cp.UID)
 	update(t, cp, public)
@@ -262,6 +263,7 @@ func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.
 }
 
 func TestTheNextServiceAccountKeySignsAnHourAfterThePublicDocumentsHoldIt(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "lodia", "files", "policies", "credentialrotations.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -306,6 +308,7 @@ func TestTheNextServiceAccountKeySignsAnHourAfterThePublicDocumentsHoldIt(t *tes
 }
 
 func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	ns := freshDiscoveryNamespace(t)
@@ -385,6 +388,7 @@ func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.
 }
 
 func TestADocumentTheAPIServerCreatedBeforeTheGraceIsWrittenAgain(t *testing.T) {
+	t.Parallel()
 	for name, immutable := range map[string]bool{"one another writer can change": false, "an immutable one": true} {
 		t.Run(name, func(t *testing.T) {
 			cp := running(t)
@@ -416,6 +420,7 @@ func TestADocumentTheAPIServerCreatedBeforeTheGraceIsWrittenAgain(t *testing.T) 
 }
 
 func TestADocumentBeingDeletedIsWrittenAgainOnlyOnceItIsGone(t *testing.T) {
+	t.Parallel()
 	staleList := func(cp *lodiav1alpha1.ControlPlane) client.WithWatch {
 		return interceptor.NewClient(unpaused(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if err := c.List(ctx, list, opts...); err != nil {
@@ -459,6 +464,7 @@ func TestADocumentBeingDeletedIsWrittenAgainOnlyOnceItIsGone(t *testing.T) {
 }
 
 func TestEveryOtherDocumentOfAControlPlaneIsDeleted(t *testing.T) {
+	t.Parallel()
 	cp, r, issuer := published(t)
 	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, discovery.ControlPlaneNamespaceLabel: cp.Namespace, lodiav1alpha1.ControlPlaneUIDLabel: "3f0c2d1e-0000-4000-8000-000000000001"}
 	plant := func() *corev1.ConfigMap {
@@ -526,6 +532,7 @@ func TestEveryOtherDocumentOfAControlPlaneIsDeleted(t *testing.T) {
 }
 
 func TestAHeldPassWritesTheDocumentsAndAPausedTenantNone(t *testing.T) {
+	t.Parallel()
 	t.Run("a held pass", func(t *testing.T) {
 		cp, _, issuer := published(t)
 		deleteDocument(t, documentIn(t, cp, discoveryNamespace))
@@ -619,6 +626,7 @@ func TestTheWritePolicyIsWatchedAndADocumentCreatedBeforeItsGraceIsWrittenAgain(
 }
 
 func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testing.T) {
+	t.Parallel()
 	cp, r, issuer := published(t)
 	g := get(t, cp).Generation
 	deleteDocument(t, documentIn(t, cp, discoveryNamespace))
@@ -684,6 +692,7 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 }
 
 func TestAServiceThatIsRefusedOrGetsNoAnswerKeepsNoDocumentBack(t *testing.T) {
+	t.Parallel()
 	cp, r, issuer := published(t)
 	for name, answer := range map[string]error{
 		"a refused Service":        apierrors.NewForbidden(corev1.Resource("services"), "dev", errors.New("denied by a policy")),
@@ -708,6 +717,7 @@ func TestAServiceThatIsRefusedOrGetsNoAnswerKeepsNoDocumentBack(t *testing.T) {
 }
 
 func TestLostKeysLeaveTheStoredDocuments(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := published(t)
 	stored := documentIn(t, cp, discoveryNamespace)
 	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name))
@@ -718,6 +728,7 @@ func TestLostKeysLeaveTheStoredDocuments(t *testing.T) {
 }
 
 func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	predecessor := metav1.OwnerReference{
@@ -751,6 +762,7 @@ func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
 }
 
 func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing.T) {
+	t.Parallel()
 	cp, r, issuer := published(t)
 	g := get(t, cp).Generation
 	policy, binding := &admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}

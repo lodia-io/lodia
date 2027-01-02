@@ -27,6 +27,7 @@ const heldUntil = "kube-controller-manager is held at 0 replicas until the resto
 var gone = lodiav1alpha1.UIDReference{Name: "prod", UID: "0b6c2f4e-8d1a-4c3e-9f57-2a6e1d0c7b93"}
 
 func TestAHeldRestoreRunsNoControllerManagerAndCountsItAvailable(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	prod := source(t, ns)
 	cp := restoredFrom(t, prod, lodiav1alpha1.RestorePending)
@@ -55,6 +56,7 @@ func TestAHeldRestoreRunsNoControllerManagerAndCountsItAvailable(t *testing.T) {
 }
 
 func TestARestoredControlPlaneWhoseControllerManagerIsHeldGetsAKubernetesVersion(t *testing.T) {
+	t.Parallel()
 	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
 	expectComponents(t, cp, "1/1/1 0/0/0 1/1/1")
 	buildertest.SetAddons(t, k8s, cp, version, revision)
@@ -67,6 +69,7 @@ func TestARestoredControlPlaneWhoseControllerManagerIsHeldGetsAKubernetesVersion
 }
 
 func TestNoDeploymentIsMadeBeforeTheRestoreIsDone(t *testing.T) {
+	t.Parallel()
 	cp := create(t, namespace(t), loadBalancer(), restoring(lodiav1alpha1.RestoreReleased))
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	giveKeys(t, cp)
@@ -90,6 +93,7 @@ func TestNoDeploymentIsMadeBeforeTheRestoreIsDone(t *testing.T) {
 }
 
 func TestTheSourcesDeletionAloneReleasesItsReplacement(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	prod := source(t, ns, "test.lodia.io/keep")
 	cp := restoredFrom(t, prod, lodiav1alpha1.RestoreReleased)
@@ -130,6 +134,7 @@ func TestTheSourcesDeletionAloneReleasesItsReplacement(t *testing.T) {
 }
 
 func TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	prod := source(t, ns)
 	cp := restoredFrom(t, prod, lodiav1alpha1.RestorePending)
@@ -178,6 +183,7 @@ func TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood(t *testin
 }
 
 func TestHighAvailabilityRunsTwoControllerManagersOnceReleased(t *testing.T) {
+	t.Parallel()
 	cp := restored(t, namespace(t), lodiav1alpha1.RestoreReleased, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
 	})
@@ -203,6 +209,7 @@ func TestHighAvailabilityRunsTwoControllerManagersOnceReleased(t *testing.T) {
 }
 
 func TestAnOrphanedControllerManagerReleasesNothing(t *testing.T) {
+	t.Parallel()
 	running := create(t, namespace(t), loadBalancer())
 	setIngress(t, running, corev1.LoadBalancerIngress{IP: lbAddress})
 	inputsReady(t, running)
@@ -227,6 +234,7 @@ func TestAnOrphanedControllerManagerReleasesNothing(t *testing.T) {
 }
 
 func TestAMetReleaseInAWaitCountsTheControllerManagerAtZeroAvailable(t *testing.T) {
+	t.Parallel()
 	cp := restored(t, namespace(t), lodiav1alpha1.RestoreReleased)
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+"AddonsApplied is not True for generation 1")
@@ -243,6 +251,7 @@ func TestAMetReleaseInAWaitCountsTheControllerManagerAtZeroAvailable(t *testing.
 }
 
 func TestAWaitKeepsTheHeldMessage(t *testing.T) {
+	t.Parallel()
 	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
 	unmet := "spec.restoreFrom.release is Pending; AddonsApplied is not True for generation "
 	testenv.Eventually(t, func() error {

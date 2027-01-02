@@ -308,6 +308,7 @@ func (p *etcdProxy) pass(to, from net.Conn) {
 }
 
 func TestAnAPIServerOutlivesASlowEtcdAndNotOneThatIsGone(t *testing.T) {
+	t.Parallel()
 	container := deployment(t, running(t), "kube-apiserver").Spec.Template.Spec.Containers[0]
 	env := testenv.APIServer(t)
 	proxy := newEtcdProxy(t, env.ControlPlane.Etcd.URL.Host)
@@ -368,6 +369,7 @@ func TestAnAPIServerOutlivesASlowEtcdAndNotOneThatIsGone(t *testing.T) {
 }
 
 func TestARealAPIServerLoadsAndReloadsTheRenderedConfiguration(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	first, second := newIssuer(t), newIssuer(t)
 	cp := running(t, withJWT(first.authenticators()))
@@ -438,6 +440,7 @@ func TestARealAPIServerLoadsAndReloadsTheRenderedConfiguration(t *testing.T) {
 }
 
 func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
+	t.Parallel()
 	is := newIssuer(t)
 	cp := running(t, withJWT(is.authenticators()))
 	written := authenticationData(t, cp, is.server.URL)

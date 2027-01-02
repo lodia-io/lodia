@@ -40,6 +40,7 @@ import (
 var updateGolden = flag.Bool("update-golden", false, "write testdata/render from the render instead of comparing with it")
 
 func TestTheRenderIsPinned(t *testing.T) {
+	t.Parallel()
 	images, ok := versions.For("v1.38.1")
 	if !ok {
 		t.Fatal("no images for v1.38.1")
@@ -164,6 +165,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 }
 
 func TestTheRunbookReadsEachSecretFromTheVolumeThatHoldsIt(t *testing.T) {
+	t.Parallel()
 	page, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "runbooks", "ca-key.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +206,7 @@ func TestTheRunbookReadsEachSecretFromTheVolumeThatHoldsIt(t *testing.T) {
 }
 
 func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
@@ -249,6 +252,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 }
 
 func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
@@ -288,6 +292,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 }
 
 func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *testing.T) {
+	t.Parallel()
 	lb := &lodiav1alpha1.LoadBalancerEndpoint{
 		LoadBalancerClass:        "example.com/l4",
 		LoadBalancerSourceRanges: []lodiav1alpha1.CIDR{"203.0.113.0/24", "198.51.100.0/24"},
@@ -345,6 +350,7 @@ func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *test
 }
 
 func TestEveryComponentLeavesALostNodeAfterTenSecondsUnlessThePlacementToleratesItsTaint(t *testing.T) {
+	t.Parallel()
 	soon := func(taint string) corev1.Toleration {
 		return corev1.Toleration{Key: taint, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: new(int64(10))}
 	}
@@ -385,6 +391,7 @@ func TestEveryComponentLeavesALostNodeAfterTenSecondsUnlessThePlacementTolerates
 }
 
 func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy(), Admission: designsAdmission()}}}
 	_, config, err := configMaps(cp)
 	if err != nil {
@@ -423,6 +430,7 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 }
 
 func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	const flag = "--enable-tls-certificate-reload=true"
 	reloads := map[string]map[string]bool{
@@ -454,6 +462,7 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 }
 
 func TestAPodWaitsForEverySecretThatItRestartsForAsOfItsTime(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	for _, minor := range versions.Minors() {
 		latest, _ := versions.Latest(minor)
@@ -499,6 +508,7 @@ func firstWith(pod corev1.PodSpec, secret, at string, asked []string) (container
 }
 
 func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAlone(t *testing.T) {
+	t.Parallel()
 	issued := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
 	stamped := issued.Add(time.Hour)
 	for _, minor := range versions.Minors() {
@@ -519,6 +529,7 @@ func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAlone(t *testin
 }
 
 func TestAServiceAccountKeyThatLeavesRestartsTheAPIServerAlone(t *testing.T) {
+	t.Parallel()
 	issued := time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)
 	left := issued.Add(time.Hour)
 	for _, minor := range versions.Minors() {
@@ -536,6 +547,7 @@ func TestAServiceAccountKeyThatLeavesRestartsTheAPIServerAlone(t *testing.T) {
 }
 
 func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNoKubeconfigFlag(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}
 	written, _, err := configMaps(cp)
 	if err != nil {
@@ -589,6 +601,7 @@ func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNo
 }
 
 func TestTheSchedulersFileWithoutAScoringStrategyIsTheKubeconfigAloneWhateverElseTheSpecSetsOfIt(t *testing.T) {
+	t.Parallel()
 	const want = `{"apiVersion":"kubescheduler.config.k8s.io/v1","kind":"KubeSchedulerConfiguration","clientConnection":{"kubeconfig":"/etc/lodia/kubeconfig/kubeconfig"}}`
 	for name, scheduler := range map[string]*lodiav1alpha1.Scheduler{
 		"no scheduler":       nil,
@@ -612,6 +625,7 @@ func TestTheSchedulersFileWithoutAScoringStrategyIsTheKubeconfigAloneWhateverEls
 }
 
 func TestAnExtraArgumentAddsToAListOfLodiasAndIsPassedOnElse(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
@@ -639,6 +653,7 @@ func TestAnExtraArgumentAddsToAListOfLodiasAndIsPassedOnElse(t *testing.T) {
 }
 
 func TestTheAPIServerReadsTheFileOfItsAdmissionAndEnablesEventRateLimitOnceWithLimits(t *testing.T) {
+	t.Parallel()
 	limits, podSecurity := designsAdmission(), designsAdmission()
 	limits.PodSecurity, podSecurity.EventRateLimit = lodiav1alpha1.PodSecurity{}, lodiav1alpha1.EventRateLimit{}
 	naming := []lodiav1alpha1.Arg{{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("EventRateLimit,AlwaysPullImages"))}}
@@ -683,6 +698,7 @@ func TestTheAPIServerReadsTheFileOfItsAdmissionAndEnablesEventRateLimitOnceWithL
 }
 
 func TestTheControllerManagerSignsForTheLifetimeExtraArgsGivesElseForLodias(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		args []lodiav1alpha1.Arg
 		want string
@@ -713,6 +729,7 @@ func TestTheControllerManagerSignsForTheLifetimeExtraArgsGivesElseForLodias(t *t
 }
 
 func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t *testing.T) {
+	t.Parallel()
 	args := []lodiav1alpha1.Arg{
 		{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("800"))},
 		{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))},
@@ -747,6 +764,7 @@ func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t
 }
 
 func TestOnlyAHighlyAvailableControlPlaneHasAPodDisruptionBudgetForEachComponent(t *testing.T) {
+	t.Parallel()
 	var all []string
 	for _, component := range components {
 		all = append(all, deploymentName("dev", component))
@@ -770,6 +788,7 @@ func TestOnlyAHighlyAvailableControlPlaneHasAPodDisruptionBudgetForEachComponent
 }
 
 func TestAvailabilityIsAReadyReplicaOfEachComponent(t *testing.T) {
+	t.Parallel()
 	deployment := func(component string, replicas, ready int32, timedOut bool) *appsv1.Deployment {
 		d := &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-" + component, Labels: map[string]string{lodiav1alpha1.ComponentLabel: component}, Generation: 2},
@@ -853,6 +872,7 @@ func TestAvailabilityIsAReadyReplicaOfEachComponent(t *testing.T) {
 }
 
 func TestUpdatedCountsAvailableReplicasOfTheCurrentTemplate(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name                                string
 		observed                            bool
@@ -900,6 +920,7 @@ func platformNetwork(blocked ...string) egress.Network {
 }
 
 func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}}}
 	for _, blocked := range [][]string{nil, {"203.0.113.0/24", "2001:db8::/32"}, {"0.0.0.0/0"}, {"0.0.0.0/0", "::/0"}} {
 		network := platformNetwork(blocked...)
@@ -943,6 +964,7 @@ func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 }
 
 func TestNoTwoClustersGiveAPolicyOneName(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	names := etcddruid.PolicyNames(cp.Name)
 	for _, p := range append(networkPolicies(cp, platformNetwork()), copyPolicy(cp, "lodia-system", platformNetwork())) {

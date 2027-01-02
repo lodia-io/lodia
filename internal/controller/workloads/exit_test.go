@@ -23,6 +23,7 @@ import (
 )
 
 func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	component := "kube-scheduler"
@@ -53,6 +54,7 @@ func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 }
 
 func TestANewReplicaThatNeverStartsIsNamedInAPass(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	component := "kube-scheduler"
@@ -72,6 +74,7 @@ func TestANewReplicaThatNeverStartsIsNamedInAPass(t *testing.T) {
 }
 
 func TestARefusedReplicaIsQuotedByAPassThatReadsNoPod(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	const quota = `pods "dev-1" is forbidden: exceeded quota: small, requested: pods=1, used: pods=4, limited: pods=4`
@@ -85,6 +88,7 @@ func TestARefusedReplicaIsQuotedByAPassThatReadsNoPod(t *testing.T) {
 }
 
 func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	component := "kube-scheduler"
@@ -104,6 +108,7 @@ func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
 }
 
 func TestAFailedReadOfPodsWritesTheConditionWithoutTheExit(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	component := "kube-scheduler"
@@ -135,6 +140,7 @@ func TestAFailedReadOfPodsWritesTheConditionWithoutTheExit(t *testing.T) {
 }
 
 func TestAHeldOrWaitingPassNamesANewReplicasExitAndComesBackWithin15s(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, revision string
 		waits          bool
@@ -166,6 +172,7 @@ func TestAHeldOrWaitingPassNamesANewReplicasExitAndComesBackWithin15s(t *testing
 }
 
 func TestTheExitIsReadFromTheOldestReplicaSetOfTheCurrentTemplate(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	component := "kube-scheduler"
@@ -186,6 +193,7 @@ func TestTheExitIsReadFromTheOldestReplicaSetOfTheCurrentTemplate(t *testing.T) 
 }
 
 func TestTheExitOfANewReplicaIsLookedForOnceItsRolloutHasStoodStillFor15s(t *testing.T) {
+	t.Parallel()
 	cp := runningOnNodePort(t)
 	pause(t, cp)
 	var looks atomic.Int32
@@ -234,6 +242,7 @@ func withoutPods(t *testing.T) client.Reader {
 }
 
 func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	result, err := reconcile(t, operatorReading(withoutPods(t), revision), cp)

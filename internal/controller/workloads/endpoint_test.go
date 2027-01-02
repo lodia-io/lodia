@@ -94,6 +94,7 @@ func expectWaitsForWindow(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestAHeldNodePortEndpointThatMovesIsGrantedAtOnceAndRendered(t *testing.T) {
+	t.Parallel()
 	cp := runningOnNodePort(t)
 	before := get(t, cp).Status.Endpoint
 	pause(t, cp)
@@ -107,6 +108,7 @@ func TestAHeldNodePortEndpointThatMovesIsGrantedAtOnceAndRendered(t *testing.T) 
 }
 
 func TestOutsideNodePortModeAMoveKeepsTheAPIServersFlagsAndBringsNoReleaseOutsideTheWindow(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
@@ -124,6 +126,7 @@ func TestOutsideNodePortModeAMoveKeepsTheAPIServersFlagsAndBringsNoReleaseOutsid
 }
 
 func TestAnAPIServerDeploymentMadeAgainAtAMovedEndpointBringsNoReleaseOutsideTheWindow(t *testing.T) {
+	t.Parallel()
 	for name, rolled := range map[string]bool{"as it is made": false, "once it has rolled out": true} {
 		t.Run(name, func(t *testing.T) {
 			cp := runningOnNodePort(t)
@@ -147,6 +150,7 @@ func TestAnAPIServerDeploymentMadeAgainAtAMovedEndpointBringsNoReleaseOutsideThe
 }
 
 func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(t *testing.T) {
+	t.Parallel()
 	cp := runningOnNodePort(t)
 	before := get(t, cp).Status.Endpoint
 	pause(t, cp)
@@ -195,6 +199,7 @@ func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(
 const later = "v0.0.2-test+later"
 
 func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *testing.T) {
+	t.Parallel()
 	cp := runningOnNodePort(t)
 	before := get(t, cp).Status.Endpoint
 	pause(t, cp)

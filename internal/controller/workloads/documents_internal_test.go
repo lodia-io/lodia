@@ -16,6 +16,7 @@ import (
 )
 
 func TestAnEventOfTheWritePolicyEnqueuesTheTenantsWhosePublicIssuerIsWantedOrListed(t *testing.T) {
+	t.Parallel()
 	const url = "https://id.example.com/lodia"
 	wants := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "dev", UID: "a-dev"},
@@ -41,6 +42,7 @@ func TestAnEventOfTheWritePolicyEnqueuesTheTenantsWhosePublicIssuerIsWantedOrLis
 }
 
 func TestPKIIsToldEachIssuerWhoseTokensSomebodyOutsideMayCheck(t *testing.T) {
+	t.Parallel()
 	const url = "https://oidc.example.com"
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "uid-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{ServiceAccount: &lodiav1alpha1.ServiceAccount{Discovery: lodiav1alpha1.ServiceAccountDiscoveryPublic}}}
 	stopped := new(metav1.Now())

@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
@@ -131,6 +132,9 @@ func TestMain(m *testing.M) {
 		CRDDirs:                []string{filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard"), filepath.Join("testdata", "envoy-gateway")},
 		EnforceOwnerReferences: true,
 	})
+	if err := flag.Set("test.parallel", "16"); err != nil {
+		env.Fatal("tests at once", err)
+	}
 	k8s, etcd = env.Client, env.Etcd()
 	if err := k8s.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: discoveryNamespace}}); err != nil {
 		env.Fatal("the discovery namespace", err)
@@ -155,7 +159,7 @@ func TestMain(m *testing.M) {
 	built := buildertest.Builder(managerReads, reader, revision)
 	built.Record = record
 	built.Parts.BackendTrafficPolicy, built.Parts.DiscoveryURL, built.Parts.DiscoveryNamespace = true, discoveryURL, discoveryNamespace
-	if err := built.SetupWithManager(mgr, 1); err != nil {
+	if err := built.SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
 	if err := druidtest.SetupWithManager(mgr, k8s); err != nil {
@@ -195,6 +199,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
 		LoadBalancerClass:        "example.com/lb",
 		LoadBalancerSourceRanges: []lodiav1alpha1.CIDR{"198.51.100.0/24"},
@@ -241,6 +246,7 @@ func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 }
 
 func TestAHostIsPublishedOnTheFirstPassBeforeTheServiceHasAnIngress(t *testing.T) {
+	t.Parallel()
 	for host, want := range map[lodiav1alpha1.EndpointHost]lodiav1alpha1.EndpointStatus{
 		lbAddress: {
 			APIServer:    lodiav1alpha1.HostPort{Host: lbAddress, Port: 443},
@@ -357,6 +363,7 @@ func TestANodePortControlPlanePublishesItsNodePorts(t *testing.T) {
 }
 
 func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer())
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	testenv.Eventually(t, func() error {
@@ -408,6 +415,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 }
 
 func TestOnlyASecretThatIsReadAtAStartRollsItsComponent(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	generations := generationsOf(t, cp)
 
@@ -435,6 +443,7 @@ func TestOnlyASecretThatIsReadAtAStartRollsItsComponent(t *testing.T) {
 }
 
 func TestARenewalOfKonnectivitysCertificateRollsTheAPIServerOnlyWhereItCannotReload(t *testing.T) {
+	t.Parallel()
 	latest136, _ := versions.Latest("1.36")
 	for _, c := range []struct {
 		version, pin string
@@ -479,6 +488,7 @@ func TestARenewalOfKonnectivitysCertificateRollsTheAPIServerOnlyWhereItCannotRel
 }
 
 func TestARenewalOfKonnectivitysCertificateUnderAHoldRollsTheAPIServerAtOnceWhereItCannotReload(t *testing.T) {
+	t.Parallel()
 	for pin, rolls := range map[string]bool{"v0.37.2": true, "v0.37.3": false} {
 		t.Run(pin, func(t *testing.T) {
 			cp := running(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
@@ -542,6 +552,7 @@ func expectSecretTimes(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[lodiav1
 }
 
 func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBackUnderAHold(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	held := operatorAt(unpaused(), next)
@@ -571,6 +582,7 @@ func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBackUnder
 }
 
 func TestAServingCertificateThatIsLostRestartsNobodyAndIsAsNewAsAPodAsksFor(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	var at string
@@ -618,6 +630,7 @@ func TestAServingCertificateThatIsLostRestartsNobodyAndIsAsNewAsAPodAsksFor(t *t
 }
 
 func TestAHeldTenantRestartsForItsSecretsAndTakesNothingElseOfTheRelease(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	before := templatesOf(t, cp)
@@ -644,6 +657,7 @@ func TestAHeldTenantRestartsForItsSecretsAndTakesNothingElseOfTheRelease(t *test
 }
 
 func TestASecretThatOnlyTheRenderAsksForRestartsNobodyBeforeTheRestOfIt(t *testing.T) {
+	t.Parallel()
 	pinned := func(version string) func(*lodiav1alpha1.ControlPlaneSpec) {
 		return func(spec *lodiav1alpha1.ControlPlaneSpec) {
 			spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: version}}
@@ -694,6 +708,7 @@ func TestASecretThatOnlyTheRenderAsksForRestartsNobodyBeforeTheRestOfIt(t *testi
 }
 
 func TestTheSpecIsRendered(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{
 			ExtraArgs:    []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}, {Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("PodSecurity,NodeRestriction"))}},
@@ -751,6 +766,7 @@ func dnsPortsOf(rules []networkingv1.NetworkPolicyEgressRule) []string {
 }
 
 func TestWhatThePlatformSetsUnderNetworkReachesThePoliciesOfATenant(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	blocked := netip.MustParsePrefix("198.51.100.0/24")
@@ -793,6 +809,7 @@ func TestWhatThePlatformSetsUnderNetworkReachesThePoliciesOfATenant(t *testing.T
 }
 
 func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	merged := map[string]bool{"enable-admission-plugins": true, "controllers": true, "api-audiences": true}
 	overridden := map[string]bool{"cluster-signing-duration": true}
@@ -843,6 +860,7 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 }
 
 func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
 	})
@@ -921,6 +939,7 @@ func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testin
 }
 
 func TestNodeToleranceSpreadsByHostnameAlone(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})
@@ -932,6 +951,7 @@ func TestNodeToleranceSpreadsByHostnameAlone(t *testing.T) {
 }
 
 func TestAnOrphanPodDisruptionBudgetIsAdopted(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	orphan := &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev-kube-apiserver", Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}},
@@ -956,6 +976,7 @@ func TestAnOrphanPodDisruptionBudgetIsAdopted(t *testing.T) {
 }
 
 func TestForeignPodDisruptionBudgetsSurviveTheRemovalOfHighAvailability(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})
@@ -1007,6 +1028,7 @@ func TestForeignPodDisruptionBudgetsSurviveTheRemovalOfHighAvailability(t *testi
 }
 
 func TestOrphansUnderLodiasNamesAreAdopted(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}
 	scheduler := map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev", "app.kubernetes.io/name": "kube-scheduler"}
@@ -1058,6 +1080,7 @@ func TestOrphansUnderLodiasNamesAreAdopted(t *testing.T) {
 }
 
 func TestConditionsFromState(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	events, err := k8s.Watch(t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(ns))
 	if err != nil {
@@ -1094,6 +1117,7 @@ func TestConditionsFromState(t *testing.T) {
 }
 
 func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	settle(t, cp)
 	versionsOf := func() map[string]string {
@@ -1111,6 +1135,7 @@ func objectsIn(sent []string) []string {
 }
 
 func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *testing.T) {
+	t.Parallel()
 	const issuer = "https://issuer.example.com/dev"
 	sourceRanges := func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
@@ -1184,6 +1209,7 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 }
 
 func TestAPredecessorsServiceIsNotWrittenOver(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	predecessor := types.UID("5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11")
 	held := &corev1.Service{
@@ -1231,6 +1257,7 @@ func TestAPredecessorsServiceIsNotWrittenOver(t *testing.T) {
 }
 
 func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *testing.T) {
+	t.Parallel()
 	withHost := func(host lodiav1alpha1.EndpointHost) func(*lodiav1alpha1.ControlPlaneSpec) {
 		return func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Endpoint.LoadBalancer.Host = host }
 	}
@@ -1294,6 +1321,7 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 }
 
 func TestOutsideGatewayModeAPassReadsNothingOfTheGatewayAPI(t *testing.T) {
+	t.Parallel()
 	for mode, cp := range map[string]*lodiav1alpha1.ControlPlane{"loadBalancer": running(t), "nodePort": runningOnNodePort(t)} {
 		t.Run(mode, func(t *testing.T) {
 			var requests testenv.Requests
@@ -1314,6 +1342,7 @@ func TestOutsideGatewayModeAPassReadsNothingOfTheGatewayAPI(t *testing.T) {
 }
 
 func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	r := operatorAt(testenv.Overtaken(unpaused()), revision)
@@ -1323,6 +1352,7 @@ func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
 }
 
 func TestAnObjectAnotherControlPlaneKeepsIsLeftAloneAndEveryOtherIsWritten(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	other := types.UID("8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21")
 	pod := map[string]string{"app": "held"}
@@ -1389,6 +1419,7 @@ func TestAnObjectAnotherControlPlaneKeepsIsLeftAloneAndEveryOtherIsWritten(t *te
 }
 
 func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		hook func(*testing.T) testenv.Hook
 		said string
@@ -1425,6 +1456,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 }
 
 func TestANewTenantWaitsForItsEndpointAgainOnceARefusalIsOver(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer())
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
@@ -1457,6 +1489,7 @@ func TestANewTenantWaitsForItsEndpointAgainOnceARefusalIsOver(t *testing.T) {
 }
 
 func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	binding := refuseScheduler(t, ns)
 	cp := create(t, ns, loadBalancer())
@@ -1483,6 +1516,7 @@ func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 }
 
 func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	predecessor := types.UID("3e7b9c14-6a2d-4f80-b5c1-9d0e2a4f6b38")
 	pod := map[string]string{"app": "predecessor"}
@@ -1550,6 +1584,7 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 }
 
 func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
@@ -1591,6 +1626,7 @@ func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
 }
 
 func TestAPassThatCannotReadItsDeploymentsKeepsWhatTheyReported(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	stopCertificates(t, cp)
 	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
@@ -1623,6 +1659,7 @@ func TestAPassThatCannotReadItsDeploymentsKeepsWhatTheyReported(t *testing.T) {
 }
 
 func TestAPassWhoseObjectGetsNoAnswerWritesTheOthersReportsThemAndReturnsTheError(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	taken := get(t, cp).Generation

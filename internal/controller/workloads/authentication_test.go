@@ -91,12 +91,14 @@ func refusesTheFile(t *testing.T, cp *lodiav1alpha1.ControlPlane) error {
 }
 
 func TestAHeldPassCreatesTheAPIServerOnTheStoredEgressFileWhichTheGrantRolls(t *testing.T) {
+	t.Parallel()
 	createdOnTheStoredFile(t, "egress-selector", "egress-selector.yaml", func(file string) string {
 		return file + "# as another release renders it\n"
 	})
 }
 
 func TestAHeldPassCreatesTheAPIServerOnTheStoredAnonymousSectionWhichTheGrantRolls(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(string) string{
 		"another anonymous section":      func(file string) string { return strings.Replace(file, `{"path":"/healthz"},`, "", 1) },
 		"a field that nobody can decode": func(file string) string { return strings.Replace(file, `"jwt":`, `"edited":true,"jwt":`, 1) },
@@ -151,6 +153,7 @@ func createdOnTheStoredFile(t *testing.T, suffix, key string, change func(string
 }
 
 func TestAHeldPassCreatesTheAPIServerOnTheHashOfAFileWithOtherAuthenticators(t *testing.T) {
+	t.Parallel()
 	cp := running(t, withJWT(oidc()))
 	before := hashes(t, cp)["kube-apiserver"]
 	pause(t, cp)
@@ -199,6 +202,7 @@ func expectAuthenticationInvalid(cp *lodiav1alpha1.ControlPlane, generation int6
 }
 
 func TestAJWTEditReloadsAndAnInvalidOneIsNeverWritten(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	hashed, generations := hashes(t, cp), generationsOf(t, cp)
 	unchanged := func(step string) {
@@ -341,6 +345,7 @@ func unserved(signing, wanted string) string {
 }
 
 func TestADiscoveryURLMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *testing.T) {
+	t.Parallel()
 	const first, moved = "https://first.example.com/lodia", "https://oidc.example.com/lodia"
 	cp := running(t)
 	pause(t, cp)
@@ -368,6 +373,7 @@ func TestADiscoveryURLMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *testing.
 }
 
 func TestAHeldPassOrAWaitCountsWhatServesOnceTheIssuerMovesOntoAJWTIssuer(t *testing.T) {
+	t.Parallel()
 	const first, moved = "https://first.example.com/lodia", "https://oidc.example.com/lodia"
 	for name, c := range map[string]struct {
 		stop  func(*testing.T, *lodiav1alpha1.ControlPlane) (end func())
@@ -429,6 +435,7 @@ func TestAHeldPassOrAWaitCountsWhatServesOnceTheIssuerMovesOntoAJWTIssuer(t *tes
 }
 
 func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
+	t.Parallel()
 	const first, moved = "https://first.example.com/lodia", "https://oidc.example.com/lodia"
 	for name, lost := range map[string]bool{
 		"a pass that replaced the file, its status write lost": true,
@@ -497,6 +504,7 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 }
 
 func TestAPassThatCannotReadTheStoredFileStillWritesItsStatusBesideAVersionOutsideTheTable(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -558,6 +566,7 @@ func largeAuthenticators(count int) []lodiav1alpha1.JWTAuthenticator {
 }
 
 func TestAConfigurationWhoseEscapedFilePassesAConfigMapIsRefusedAndTheRestIsWritten(t *testing.T) {
+	t.Parallel()
 	cp := running(t, withJWT(oidc()))
 	taken := get(t, cp).Generation
 	large := largeAuthenticators(3)

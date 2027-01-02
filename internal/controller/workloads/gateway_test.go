@@ -47,6 +47,7 @@ const zone = "gw.example.com"
 var tlsRouteKind = gatewayv1.RouteGroupKind{Group: new(gatewayv1.Group(gatewayv1.GroupName)), Kind: "TLSRoute"}
 
 func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	ns := cp.Namespace
 	expectEndpoint(t, cp, lodiav1alpha1.EndpointStatus{
@@ -79,6 +80,7 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 }
 
 func TestTheAdvertiseAddressAndTheListenersPortArePublished(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns, passthrough("tls", "*."+zone, 8443))
 	cp := createNamed(t, ns, "dev", onGateway(ns, "dev"), func(spec *lodiav1alpha1.ControlPlaneSpec) {
@@ -98,6 +100,7 @@ func TestTheAdvertiseAddressAndTheListenersPortArePublished(t *testing.T) {
 }
 
 func TestEveryListenerCheckIsGatewayUnsupported(t *testing.T) {
+	t.Parallel()
 	terminate := passthrough("tls", "*."+zone, 443)
 	terminate.TLS = &gatewayv1.ListenerTLSConfig{Mode: new(gatewayv1.TLSModeTerminate), CertificateRefs: []gatewayv1.SecretObjectReference{{Name: "serving"}}}
 	http := gatewayv1.Listener{Name: "tls", Port: 443, Protocol: gatewayv1.HTTPProtocolType, Hostname: new(gatewayv1.Hostname("*." + zone))}
@@ -155,6 +158,7 @@ func TestEveryListenerCheckIsGatewayUnsupported(t *testing.T) {
 }
 
 func TestAListenersStatusAloneBringsAPass(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	gw := gatewayOf(t, cp)
 	published := get(t, cp).Status.Endpoint
@@ -170,6 +174,7 @@ func TestAListenersStatusAloneBringsAPass(t *testing.T) {
 }
 
 func TestAGatewayCreatedLaterBringsThePass(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
 	testenv.Eventually(t, func() error {
@@ -202,6 +207,7 @@ func TestAGatewayCreatedLaterBringsThePass(t *testing.T) {
 }
 
 func TestARouteNotAcceptedSaysTheGatewaysReason(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	route := tlsRoute(t, cp.Namespace, "dev-konnectivity")
 	setRouteStatus(t, route, metav1.ConditionTrue, metav1.ConditionFalse, "BackendNotFound", route.Generation)
@@ -245,6 +251,7 @@ func TestARouteNotAcceptedSaysTheGatewaysReason(t *testing.T) {
 }
 
 func TestRoutesWithoutReadyEndpointsAreResolvedWhileTheAPIServerIsUnavailable(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns)
 	cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
@@ -295,6 +302,7 @@ func TestRoutesWithoutReadyEndpointsAreResolvedWhileTheAPIServerIsUnavailable(t 
 }
 
 func TestWithoutTheGatewayAPIServedAGatewayControlPlaneIsUnsupported(t *testing.T) {
+	t.Parallel()
 	pass := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		t.Helper()
 		var left *lodiav1alpha1.ControlPlane
@@ -354,6 +362,7 @@ func TestWithoutTheGatewayAPIServedAGatewayControlPlaneIsUnsupported(t *testing.
 }
 
 func TestAPublishedEndpointStays(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	ns := cp.Namespace
 	published := get(t, cp).Status.Endpoint
@@ -432,6 +441,7 @@ func TestAPublishedEndpointStays(t *testing.T) {
 }
 
 func TestAYoungerControlPlaneDeletesOnlyTheRoutesItControls(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns)
 	a := createNamed(t, ns, "a", onGateway(ns, "same"))
@@ -487,6 +497,7 @@ func TestAYoungerControlPlaneDeletesOnlyTheRoutesItControls(t *testing.T) {
 }
 
 func TestAHolderOnAnotherListenerOfThePort(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns, passthrough("tls", "*."+zone, 443), passthrough("exact", "api.h."+zone, 443))
 	other := namespace(t)
@@ -515,6 +526,7 @@ func TestAHolderOnAnotherListenerOfThePort(t *testing.T) {
 }
 
 func TestARouteEditedAwayFromAHostnameReleasesIt(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns)
 	other := namespace(t)
@@ -537,6 +549,7 @@ func TestARouteEditedAwayFromAHostnameReleasesIt(t *testing.T) {
 }
 
 func TestTwoConcurrentCreationsOfOneHostnameYieldOneRoute(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	a := createNamed(t, ns, "a", onGateway(ns, "race"))
 	b := createNamed(t, ns, "b", onGateway(ns, "race"))
@@ -579,6 +592,7 @@ func TestTwoConcurrentCreationsOfOneHostnameYieldOneRoute(t *testing.T) {
 }
 
 func TestAfterALostWriteTheNextWriteOfItsHostnameFindsItOnTheAPIServer(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns)
 	a := pausedOnGateway(t, namespace(t), "a", onGateway(ns, "lost"))
@@ -663,6 +677,7 @@ func TestAfterALostWriteTheNextWriteOfItsHostnameFindsItOnTheAPIServer(t *testin
 }
 
 func TestARoutesWriteThatHangsHoldsUpNoTenantWithOtherHostnames(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns)
 	a := pausedOnGateway(t, ns, "a", onGateway(ns, "hung"))
@@ -726,6 +741,7 @@ func countingLists(n *atomic.Int32) client.Reader {
 }
 
 func TestAWriteFindsWhoHoldsItsHostnameInTheCacheAloneWhateverItsLag(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	first := createNamed(t, ns, "first", onGateway(ns, "first"))
 	a := createNamed(t, ns, "a", onGateway(ns, "lagging"))
@@ -890,6 +906,7 @@ func expectOneRouteEach(t *testing.T, ns, prefix string) {
 }
 
 func TestAnUnchangedRouteIsNotWritten(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	expectNoRouteWrites(t, cp, "unchanged routes")
 	for _, name := range routeNames(cp) {
@@ -909,6 +926,7 @@ func TestAnUnchangedRouteIsNotWritten(t *testing.T) {
 }
 
 func TestAnEditedRouteIsRepaired(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	want := map[string]*gatewayv1.TLSRoute{}
 	for _, name := range routeNames(cp) {
@@ -956,6 +974,7 @@ func TestAnEditedRouteIsRepaired(t *testing.T) {
 }
 
 func TestARefusedRouteThatIsAcceptedKeepsRoutesReady(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	taken := routesReady(t, cp).ObservedGeneration
 	pause(t, cp)
@@ -975,6 +994,7 @@ func TestARefusedRouteThatIsAcceptedKeepsRoutesReady(t *testing.T) {
 }
 
 func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns)
 	binding := refuse(t, ns, gatewayv1.GroupName, "tlsroutes", "dev-tunnel", newRoute(ns, "dev-tunnel", "tunnel.dev."+zone, ns, "tls"))
@@ -1031,6 +1051,7 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 }
 
 func TestASameHostnameRestoreWaitsForItsSource(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns)
 	prod := sourceOnGateway(t, ns)
@@ -1085,6 +1106,7 @@ func TestASameHostnameRestoreWaitsForItsSource(t *testing.T) {
 }
 
 func TestATransientErrorOfTheRoutesStopsNothingElse(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	pause(t, cp)
 	unavailable := apierrors.NewServiceUnavailable("injected")
@@ -1136,6 +1158,7 @@ func TestATransientErrorOfTheRoutesStopsNothingElse(t *testing.T) {
 }
 
 func TestAPredecessorsRoutesWaitForTheGarbageCollector(t *testing.T) {
+	t.Parallel()
 	ns := namespace(t)
 	createGateway(t, ns)
 	predecessor := metav1.OwnerReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: "5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11", Controller: new(true)}

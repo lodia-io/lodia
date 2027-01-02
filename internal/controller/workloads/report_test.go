@@ -89,6 +89,7 @@ func pause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.T) {
+	t.Parallel()
 	cp := highlyAvailable(t)
 	for _, component := range componentNames {
 		eventuallyDeployment(t, cp, component)

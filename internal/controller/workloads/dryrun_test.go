@@ -50,6 +50,7 @@ func configMapsWebhook(t *testing.T, hook testenv.Hook, ns string, failure admis
 }
 
 func TestTheAPIServerAnswersADryRunAsItDoesTheWriteWhichTheTrialOfAGrantReliesOn(t *testing.T) {
+	t.Parallel()
 	const denial = `admission webhook "` + testenv.Webhook + `" denied the request`
 	t.Run("a ResourceQuota", func(t *testing.T) {
 		ns := namespace(t)

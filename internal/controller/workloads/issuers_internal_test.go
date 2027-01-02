@@ -137,6 +137,7 @@ const (
 )
 
 func TestAChangeOfIssuerTakesTwoRolloutsAndStampsTheIssuerItReplaces(t *testing.T) {
+	t.Parallel()
 	s := newTenant(t)
 	s.expect(sURL, sURL)
 	s.wanted = wURL
@@ -164,6 +165,7 @@ func TestAChangeOfIssuerTakesTwoRolloutsAndStampsTheIssuerItReplaces(t *testing.
 }
 
 func TestTheSecondStepWaitsForEveryOlderReplica(t *testing.T) {
+	t.Parallel()
 	for name, status := range map[string]func(*appsv1.DeploymentStatus, int64){
 		"not observed":             func(s *appsv1.DeploymentStatus, g int64) { s.ObservedGeneration = g - 1 },
 		"an old replica runs":      func(s *appsv1.DeploymentStatus, _ int64) { s.Replicas = 3 },
@@ -191,6 +193,7 @@ func TestTheSecondStepWaitsForEveryOlderReplica(t *testing.T) {
 }
 
 func TestAChangeDuringEachStepDropsNoIssuer(t *testing.T) {
+	t.Parallel()
 	t.Run("during the first", func(t *testing.T) {
 		s := newTenant(t)
 		s.wanted = wURL
@@ -228,6 +231,7 @@ func TestAChangeDuringEachStepDropsNoIssuer(t *testing.T) {
 }
 
 func TestAChangeBackKeepsTheIssuerItBroughtInAsOneThatStopped(t *testing.T) {
+	t.Parallel()
 	t.Run("during the first step", func(t *testing.T) {
 		s := newTenant(t)
 		s.wanted = wURL
@@ -260,6 +264,7 @@ func TestAChangeBackKeepsTheIssuerItBroughtInAsOneThatStopped(t *testing.T) {
 }
 
 func TestAnIssuerChosenAgainLosesItsTimeAndTakesTheSecondStepAlone(t *testing.T) {
+	t.Parallel()
 	s := newTenant(t)
 	s.wanted = wURL
 	s.pass(grantedPass)
@@ -283,6 +288,7 @@ func TestAnIssuerChosenAgainLosesItsTimeAndTakesTheSecondStepAlone(t *testing.T)
 }
 
 func TestALostStatusApplyIsMendedOnTheNextPass(t *testing.T) {
+	t.Parallel()
 	s := newTenant(t)
 	s.wanted = wURL
 	s.pass(lostStatusPass)
@@ -302,6 +308,7 @@ func TestALostStatusApplyIsMendedOnTheNextPass(t *testing.T) {
 }
 
 func TestAPreviousLeadersLateWriteOfAnOlderTemplateIsWrittenAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("before the first step lands", func(t *testing.T) {
 		s := newTenant(t)
 		s.wanted = wURL
@@ -338,6 +345,7 @@ func TestAPreviousLeadersLateWriteOfAnOlderTemplateIsWrittenAgain(t *testing.T) 
 }
 
 func TestADeletedDeploymentIsWrittenAgainFromStatus(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		steps    int
@@ -373,6 +381,7 @@ func TestADeletedDeploymentIsWrittenAgainFromStatus(t *testing.T) {
 }
 
 func TestAHeldPassTakesNoStepPrunesNothingAndStamps(t *testing.T) {
+	t.Parallel()
 	s := newTenant(t)
 	old := lodiav1alpha1.ServiceAccountIssuer{URL: xURL, StoppedSigningTime: new(metav1.NewTime(start.Add(-issuerKept - time.Hour)))}
 	s.status = append(s.status, old)
@@ -395,6 +404,7 @@ func TestAHeldPassTakesNoStepPrunesNothingAndStamps(t *testing.T) {
 }
 
 func TestARefusedWriteChangesNoMembership(t *testing.T) {
+	t.Parallel()
 	s := newTenant(t)
 	s.wanted = wURL
 	s.pass(refusedPass)
@@ -405,6 +415,7 @@ func TestARefusedWriteChangesNoMembership(t *testing.T) {
 }
 
 func TestAReleaseBetweenStepsPrunesWithTheSecond(t *testing.T) {
+	t.Parallel()
 	for _, release := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a release %v", release), func(t *testing.T) {
 			s := newTenant(t)
@@ -432,6 +443,7 @@ func TestAReleaseBetweenStepsPrunesWithTheSecond(t *testing.T) {
 }
 
 func TestAnEntryThatMayLeaveLeavesTheRenderOnlyOnAWriteOfItsOwn(t *testing.T) {
+	t.Parallel()
 	gone := metav1.NewTime(start.Add(-issuerKept))
 	setUp := func(t *testing.T) *tenant {
 		s := newTenant(t)
@@ -503,6 +515,7 @@ func TestAnEntryThatMayLeaveLeavesTheRenderOnlyOnAWriteOfItsOwn(t *testing.T) {
 }
 
 func TestAPruneWhoseStatusApplyIsLostDoesNotBringTheEntryBack(t *testing.T) {
+	t.Parallel()
 	s := newTenant(t)
 	gone := metav1.NewTime(start.Add(-issuerKept))
 	s.status = append(s.status, lodiav1alpha1.ServiceAccountIssuer{URL: xURL, StoppedSigningTime: &gone})
@@ -532,6 +545,7 @@ func fullList(t *testing.T, stopped time.Time) *tenant {
 }
 
 func TestAChangeThatNeedsAnEleventhKeepsTheSigningIssuerUntilAnEntryMayLeave(t *testing.T) {
+	t.Parallel()
 	s := fullList(t, start.Add(-issuerKept+time.Hour))
 	s.wanted = wURL
 	p := s.pass(grantedPass)
@@ -552,6 +566,7 @@ func TestAChangeThatNeedsAnEleventhKeepsTheSigningIssuerUntilAnEntryMayLeave(t *
 }
 
 func TestTheCountTowardTheBoundIsTakenAfterThePrune(t *testing.T) {
+	t.Parallel()
 	s := fullList(t, start.Add(-issuerKept))
 	s.wanted = wURL
 	for _, kind := range []passKind{heldPass, grantedPass} {
@@ -562,6 +577,7 @@ func TestTheCountTowardTheBoundIsTakenAfterThePrune(t *testing.T) {
 }
 
 func TestAJWTAuthenticatorNamingAKeptIssuerRequeuesForItsLeave(t *testing.T) {
+	t.Parallel()
 	s := newTenant(t)
 	stopped := metav1.NewTime(start.Add(-issuerKept + 3*time.Hour))
 	s.status = append(s.status, lodiav1alpha1.ServiceAccountIssuer{URL: xURL, StoppedSigningTime: &stopped})
@@ -592,6 +608,7 @@ func TestAJWTAuthenticatorNamingAKeptIssuerRequeuesForItsLeave(t *testing.T) {
 }
 
 func TestANewControlPlaneSignsWithTheWantedIssuerAtOnce(t *testing.T) {
+	t.Parallel()
 	for wanted, signs := range map[string]string{wURL: wURL, "": defaultURL} {
 		p := planIssuers(issuerInputs{wanted: wanted, unset: defaultURL, revision: running, now: start})
 		if strings.Join(p.render, " ") != signs || len(SteppingIssuers(p.left(nil))) > 0 {
@@ -604,6 +621,7 @@ func TestANewControlPlaneSignsWithTheWantedIssuerAtOnce(t *testing.T) {
 }
 
 func TestStatusFollowsTheTemplateAsThePassLeavesIt(t *testing.T) {
+	t.Parallel()
 	p := planIssuers(issuerInputs{status: []lodiav1alpha1.ServiceAccountIssuer{{URL: sURL}}, stored: apiServerAt([]string{sURL}, running), wanted: wURL, unset: defaultURL, revision: running, now: start})
 	if got := issuersListed(p.left(nil)); got != sURL {
 		t.Errorf("status without a template is %q, want it as read", got)
@@ -614,6 +632,7 @@ func TestStatusFollowsTheTemplateAsThePassLeavesIt(t *testing.T) {
 }
 
 func TestWantedIssuer(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{UID: "3f0c2d1e-0000-4000-8000-000000000001"}, Spec: lodiav1alpha1.ControlPlaneSpec{Networking: lodiav1alpha1.Networking{ClusterDomain: "tenant.example"}}}
 	for _, c := range []struct {
 		sa   *lodiav1alpha1.ServiceAccount
@@ -643,6 +662,7 @@ func publicTenant() *lodiav1alpha1.ControlPlane {
 }
 
 func TestTheNotesNameWhatTheDiscoveryURLDoesNotServe(t *testing.T) {
+	t.Parallel()
 	const (
 		oldURL = "https://old.example.com/lodia"
 		newURL = "https://oidc.example.com/lodia"
@@ -674,6 +694,7 @@ func TestTheNotesNameWhatTheDiscoveryURLDoesNotServe(t *testing.T) {
 }
 
 func TestAFullListThatAlsoMovedItsURLNamesBothDiscoveryUnsupportedFirst(t *testing.T) {
+	t.Parallel()
 	cp := publicTenant()
 	oldURL, newURL := "https://old.example.com", "https://oidc.example.com"
 	s := fullList(t, start.Add(-issuerKept+time.Hour))
@@ -689,6 +710,7 @@ func TestAFullListThatAlsoMovedItsURLNamesBothDiscoveryUnsupportedFirst(t *testi
 }
 
 func TestAnIssuerStepSaysWhatItWaitsFor(t *testing.T) {
+	t.Parallel()
 	cp := publicTenant()
 	cp.Spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: wURL}
 	stored := apiServerAt([]string{wURL, sURL}, running)
@@ -712,6 +734,7 @@ func TestAnIssuerStepSaysWhatItWaitsFor(t *testing.T) {
 }
 
 func TestTheNoteOfJWTAuthenticatorsKeptOutNamesTheIssuerThatKeepsThemOut(t *testing.T) {
+	t.Parallel()
 	cp := publicTenant()
 	cp.Spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: sURL}
 	stored := apiServerAt([]string{sURL}, running)
@@ -728,6 +751,7 @@ func TestTheNoteOfJWTAuthenticatorsKeptOutNamesTheIssuerThatKeepsThemOut(t *test
 }
 
 func TestTheIssuerFlagRepeatsInOrderAndTheAudienceIsFixed(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{Spec: lodiav1alpha1.ControlPlaneSpec{
 		Networking: lodiav1alpha1.Networking{ClusterDomain: "tenant.example", ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}},
 		APIServer:  &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "api-audiences", Value: new(lodiav1alpha1.FlagValue("sts.amazonaws.com,https://kubernetes.default.svc.tenant.example"))}, {Name: issuerFlag, Value: new(lodiav1alpha1.FlagValue("https://hand.example.com"))}}},
@@ -763,6 +787,7 @@ func TestTheIssuerFlagRepeatsInOrderAndTheAudienceIsFixed(t *testing.T) {
 }
 
 func TestTheValidationsAreKeptByTheIssuersAsAList(t *testing.T) {
+	t.Parallel()
 	memory := &Memory{}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	jwt := acceptance()

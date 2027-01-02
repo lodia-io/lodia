@@ -37,6 +37,7 @@ func atLBAddress(spec *lodiav1alpha1.ControlPlaneSpec) {
 }
 
 func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress))
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    lodiav1alpha1.HostPort{Host: lbAddress, Port: 443},
@@ -101,6 +102,7 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 }
 
 func TestALivingTenantTakesTheTrafficPolicyLocalAndLetsGoOfItsHealthCheckPortAfterwards(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	for _, step := range []struct {
 		set, want corev1.ServiceExternalTrafficPolicy
@@ -122,6 +124,7 @@ func TestALivingTenantTakesTheTrafficPolicyLocalAndLetsGoOfItsHealthCheckPortAft
 }
 
 func TestADiscoveredAddressStaysThroughWhatTheLoadBalancerReportsUntilAnotherReplacesIt(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	discovered := func(host string) lodiav1alpha1.EndpointStatus {
 		return lodiav1alpha1.EndpointStatus{
@@ -159,6 +162,7 @@ func TestADiscoveredAddressStaysThroughWhatTheLoadBalancerReportsUntilAnotherRep
 }
 
 func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atLBAddress)
 	testenv.Eventually(t, func() error {
 		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady)
@@ -194,6 +198,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 }
 
 func TestAHeldPassAfterTheServiceIsReleasedReportsItsLoadBalancer(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atLBAddress)
 	testenv.Eventually(t, func() error {
 		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady)
@@ -227,6 +232,7 @@ func TestAHeldPassAfterTheServiceIsReleasedReportsItsLoadBalancer(t *testing.T) 
 }
 
 func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atLBAddress)
 	testenv.Eventually(t, func() error {
 		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady)
@@ -258,6 +264,7 @@ func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T
 }
 
 func TestANodePortEndpointIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Networking = lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"fd00:10:96::/108"}, PodCIDRs: []lodiav1alpha1.CIDR{"fd00:10:244::/56"}}
 	})

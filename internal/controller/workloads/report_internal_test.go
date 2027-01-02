@@ -34,6 +34,7 @@ func deploymentOf(component, image string, replicas int32, status appsv1.Deploym
 }
 
 func TestTheVersionIsTheTagOfTheComponentsOwnImage(t *testing.T) {
+	t.Parallel()
 	images, ok := versions.For("v1.38.1")
 	if !ok {
 		t.Fatal("1.38 is not supported")
@@ -46,6 +47,7 @@ func TestTheVersionIsTheTagOfTheComponentsOwnImage(t *testing.T) {
 }
 
 func TestTheVersionIsOfTheContainerNamedForTheComponent(t *testing.T) {
+	t.Parallel()
 	d := deploymentOf(apiServer, "registry.k8s.io/kube-apiserver:v1.38.1", 1, appsv1.DeploymentStatus{})
 	if got := imageVersion(d, apiServer); got != "v1.38.1" {
 		t.Errorf("the version is %q beside a sidecar at v9.9.9 and an init container at v0.37.0, want v1.38.1", got)
@@ -68,6 +70,7 @@ func progressed(s appsv1.DeploymentStatus, terminating int32, ago time.Duration)
 }
 
 func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
+	t.Parallel()
 	const template = "registry.k8s.io/kube-controller-manager:v1.38.2"
 	previous := lodiav1alpha1.ComponentStatus{
 		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(9)), ReadyReplicas: new(int32(9))},
@@ -141,6 +144,7 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 }
 
 func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		previous lodiav1alpha1.ComponentStatus
@@ -163,6 +167,7 @@ func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.
 }
 
 func TestAReportedRestartStaysWithoutAPodAndIsNeverTakenBack(t *testing.T) {
+	t.Parallel()
 	first, second := reported.Add(-2*time.Hour), reported.Add(-time.Hour)
 	for _, c := range []struct {
 		name                  string
@@ -193,6 +198,7 @@ func TestAReportedRestartStaysWithoutAPodAndIsNeverTakenBack(t *testing.T) {
 }
 
 func TestARestartThatWaitsForAPodPastItsTimeToEndSaysSo(t *testing.T) {
+	t.Parallel()
 	before, asked := reported.Add(-2*time.Hour), reported.Add(-time.Hour)
 	whole := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
 	for _, c := range []struct {
@@ -229,6 +235,7 @@ func TestARestartThatWaitsForAPodPastItsTimeToEndSaysSo(t *testing.T) {
 }
 
 func TestTheOthersRestartForAMemberOnceTheAPIServerHasAtTheVersionTheyFollow(t *testing.T) {
+	t.Parallel()
 	const at, earlier, version = "2026-11-26T11:00:00Z", "2026-11-26T10:00:00Z", "v1.38.1"
 	record := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)}
 	whole := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
@@ -271,6 +278,7 @@ func TestTheOthersRestartForAMemberOnceTheAPIServerHasAtTheVersionTheyFollow(t *
 }
 
 func TestAMembersRestoreIsCompleteOnceNoPodOfAnOlderTemplateIsLeft(t *testing.T) {
+	t.Parallel()
 	const at = "2026-11-26T11:00:00Z"
 	now := time.Date(2026, 11, 26, 11, 5, 0, 0, time.UTC)
 	record := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)}
@@ -315,6 +323,7 @@ func TestAMembersRestoreIsCompleteOnceNoPodOfAnOlderTemplateIsLeft(t *testing.T)
 }
 
 func TestTheEndOfAMembersRestoreIsLaidOverTheRecordThatItIsOfAlone(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
 	first := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.Time{Time: at}}
 	complete, second := first, first
