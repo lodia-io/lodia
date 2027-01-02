@@ -81,7 +81,7 @@ func GCSBefore(t testing.TB, server *url.URL, bucket string) *GCS {
 
 func newGCS(t testing.TB, bucket string, server http.Handler) *GCS {
 	f := &GCS{Bucket: bucket, Page: 1000, Lifetime: time.Hour, Replace: map[string]func(string) string{}, t: t, server: server, tokens: map[string]time.Time{}}
-	f.open(t, f, func(w http.ResponseWriter, operation string, status int, code string) {
+	f.open(t, nil, f, func(w http.ResponseWriter, operation string, status int, code string) {
 		if operation == "Token" {
 			replyJSON(w, status, map[string]string{"error": code, "error_description": "the account " + accountEmail + " gets no token"})
 			return

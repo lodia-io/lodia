@@ -13,7 +13,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -498,9 +497,9 @@ func TestAHandleKeepsTheCredentialsThatItWasMadeWith(t *testing.T) {
 	}
 }
 
-func overTLS(t *testing.T, f *storetest.S3, h2 bool) (objectstore.Location, objectstore.Credentials, *x509.CertPool) {
+func overTLS(t *testing.T, f *storetest.S3, h2 bool, pipes *storetest.Pipes) (objectstore.Location, objectstore.Credentials, *x509.CertPool) {
 	t.Helper()
-	server := httptest.NewUnstartedServer(f)
+	server := storetest.Unstarted(f, pipes)
 	server.EnableHTTP2 = h2
 	server.Config.ConnContext = f.Config.ConnContext
 	server.StartTLS()
@@ -520,7 +519,7 @@ func TestAPartCarriesAChecksumOnlyWhereTheSecretAsksForOne(t *testing.T) {
 				f := storetest.New(t, bucket)
 				l, c := location(f, ownPrefix), secret("")
 				if tls {
-					l, c, _ = overTLS(t, f, false)
+					l, c, _ = overTLS(t, f, false, nil)
 				}
 				if asks != "" {
 					c["requestChecksumCalculation"] = []byte(asks)

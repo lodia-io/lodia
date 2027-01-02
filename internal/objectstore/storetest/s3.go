@@ -109,12 +109,18 @@ const (
 // New starts a store that closes with the test, and lets go of every call that it holds then.
 func New(t testing.TB, bucket string) *S3 {
 	t.Helper()
+	return On(t, bucket, nil)
+}
+
+// On is New behind pipes, or behind a socket where there are none.
+func On(t testing.TB, bucket string, p *Pipes) *S3 {
+	t.Helper()
 	f := &S3{
 		Bucket: bucket, Page: 1000, Now: time.Now,
 		Failing: map[string]Failure{}, Canned: map[string]Canned{}, Replace: map[string]func(string) string{}, Declared: map[string]int{},
 		KeyErrors: map[string]string{}, Sticky: map[string]bool{},
 	}
-	f.open(t, f, func(w http.ResponseWriter, _ string, status int, code string) { Error(w, status, code) })
+	f.open(t, p, f, func(w http.ResponseWriter, _ string, status int, code string) { Error(w, status, code) })
 	return f
 }
 
