@@ -238,6 +238,7 @@ func TestNoEtcdIsMadeForAControlPlaneThatOnlyTheCacheStillShows(t *testing.T) {
 			}
 		}, k8s, nil},
 		{"it is gone", goes, k8s, nil},
+		{"it is paused", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { setPaused(t, cp.Namespace, cp.Name, true) }, k8s, nil},
 		{"another has its name", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			goes(t, cp)
 			create(t, controlPlane(cp.Namespace, cp.Name, cp.Namespace))

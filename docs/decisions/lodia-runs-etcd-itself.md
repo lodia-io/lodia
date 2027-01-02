@@ -48,7 +48,7 @@ Decided 2027-01-01.
 - **Nothing saves a tenant's etcd, and no restore starts:** `BackupReady`, a `Backup` and a `ControlPlane` with `restoreFrom` say so.
 - **A tenant whose volume is lost is down until a person puts the data back.**
 - **To begin empty again, a person pauses the `ControlPlane`,** deletes the StatefulSet and its claims, and ends the pause once they are gone.
-  Over a claim that stands or is going, the next StatefulSet takes up the cluster that it finds.
+  Over a claim that stands, the next StatefulSet takes up the cluster that it finds; over one that is going it begins none.
 - **A change of `lodia-etcd` restarts every etcd,** each [as the release reaches it](release-by-grant.md), since its image is in the pod's template.
   So what that program links is kept small.
 - A StatefulSet rolls nothing itself (`OnDelete`).

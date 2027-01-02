@@ -422,8 +422,9 @@ func (r *Part) render(p *pass) (*appsv1.StatefulSet, error) {
 	return etcd.StatefulSet(in)
 }
 
-// confirm reads cp live before its StatefulSet is made, since the cache can still show a ControlPlane that is being deleted or gone.
-// The claim of such an etcd would stay, and hold up the next ControlPlane of the name (docs/decisions/etcd-data-belongs-to-a-uid.md).
+// confirm reads cp live before its StatefulSet is made, since the cache can still show a ControlPlane that is being deleted or gone, or not yet its pause.
+// The claim of an etcd without its ControlPlane would stay, and hold up the next one of the name (docs/decisions/etcd-data-belongs-to-a-uid.md).
+// Under a pause a person deletes the StatefulSet and its claims, and one made beside a claim that still goes would begin no cluster.
 func (r *Part) confirm(ctx context.Context, p *pass) error {
 	if p.current != nil {
 		return nil
@@ -432,8 +433,8 @@ func (r *Part) confirm(ctx context.Context, p *pass) error {
 	if err := client.IgnoreNotFound(r.Reader.Get(ctx, client.ObjectKeyFromObject(p.cp), live)); err != nil {
 		return fmt.Errorf("read ControlPlane %s: %w", p.cp.Name, err)
 	}
-	if live.UID != p.cp.UID || !live.DeletionTimestamp.IsZero() {
-		return consistency.Locked(apierrors.NewConflict(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), p.cp.Name, errors.New("it is being deleted, or gone")))
+	if live.UID != p.cp.UID || !live.DeletionTimestamp.IsZero() || ptr.Deref(live.Spec.Paused, false) {
+		return consistency.Locked(apierrors.NewConflict(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), p.cp.Name, errors.New("it is paused, being deleted or gone")))
 	}
 	return nil
 }
