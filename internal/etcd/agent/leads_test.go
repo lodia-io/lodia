@@ -410,6 +410,7 @@ func TestAMemberThatLeadsNoLongerWaitsForNoStorageVersion(t *testing.T) {
 func TestBeforeEtcdsSnapshotNamesAStorageVersionNothingIsSaved(t *testing.T) {
 	w, etcd := beside(t, nil)
 	etcd.version = ""
+	w.put(key(fakeCluster, 5, time.Now().Add(-time.Hour), objectstore.CauseScheduled))
 	w.start()
 	w.await("the directory is read", func(p etcdpage.Saves) bool { return p.Read })
 	w.ask("one")
