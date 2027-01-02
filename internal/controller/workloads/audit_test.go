@@ -22,7 +22,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/auditcopy"
@@ -256,7 +255,7 @@ func TestKubeAPIServerRecordsToTheRenderedFileWhatTheCopierCopies(t *testing.T) 
 	done := make(chan error, 1)
 	go func() { done <- auditcopy.New(log, filepath.Join(dir, "position.json"), copied).Run(ctx) }()
 
-	env := &envtest.Environment{UseExistingCluster: new(false)}
+	env := testenv.APIServer(t)
 	api := env.ControlPlane.GetAPIServer()
 	stderr := &syncBuffer{}
 	api.Err = stderr

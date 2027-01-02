@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -16,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -131,25 +129,9 @@ func fakeRestore(mode, data string) int {
 	return 2
 }
 
-var nextPort = func() *atomic.Int32 {
-	var n atomic.Int32
-	n.Store(rand.Int32N(10000))
-	return &n
-}()
-
 func freeURL(t *testing.T) string {
 	t.Helper()
-	for range 100 {
-		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(20000+int(nextPort.Add(1)%10000)))
-		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
-		if err != nil {
-			continue
-		}
-		_ = l.Close()
-		return "http://" + address
-	}
-	t.Fatal("no free port in 20000-29999")
-	return ""
+	return "http://127.0.0.1:" + testetcd.Port(t, "127.0.0.1")
 }
 
 func testProgram(t *testing.T) program {

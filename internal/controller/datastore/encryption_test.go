@@ -755,7 +755,7 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 	}
 	starts := func() (*envtest.Environment, client.Client) {
 		t.Helper()
-		env := &envtest.Environment{UseExistingCluster: new(false)}
+		env := testenv.APIServer(t)
 		env.ControlPlane.GetAPIServer().Configure().Set("etcd-servers", endpoint).Set("encryption-provider-config", file).Set("encryption-provider-config-automatic-reload", "true")
 		cfg, err := env.Start()
 		t.Cleanup(func() { _ = env.Stop() })

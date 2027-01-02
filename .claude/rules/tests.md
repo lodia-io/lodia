@@ -27,7 +27,7 @@ paths:
   So two tests that share a UID would meet what the other left.
 - In a package whose tests run in parallel a new one says `t.Parallel()` and has a namespace of its own.
   It runs alone only where it measures what the whole process shares, such as its allocations.
-- An API server that a test starts beside other tests, and its etcd, get ports below those that the kernel gives out (`ownPort` in `internal/controller/tenant`).
+- An API server that a test starts beside other tests comes from `testenv.APIServer`, with ports of its own (`testetcd.Port`).
   Envtest picks a free one a second before its server takes it, and the server of another test may have it by then and answer envtest's `/healthz`.
 - Whoever waits for silence waits longer than the period of what could break it.
 - The name says what holds, the message says what is wrong, and there is no comment.

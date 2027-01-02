@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,6 +37,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/testetcd"
 )
 
 func Available() bool {
@@ -116,6 +119,19 @@ func (e *Env) StartSecond() *rest.Config {
 		e.Fatal("start the second envtest", err)
 	}
 	return cfg
+}
+
+// APIServer is for a test that starts an API server beside other tests.
+// Envtest would pick a free port a second before its server takes it.
+// The server of another test may have it by then, and answers envtest's /healthz.
+func APIServer(t *testing.T) *envtest.Environment {
+	t.Helper()
+	const host = "127.0.0.1"
+	env := &envtest.Environment{UseExistingCluster: new(false), ControlPlaneStartTimeout: time.Minute}
+	env.ControlPlane.Etcd = &envtest.Etcd{URL: &url.URL{Scheme: "http", Host: net.JoinHostPort(host, testetcd.Port(t, host))}}
+	api := env.ControlPlane.GetAPIServer()
+	api.Address, api.Port = host, testetcd.Port(t, host)
+	return env
 }
 
 func (e *Env) Admin() *rest.Config { return rest.CopyConfig(e.cfg) }

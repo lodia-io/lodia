@@ -20,7 +20,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +35,6 @@ import (
 	apiserverv1beta1 "k8s.io/apiserver/pkg/apis/apiserver/v1beta1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -175,7 +173,7 @@ func startTenantAPIServer(t *testing.T, egress, authentication []byte, issuers .
 	}
 	egressFile := filepath.Join(dir, "egress-selector.yaml")
 	writeAtomically(t, egressFile, data)
-	env := &envtest.Environment{UseExistingCluster: new(false)}
+	env := testenv.APIServer(t)
 	api := env.ControlPlane.GetAPIServer()
 	api.Err = s.log
 	api.Configure().Set("authentication-config", s.file).Set("egress-selector-config-file", egressFile)
@@ -311,15 +309,8 @@ func (p *etcdProxy) pass(to, from net.Conn) {
 
 func TestAnAPIServerOutlivesASlowEtcdAndNotOneThatIsGone(t *testing.T) {
 	container := deployment(t, running(t), "kube-apiserver").Spec.Template.Spec.Containers[0]
-	env := &envtest.Environment{UseExistingCluster: new(false)}
-	port, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	etcd := port.Addr().String()
-	_ = port.Close()
-	env.ControlPlane.Etcd = &envtest.Etcd{URL: &url.URL{Scheme: "http", Host: etcd}}
-	proxy := newEtcdProxy(t, etcd)
+	env := testenv.APIServer(t)
+	proxy := newEtcdProxy(t, env.ControlPlane.Etcd.URL.Host)
 	flags := env.ControlPlane.GetAPIServer().Configure().Set("etcd-servers", "http://"+proxy.Addr().String())
 	for _, arg := range container.Command {
 		if value, ok := strings.CutPrefix(arg, "--etcd-healthcheck-timeout="); ok {

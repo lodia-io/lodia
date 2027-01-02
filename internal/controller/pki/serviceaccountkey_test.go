@@ -23,12 +23,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	clocktesting "k8s.io/utils/clock/testing"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/sakeys"
 	"go.lodia.io/lodia/internal/signer"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 const (
@@ -510,7 +510,7 @@ func TestAServiceAccountKeyRotationUnderATenantAPIServerAcrossEachStop(t *testin
 			t.Error(err)
 		}
 	})
-	env := &envtest.Environment{UseExistingCluster: new(false)}
+	env := testenv.APIServer(t)
 	env.ControlPlane.GetAPIServer().Configure().Disable("service-account-key-file").Disable("service-account-signing-key-file").Set("service-account-signing-endpoint", socket)
 	cfg, err := env.Start()
 	t.Cleanup(func() {

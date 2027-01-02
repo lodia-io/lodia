@@ -30,6 +30,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
@@ -155,7 +156,7 @@ func tenantReading(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Confi
 		}
 		return path
 	}
-	env := &envtest.Environment{UseExistingCluster: new(false)}
+	env := testenv.APIServer(t)
 	api := env.ControlPlane.GetAPIServer()
 	bundle := file("dev-client-ca", lodiav1alpha1.CACertKey)
 	api.Authn = &tenantAuthn{
