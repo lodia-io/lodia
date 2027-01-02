@@ -364,13 +364,77 @@ func TestAMemberThatCannotSetAsideOrDeleteStartsNoEtcd(t *testing.T) {
 			if err := os.Chmod(locked, 0o500); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-			h := m.helper()
+			t.Cleanup(func() {
+				_ = errors.Join(os.Chmod(locked, 0o700), os.Chmod(filepath.Join(m.claim, strings.Replace(c.locked, "etcd/", "etcd.aside/", 1)), 0o700))
+			})
+			etcd := filepath.Join(m.claim, "etcd")
+			whole, h := sums(t, etcd), m.helper()
 			if l, page := h.look(soon(t)), h.current(); l != nil || page.State != etcdpage.StateFailed || !strings.Contains(page.Failed, "permission denied") || page.Waits != "the volume to be writable" {
 				t.Errorf("etcd is to start with %+v, and the page says %+v, want what could not be done", l, page)
 			}
+			if _, err := os.Lstat(etcd); err == nil {
+				if left := sums(t, etcd); !maps.Equal(whole, left) {
+					t.Errorf("of the data\n%v\nlies in its place\n%v\nwant the whole or nothing", whole, left)
+				}
+			}
 			if data, err := ownerOf(filepath.Join(m.claim, "etcd", "member", "wal")); err != nil || (h.current().Cluster == nil) != (data == nil) {
 				t.Errorf("the page says %+v, want the cluster whose data lies there now, which is %+v, %v", h.current(), data, err)
+			}
+		})
+	}
+}
+
+func TestAFullVolumeGetsItsRoomFromWhatAWordTakesAway(t *testing.T) {
+	t.Parallel()
+	const tried = "etcd.trial-" + wordB
+	data := func(m *member) { m.holds("etcd", wordA); m.notes(m.claim, wordA) }
+	wasSetAside := func(m *member) { m.holds("etcd.aside", wordA); m.notes(m.claim, wordA) }
+	older := func(m *member) { m.write("etcd.aside/older", "older") }
+	remains := func(m *member) { m.write("etcd/member/snap/db", "begun") }
+	restored := func(m *member) { m.holds(tried+"/restored", wordB); m.foundB(false) }
+	for _, c := range []struct {
+		name string
+		has  []func(*member)
+		from etcdpage.From
+		file string
+		gone []string
+	}{
+		{"a word to join, and data", []func(*member){data}, etcdpage.FromCluster, noteFile, []string{"etcd", "etcd.aside"}},
+		{"a word to join, and data that was set aside", []func(*member){wasSetAside}, etcdpage.FromCluster, noteFile, []string{"etcd.aside"}},
+		{"empty, and data beside older", []func(*member){data, older}, etcdpage.FromEmpty, noteFile, []string{"etcd", "etcd.aside/older"}},
+		{"a save, and data beside older", []func(*member){data, older, restored}, etcdpage.FromSnapshot, tried + "/" + factsFile, []string{"etcd.aside"}},
+		{"a save, and what is no data", []func(*member){remains, restored}, etcdpage.FromSnapshot, tried + "/" + factsFile, []string{"etcd"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			all := newTenant(t, "127.0.0.1")
+			m := all.member(t, 0, sleeps, "")
+			for _, has := range c.has {
+				has(m)
+			}
+			switch c.from {
+			case etcdpage.FromCluster:
+				all.answer(t, 1, lists(inLog, all.listed(0, another, "", true)))
+				m.say(join("0000000000000008"))
+			case etcdpage.FromSnapshot:
+				m.say(written(etcdpage.Word{ID: wordB, From: c.from, Source: "a/key", GiveUp: new(m.cluster(wordA)), Go: true}))
+			default:
+				m.say(written(etcdpage.Word{ID: wordB, From: c.from, GiveUp: new(m.cluster(wordA)), Go: true}))
+			}
+			noRoom := filepath.Join(m.claim, c.file+".new")
+			if err := os.Mkdir(noRoom, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			h := m.helper()
+			if l, page := h.look(soon(t)), h.current(); l != nil || page.State != etcdpage.StateFailed || !strings.Contains(page.Failed, noRoom) || page.Waits != writable {
+				t.Errorf("etcd is to start with %+v, and the page says %+v, want what could not be written", l, page)
+			}
+			for _, name := range c.gone {
+				m.isGone(filepath.Join(m.claim, name))
+			}
+			m.remove(noRoom)
+			if l := h.look(soon(t)); l == nil || l.trial != nil {
+				t.Errorf("once there is room what is to run is %+v, and the page says %+v, want the member's etcd", l, h.current())
 			}
 		})
 	}

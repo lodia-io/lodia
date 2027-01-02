@@ -21,8 +21,8 @@ type note struct {
 	Member       string `json:"member"`
 	// Words are the IDs of the words that the clusters here have come of.
 	Words []string `json:"words"`
-	// Begun stands on the claim from before the helper takes the data there away for a word until a cluster's data is noted again.
-	// What is no data is then the helper's own doing, and not what is left of a cluster that has lived here.
+	// Begun stands on the claim from before an etcd begins its data for a word until that data is noted.
+	// What is no data is then of a start that broke off, and not what is left of a cluster that has lived here.
 	Begun bool `json:"begun,omitzero"`
 }
 

@@ -236,6 +236,9 @@ func (h *Helper) begin(v volume, page etcdpage.Page, tried *facts) *launch {
 
 func (h *Helper) goes(v volume, tried *facts) (*launch, error) {
 	id := h.seen.word.ID
+	if err := h.clear(v); err != nil {
+		return nil, err
+	}
 	if tried != nil {
 		// From here on a crash leaves a swap that goes through, whatever the word's file says then.
 		tried.Go = true
@@ -243,13 +246,15 @@ func (h *Helper) goes(v volume, tried *facts) (*launch, error) {
 			return nil, err
 		}
 	}
-	if err := h.begun(); err != nil {
-		return nil, err
-	}
-	if err := h.vacate(v); err != nil {
-		return nil, err
+	if v.data != nil {
+		if err := h.setAside(); err != nil {
+			return nil, err
+		}
 	}
 	if tried == nil {
+		if err := h.begun(); err != nil {
+			return nil, err
+		}
 		return &launch{words: append(v.words, id), flags: []string{
 			"--initial-cluster=" + h.name + "=" + h.peer,
 			"--initial-cluster-state=new",
@@ -269,14 +274,15 @@ func (h *Helper) goes(v volume, tried *facts) (*launch, error) {
 	return &launch{flags: []string{existing}, words: v.words, data: data}, nil
 }
 
-// vacate takes etcd's directory from its name: data is set aside, and what is none is deleted.
-func (h *Helper) vacate(v volume) error {
+// clear deletes what go takes away, and comes before every write, since a full volume gets no other room.
+func (h *Helper) clear(v volume) error {
 	if v.data != nil {
-		return h.setAside()
+		return h.remove(asideGoes, h.data+aside)
 	}
 	// A start that broke off before its first entry leaves a database, and with it perhaps the head of a log.
 	// On that head etcd would wait for ever for a leader
 	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/bootstrap.go#L494-L502).
+	// It is deleted in its place, since what lies aside is former data and stays, and the half of what is no data is none.
 	return h.remove("what is no data is deleted", h.data)
 }
 
@@ -302,9 +308,13 @@ func (h *Helper) listed(list *clientv3.MemberListResponse, v volume, page etcdpa
 	}
 	switch {
 	case named && neverRan:
-		err := h.begun()
+		// The record comes after the deletion, since a full volume gets no other room.
+		err := h.setAside()
 		if err == nil {
-			err = errors.Join(h.remove(asideGoes, h.data+aside), h.remove("data is deleted", h.data))
+			err = h.remove(asideGoes, h.data+aside)
+		}
+		if err == nil {
+			err = h.begun()
 		}
 		if err != nil {
 			page.State, page.Failed, page.Waits, page.Cluster = etcdpage.StateFailed, err.Error(), writable, h.cluster()
@@ -343,6 +353,9 @@ const (
 func (h *Helper) setAside() error {
 	if err := h.remove(asideGoes, h.data+aside); err != nil {
 		return err
+	}
+	if _, err := os.Lstat(h.data); errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
 	h.log.Info("data is set aside", "path", h.data+aside)
 	if err := os.Rename(h.data, h.data+aside); err != nil {
