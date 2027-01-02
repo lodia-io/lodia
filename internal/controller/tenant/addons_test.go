@@ -181,7 +181,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		setAddons(t, cp, older)
 		refresh(t, cp)
 
-		made, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), nil)
+		made, err := pass(t, cp, cp.DeepCopy(), dial, nil)
 		if err == nil {
 			t.Fatal("a pass whose apply the tenant refuses succeeded")
 		}
@@ -222,7 +222,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		setAddons(t, cp, older)
 		refresh(t, cp)
 
-		made, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), nil)
+		made, err := pass(t, cp, cp.DeepCopy(), dial, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +259,7 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 	refresh(t, cp)
 
 	injected := errors.New("injected: the API server did not answer")
-	made, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), injected)
+	made, err := pass(t, cp, cp.DeepCopy(), dial, injected)
 	if !errors.Is(err, injected) {
 		t.Fatalf("a pass whose status write fails returned %v, want the write's error", err)
 	}
@@ -270,7 +270,7 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 		t.Errorf("status.addons.version is %s after a failed write, want %s", got, older)
 	}
 
-	if _, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), nil); err != nil {
+	if _, err := pass(t, cp, cp.DeepCopy(), dial, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := storedAddons(t, cp); got != version {

@@ -175,7 +175,7 @@ func TestARestoredControlPlaneWithItsControllerManagerAtZeroStillGetsItsAddons(t
 	sealBackup(t, cp)
 	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	setAPIServerReady(t, cp)
 	setTargetVersion(t, cp, "v1.38.9")
 	setComponents(t, cp, running("v1.38.9"), &reported{version: "v1.38.8"}, running("v1.38.9"))

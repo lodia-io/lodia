@@ -69,13 +69,20 @@ type dialFunc = func(ctx context.Context, network, address string) (net.Conn, er
 var (
 	k8s          client.Client
 	scheme       *runtime.Scheme
-	dial         atomic.Pointer[dialFunc]
 	managerReads *pausedReads
-
-	unreachable dialFunc = func(context.Context, string, string) (net.Conn, error) {
-		return nil, errors.New("connection refused")
-	}
+	dials        sync.Map
 )
+
+func unreachable(context.Context, string, string) (net.Conn, error) {
+	return nil, errors.New("connection refused")
+}
+
+func dial(ctx context.Context, network, address string) (net.Conn, error) {
+	if to, ok := dials.Load(address); ok {
+		return to.(dialFunc)(ctx, network, address)
+	}
+	return unreachable(ctx, network, address)
+}
 
 type pausedReads struct {
 	client.Client
@@ -114,7 +121,6 @@ func TestMain(m *testing.M) {
 	env := testenv.Start(testenv.Options{})
 	k8s, scheme = env.Client, env.Scheme
 	mgr := env.Manager(env.AsController("tenant"), false, operator.DiscoveryConfig{})
-	dial.Store(&unreachable)
 	recorded, err := testenv.Records(mgr, operator.Served{})
 	if err != nil {
 		env.Fatal("records", err)
@@ -130,9 +136,7 @@ func TestMain(m *testing.M) {
 		ApplyPeriod: 2 * time.Second,
 		ExecImage:   execImage,
 		Revision:    revision,
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			return (*dial.Load())(ctx, network, address)
-		},
+		Dial:        dial,
 	}
 	if err := r.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
@@ -335,7 +339,7 @@ func TestAnApplyTheTenantForbidsIsRefused(t *testing.T) {
 		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying, cp.Generation-1),
 	}})
 	refresh(t, cp)
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: *dial.Load()}
+	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: dial}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsForbidden(err) {
 		t.Errorf("a pass whose apply was refused returned %v, want the refusal", err)
 	}
@@ -392,7 +396,7 @@ func TestAnotherOwnersObjectStaysReportedBesideAWorkloadThatCannotBeRead(t *test
 		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, cp.Generation-1),
 	}})
 	refresh(t, cp)
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: *dial.Load()}
+	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: dial}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsForbidden(err) {
 		t.Errorf("a pass whose read of a DaemonSet was refused returned %v, want the refusal", err)
 	}
@@ -445,7 +449,7 @@ func TestAPassTheTenantAnswersReplacesAStoredCause(t *testing.T) {
 	}, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
 	setAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, cp.Generation)
 	refresh(t, cp)
-	if _, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), nil); err == nil {
+	if _, err := pass(t, cp, cp.DeepCopy(), dial, nil); err == nil {
 		t.Fatal("a pass whose apply the tenant refuses succeeded")
 	}
 	refresh(t, cp)
@@ -491,7 +495,7 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	setAPIServerReady(t, cp)
 
 	testenv.Eventually(t, func() error {
@@ -707,7 +711,7 @@ func TestAHeldControllerManagerLeavesTheAddonsToTheRelease(t *testing.T) {
 	sealBackup(t, cp)
 	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	held := func() {
 		t.Helper()
 		refresh(t, cp)
@@ -741,7 +745,7 @@ func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	setAPIServerReady(t, cp)
 	setCoreDNS(t, cp, false)
 	setAPIServerReady(t, cp)
@@ -1015,20 +1019,20 @@ func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
 	before := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
 
-	dial.Store(&unreachable)
+	dials.Delete(addressOf(cp))
 	time.Sleep(5 * time.Second)
 	if after := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); after.Status != before.Status || after.Reason != before.Reason || after.Message != before.Message || after.ObservedGeneration != before.ObservedGeneration {
 		t.Fatalf("passes that could not reach the tenant changed AddonsApplied from %+v to %+v", before, after)
 	}
 
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	setReplicas(t, cp, 3)
 	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
@@ -1047,7 +1051,7 @@ func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
@@ -1088,7 +1092,6 @@ func TestASecretAnotherOwnerKeepsIsNotUsed(t *testing.T) {
 	cp := controlPlane(t, "tenant-predecessor")
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
-	dial.Store(&unreachable)
 	bundle := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-ca-bundle")
 	own := bundle.OwnerReferences
 	bundle.OwnerReferences = []metav1.OwnerReference{{
@@ -1345,7 +1348,7 @@ func servedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, 
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	setAPIServerReady(t, cp)
 	return cp, admin
 }
@@ -1455,9 +1458,14 @@ func dialTo(t *testing.T, host string) dialFunc {
 	}
 }
 
-func setDial(t *testing.T, host string) {
+func addressOf(cp *lodiav1alpha1.ControlPlane) string {
+	return "dev-kube-apiserver." + cp.Namespace + ".svc:443"
+}
+
+func setDial(t *testing.T, cp *lodiav1alpha1.ControlPlane, host string) {
 	t.Helper()
-	dial.Store(new(dialTo(t, host)))
+	dials.Store(addressOf(cp), dialTo(t, host))
+	t.Cleanup(func() { dials.Delete(addressOf(cp)) })
 }
 
 func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.ControlPlane)) *lodiav1alpha1.ControlPlane {
@@ -1465,11 +1473,12 @@ func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.
 	if k8s == nil {
 		t.Skip("KUBEBUILDER_ASSETS is not set; run make test")
 	}
-	if err := k8s.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}); err != nil {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: namespace + "-"}}
+	if err := k8s.Create(t.Context(), ns); err != nil {
 		t.Fatal(err)
 	}
 	cp := &lodiav1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns.Name},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
 			Version:    version,
 			Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}},
