@@ -355,6 +355,10 @@ func (h *Helper) remove(says, dir string) error {
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	// A deletion that outlasts a power loss without the rename before it would leave half of the data in its place.
+	if err := flush(h.claim()); err != nil {
+		return err
+	}
 	h.log.Info(says, "path", dir)
 	if err := os.RemoveAll(dir); err != nil {
 		return err
