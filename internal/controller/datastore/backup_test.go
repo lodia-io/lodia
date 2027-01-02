@@ -175,8 +175,12 @@ func TestABackupWhoseStatusWriteConflictsComesBackWithoutAnError(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	created := createBackup(t, ns, "overtaken")
-	result, err := reconcileBackup(backupReconciler(testenv.Overtaken(k8s)), ns, created.Name)
+	var requests testenv.Requests
+	result, err := reconcileBackup(backupReconciler(requests.Writes(testenv.Overtaken(k8s))), ns, created.Name)
 	wantConflict(t, result, err)
+	if sent := requests.Take(); len(sent) != 2 {
+		t.Errorf("the pass sent %q, want its finalizer and one Ready, which is not written again as a failure", sent)
+	}
 }
 
 func TestAPassFromAStaleBackupTakesNoFinalizerOfAnothers(t *testing.T) {
