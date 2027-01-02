@@ -1020,11 +1020,17 @@ func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
 }
 
 func TestARefusedConnectionIsQuotedWithoutTheStoresAddress(t *testing.T) {
-	stores := [2]*httptest.Server{httptest.NewServer(http.NotFoundHandler()), httptest.NewServer(http.NotFoundHandler())}
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
 	var failures [2]error
-	for i, store := range stores {
-		store.Close()
-		_, failures[i] = objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: store.URL, Bucket: bucket, Prefix: ownPrefix}, secret(""))
+	for i := range failures {
+		holder, err := net.Dial("tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Close() })
+		nobody := "http://" + holder.LocalAddr().String()
+		_, failures[i] = objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: nobody, Bucket: bucket, Prefix: ownPrefix}, secret(""))
 	}
 	if failures[0] == nil || failures[1] == nil || failures[0].Error() == failures[1].Error() {
 		t.Fatalf("got %v and %v, want two failures that name their own address", failures[0], failures[1])
