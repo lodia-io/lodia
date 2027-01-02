@@ -440,6 +440,22 @@ func TestAnObjectThatIsNotWhatWasPutIsTakenBack(t *testing.T) {
 			t.Errorf("got %v, want the doubt that the first try left", err)
 		}
 	})
+	t.Run("once its reader is closed", func(t *testing.T) {
+		r := &closer{Reader: bytes.NewReader(large), closed: make(chan struct{})}
+		h := withoutItsRange(t, storetest.NewGCS(t, bucket), func(request *http.Request) {
+			if request.Method != http.MethodDelete {
+				return
+			}
+			select {
+			case <-r.closed:
+			default:
+				t.Error("the reader is open as the store is asked to delete the object")
+			}
+		})
+		if err := h.Put(t.Context(), savedKey, r); err == nil {
+			t.Error("a part was taken for the whole")
+		}
+	})
 	t.Run("also once the context has ended", func(t *testing.T) {
 		f := storetest.NewGCS(t, bucket)
 		ctx, cancel := context.WithCancel(t.Context())

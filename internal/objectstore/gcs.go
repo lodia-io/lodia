@@ -306,6 +306,7 @@ func (g *gcsStore) put(ctx context.Context, key string, r *source) error {
 	}
 	err = g.failure("objects.insert", err)
 	if object != nil && object.Name == key && object.Generation != 0 {
+		r.letGo()
 		bounded, cancel := takingBack(ctx)
 		defer cancel()
 		id := strconv.FormatInt(object.Generation, 10)
