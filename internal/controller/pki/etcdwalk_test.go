@@ -73,14 +73,14 @@ type etcdWalk struct {
 type etcdStep = walkStep[etcdWalk]
 
 type etcdRunKey struct {
-	CA                                     numberedCA
-	Asked, First, Wait                     bool
-	Gens                                   [walkGenerations]etcdWalkGeneration
-	N, Named                               int8
-	Startable, Runs, Alone, Paired, Behind bool
-	Bundle                                 caNumbers
-	Pair                                   numberedLeaf
-	Ended, ClockBehind, CAs                int8
+	CA                              numberedCA
+	Asked, First, Wait              bool
+	Gens                            [walkGenerations]etcdWalkGeneration
+	N, Named                        int8
+	Startable, Runs, Paired, Behind bool
+	Bundle                          caNumbers
+	Pair                            numberedLeaf
+	Ended, ClockBehind, CAs         int8
 }
 
 type etcdWrite struct {
@@ -163,7 +163,7 @@ func (s etcdWalk) serves(i int) bool {
 
 func (s etcdWalk) runsNamed() bool {
 	for i := range int(s.Size) {
-		if s.Members[i] != s.Named || !s.serves(i) && s.Size > 1 || s.Gens[s.Members[i]].Leaf[0] == s.Ended {
+		if s.Members[i] != s.Named || !s.serves(i) {
 			return false
 		}
 	}
@@ -177,7 +177,7 @@ func (s etcdWalk) restarted() bool {
 func (s etcdWalk) key() etcdRunKey {
 	least := max(s.full(), s.Forgotten)
 	k := etcdRunKey{
-		CA: s.CA, Asked: s.Asked, First: !s.Under, Wait: s.Wait, Named: max(0, s.Named-least+1), Startable: s.startable(), Runs: s.runsNamed(), Alone: s.Size == 1 && s.Away != 0,
+		CA: s.CA, Asked: s.Asked, First: !s.Under, Wait: s.Wait, Named: max(0, s.Named-least+1), Startable: s.startable(), Runs: s.runsNamed(),
 		Paired: !slices.ContainsFunc(s.API[:], func(a etcdWalkAPIServer) bool { return a.Pair != s.Pair }), Behind: !s.restarted(),
 		Bundle: s.Bundle, Pair: s.Pair, Ended: s.Ended, ClockBehind: s.ClockBehind, CAs: s.CAs,
 	}
@@ -189,7 +189,7 @@ func (s etcdWalk) key() etcdRunKey {
 
 func (w *etcdWalker) facts(k etcdRunKey) etcdFacts {
 	f := etcdFacts{
-		members: contract.EtcdMembers{Generation: 1 + int(k.Named), Ready: k.Runs, Stranded: k.Alone},
+		members: contract.EtcdMembers{Generation: 1 + int(k.Named), Ready: k.Runs},
 		bundle:  w.roots(k.Bundle), restarted: !k.Behind,
 	}
 	for i := k.N - 1; i >= 0; i-- {
@@ -219,7 +219,7 @@ func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
 		q = &wish{replace: true}
 	}
 	pair := w.leaf(k.Pair, k.Ended)
-	gone := k.Paired && rec.own != nil && pair != nil && rec.etcdLeaves(f, pair.Cert, now)
+	gone := k.Paired && rec.own != nil && pair != nil && rec.etcdLeaves(f, pair.Cert)
 	rec, err := rec.step(told, q, false, gone, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[k.CAs+1].Cert) || there.has(w.cas[k.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", k.CAs+1)

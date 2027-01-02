@@ -104,17 +104,12 @@ func (rec record) etcdRolls(f etcdFacts, keeps, startable bool, now time.Time) b
 
 // awaits says what the next certificates wait for where MayRoll lets none come.
 func (f etcdFacts) awaits() string {
-	until := "a snapshot reaches the bucket, see BackupReady"
-	if !f.run() {
-		until = "every member is ready, see DatastoreReady"
-	}
-	return "etcd's next certificates wait until " + until + "; the present ones end " + rfc3339(f.newest.ends())
+	return "etcd's next certificates wait until every member is ready, see DatastoreReady; the present ones end " + rfc3339(f.newest.ends())
 }
 
 // etcdLeaves says whether an old CA leaves once every API server shows pair: the members show certificates of the new one, too.
-// The members trust the old one until the generation without it, so it stays as long as that may not come.
-func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate, now time.Time) bool {
-	return pair != nil && signedBy(pair, rec.own.Cert) && f.shown(rec.own.Cert) && f.members.MayRoll(f.newest.number, f.newest.ends(), now)
+func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate) bool {
+	return pair != nil && signedBy(pair, rec.own.Cert) && f.shown(rec.own.Cert)
 }
 
 func (t *tenant) readEtcd(g int) etcdGeneration {
@@ -160,7 +155,7 @@ func (r *Part) etcdTaken(t *tenant) bool { return t.etcdFacts().run() }
 
 func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 	const pair = lodiav1alpha1.APIServerEtcdClientSecret
-	if !rec.etcdLeaves(t.etcdFacts(), t.ownCertificate(pair), t.now) {
+	if !rec.etcdLeaves(t.etcdFacts(), t.ownCertificate(pair)) {
 		return time.Time{}
 	}
 	return settled(t.existing[t.secret(pair)], r.SignerPropagation)
@@ -168,12 +163,8 @@ func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 
 func (t *tenant) etcdLag(rec record) string {
 	f := t.etcdFacts()
-	alone := len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted())
-	switch {
-	case alone && f.restarted:
+	if len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted()) && f.restarted {
 		return ""
-	case !alone && f.run() && f.members.Stranded:
-		return f.awaits()
 	}
 	return "etcd's members and the API servers restart until they use the new etcd CA alone" + t.says()
 }

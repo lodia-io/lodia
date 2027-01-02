@@ -453,16 +453,18 @@ func TestAnObjectOfAnInternalCASaysWhatHoldsItsEndUp(t *testing.T) {
 		internalPair
 		lost       bool
 		held, want string
+		from       int
 		still      int
 	}{
-		{etcdPair, false, membersHeld, restart, 2},
-		{etcdPair, false, apiServersHeld, restart, 1},
-		{etcdPair, true, apiServersHeld, restart, 2},
-		{frontProxyPair, false, apiServersHeld, end, 1},
-		{frontProxyPair, false, copyHeld, end, 1},
-		{frontProxyPair, true, copyHeld, end, 2},
+		{etcdPair, false, membersHeld, restart, 0, 2},
+		{etcdPair, false, membersHeld, restart, 1, 1},
+		{etcdPair, false, apiServersHeld, restart, 0, 1},
+		{etcdPair, true, apiServersHeld, restart, 0, 2},
+		{frontProxyPair, false, apiServersHeld, end, 0, 1},
+		{frontProxyPair, false, copyHeld, end, 0, 1},
+		{frontProxyPair, true, copyHeld, end, 0, 2},
 	} {
-		t.Run(fmt.Sprintf("%s, lost %t, %s", c.ca, c.lost, c.held), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s, lost %t, %s from run %d", c.ca, c.lost, c.held, c.from), func(t *testing.T) {
 			t.Parallel()
 			w := newInternalWorld(t, fmt.Sprintf("internal-held-%d", i), 3)
 			before := secretsOf(t, w.cp)
@@ -470,8 +472,10 @@ func TestAnObjectOfAnInternalCASaysWhatHoldsItsEndUp(t *testing.T) {
 				deleteSecrets(t, w.cp, c.key())
 			}
 			o := newRotation(t, w.cp, "rotate", 0, c.of, replacing)
-			w.held = c.held
 			for p := range 8 {
+				if p == c.from {
+					w.held = c.held
+				}
 				w.pass(p)
 			}
 			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != c.want {
@@ -516,37 +520,6 @@ func TestEtcdsOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *tes
 			t.Errorf("%s after dev-apiserver-etcd-client was written dev-etcd-ca holds %v, want %d CAs", at.after, subjects(bundle), at.want)
 		}
 	}
-}
-
-func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
-	t.Parallel()
-	w := newInternalWorld(t, "internal-bucket-fails", 1)
-	o := newRotation(t, w.cp, "rotate", 0, etcdPair.of)
-	w.pass(0)
-	stamp := restartTimesOf(t, w.cp)["dev-etcd-ca"]
-	for p := 1; p < 7; p++ {
-		etcdRuns(t, w.cp, contract.EtcdMembers{Generation: 2, Ready: p != 4, Stranded: true})
-		w.pass(p)
-		if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != 2 {
-			t.Errorf("run %d while the member may not start again: dev-etcd-ca holds %v, want both CAs", p, subjects(bundle))
-		}
-		if at := restartTimesOf(t, w.cp)["dev-etcd-ca"]; at != stamp {
-			t.Errorf("run %d restarts the API servers for %s, want none", p, at)
-		}
-	}
-	expectGenerations(t, w.cp, 2)
-	if want, message := "etcd's next certificates wait until a snapshot reaches the bucket, see BackupReady; the present ones end "+stampOf(parseTLS(t, secretOf(t, w.cp, "dev-etcd-server-2")).Cert.NotAfter), readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
-		t.Errorf("the object says %q, want %q", message, want)
-	}
-	w.pass(7)
-	if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != 1 {
-		t.Errorf("once the member starts again dev-etcd-ca holds %v, want the new CA alone", subjects(bundle))
-	}
-	if w.named != 3 {
-		t.Errorf("once the member starts again the Etcd names generation %d, want 3", w.named)
-	}
-	w.completes(o, nil)
-	w.expectRefused()
 }
 
 func TestEtcdsOldCAStaysAwayOnceItHasLeft(t *testing.T) {

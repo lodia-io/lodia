@@ -221,8 +221,7 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"the time that the tenant has the cluster CAs from", ofPlain, reportClusterCATaken, true},
 		{"the generation that the Etcd names", ofPlain, members(contract.EtcdMembers{Generation: 1}), true},
 		{"whether every member runs it", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true}), true},
-		{"whether a member that stops would start again", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true, Stranded: true}), true},
-		{"whether there has been an Etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
+		{"whether there has been an etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
 		{"the ServiceAccount issuers", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) {
 			ofPlain.seen.Served = issuers("https://id.example")
 		}, true},

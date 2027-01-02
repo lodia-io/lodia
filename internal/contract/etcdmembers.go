@@ -18,8 +18,6 @@ type EtcdMembers struct {
 	// Generation is the one of the certificates that the etcd names, and Ready says that every member runs it and is ready.
 	Generation int
 	Ready      bool
-	// Stranded says that a member which stops now may not start again.
-	Stranded bool
 }
 
 // Run says whether every member runs the generation, so that none runs an older one.
@@ -29,7 +27,7 @@ func (m EtcdMembers) Run(generation int) bool {
 
 // MayRoll says whether the generation after this one, whose certificates end then, may come now.
 func (m EtcdMembers) MayRoll(generation int, ends, now time.Time) bool {
-	return m.Run(generation) && !m.Stranded || !now.Before(ends)
+	return m.Run(generation) || !now.Before(ends)
 }
 
 // BucketFails says that no snapshot of the tenant's etcd reaches its bucket.
