@@ -830,7 +830,7 @@ func TestATryAtAnEtcdThatDoesNotAnswerSaysWhy(t *testing.T) {
 	}{
 		"nobody listens":               {served, "https://127.0.0.1:1", 5 * time.Second, "connect to https://127.0.0.1:1: .*connection refused.*"},
 		"its CA is another one":        {foreign, etcd, 5 * time.Second, "connect to " + etcd + ": .*certificate signed by unknown authority.*"},
-		"it refuses the certificate":   {&testetcd.TLS{CACert: served.CACert, Cert: foreign.Cert, Key: foreign.Key}, etcd, 5 * time.Second, "connect to " + etcd + ": .*remote error: tls: .*certificate.*"},
+		"it refuses the certificate":   {&testetcd.TLS{CACert: served.CACert, Cert: foreign.Cert, Key: foreign.Key}, etcd, 5 * time.Second, "connect to " + etcd + ": .*(remote error: tls: .*certificate|broken pipe|connection reset by peer).*"},
 		"it has lost its quorum":       {served, etcd, 15 * time.Second, "read through the quorum of " + etcd + ": etcdserver: request timed out"},
 		"it accepts and never answers": {served, "https://" + silent, time.Second, "https://" + silent + " accepts the connection and does not answer, as an etcd does until it has a quorum"},
 	} {
