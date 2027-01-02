@@ -275,13 +275,16 @@ func (h *Helper) count(ctx context.Context, data string, cluster etcdpage.ID, sa
 			// (https://github.com/etcd-io/etcd/blob/v3.7.5/pkg/osutil/interrupt_unix.go#L50-L77).
 			_ = etcd.Process.Signal(syscall.SIGTERM)
 			<-ended
+			if status, _ := etcd.ProcessState.Sys().(syscall.WaitStatus); end != nil && status.Signal() != syscall.SIGTERM {
+				return 0, said.of("the end of the trial's etcd", end)
+			}
 			if got := etcdpage.ID(answer.Header.GetClusterId()); got != cluster {
 				return 0, fmt.Errorf("an etcd of the cluster %s answers, and the word makes %s", got, cluster)
 			}
 			if answer.Count == 0 {
 				return 0, errors.New("the restored database holds no key")
 			}
-			return answer.Count, ctx.Err()
+			return answer.Count, nil
 		}
 		select {
 		case <-ended:

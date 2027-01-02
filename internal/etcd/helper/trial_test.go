@@ -898,21 +898,24 @@ func (m *member) trialAnswers(cluster etcdpage.ID, keys int64) *counts {
 	return answers
 }
 
-func TestATrialsEtcdAnswersForItsClusterAndHasAKey(t *testing.T) {
+func TestATrialsEtcdAnswersForItsClusterHasAKeyAndEndsWell(t *testing.T) {
 	t.Parallel()
 	s := aSave(t)
 	for _, c := range []struct {
 		name  string
+		etcd  string
 		other bool
 		keys  int64
 		says  string
 	}{
-		{"another cluster", true, 5, "an etcd of the cluster 0dff9075b40debe6 answers"},
-		{"no key", false, 0, "the restored database holds no key"},
+		{"another cluster", sleeps, true, 5, "an etcd of the cluster 0dff9075b40debe6 answers"},
+		{"no key", sleeps, false, 0, "the restored database holds no key"},
+		{"an end that it did not come to by the signal", `trap 'echo "{\"level\":\"fatal\",\"msg\":\"failed to commit tx\",\"error\":\"input/output error\"}" >&2; exit 1' TERM
+while :; do sleep 0.05; done`, false, 5, "the end of the trial's etcd: failed to commit tx: input/output error"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			m := memberOn(t, "127.0.0.1", paused+"\n"+sleeps, testetcd.EngineBinary(t))
+			m := memberOn(t, "127.0.0.1", paused+"\n"+c.etcd, testetcd.EngineBinary(t))
 			cluster := m.cluster(wordA)
 			if c.other {
 				cluster = inLog
