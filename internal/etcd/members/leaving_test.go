@@ -183,6 +183,7 @@ func TestALearnerThatIsAddedAfterItsGrowthWasCalledOffIsTakenBackAndJoinsAnew(t 
 	if records := n.records(); len(records.Formed.Joins) != 0 || *n.set().Spec.Replicas != 2 {
 		t.Fatalf("after the growth was called off the record has %+v, with %d replicas", records.Formed.Joins, *n.set().Spec.Replicas)
 	}
+	time.Sleep(longerThanEtcdsHealthInterval)
 	if err := n.adds(2); err != nil {
 		t.Fatal(err)
 	}
