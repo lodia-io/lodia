@@ -119,6 +119,8 @@ type Fault struct {
 	Bytes int
 	// Hold keeps the call until it is closed, or the store is, also when the client has gone: then the store goes on with what it was asked.
 	Hold <-chan struct{}
+	// Held is closed as the hold begins.
+	Held chan<- struct{}
 	// Delay is how long the call waits.
 	Delay time.Duration
 	// Cut closes the connection, and Status and Code are an answer in place of the store's.
@@ -144,13 +146,19 @@ const (
 // New starts a store that closes with the test, and lets go of every call that it holds then.
 func New(t testing.TB, bucket string) *S3 {
 	t.Helper()
+	return On(t, bucket, nil)
+}
+
+// On is New behind pipes, or behind a socket where there are none.
+func On(t testing.TB, bucket string, p *Pipes) *S3 {
+	t.Helper()
 	f := &S3{
 		Bucket: bucket, Page: 1000, Now: time.Now,
 		Failing: map[string]Failure{}, Canned: map[string]Canned{}, Replace: map[string]func(string) string{}, Declared: map[string]int{},
 		KeyErrors: map[string]string{}, Sticky: map[string]bool{},
 		faults: map[string][]Fault{}, closed: make(chan struct{}),
 	}
-	f.Server = httptest.NewUnstartedServer(f)
+	f.Server = Unstarted(f, p)
 	f.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		if secured, ok := c.(*tls.Conn); ok {
 			c = secured.NetConn()
@@ -366,13 +374,18 @@ func (f *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		in = &slow{Reader: in, rate: fault.Rate}
 	}
 	var body bytes.Buffer
+	var cut error
 	if !fault.Answer {
-		_, _ = io.CopyN(&body, in, int64(fault.Bytes))
+		// A body that broke off says so once, and to who reads on it ends like a whole one
+		// (https://github.com/golang/go/blob/go1.27.5/src/net/http/transfer.go#L860-L887).
+		if _, cut = io.CopyN(&body, in, int64(fault.Bytes)); errors.Is(cut, io.EOF) {
+			cut = nil
+		}
 		if f.befall(w, fault) {
 			return
 		}
 	}
-	if _, err := io.Copy(&body, in); err != nil {
+	if _, err := io.Copy(&body, in); err != nil || cut != nil {
 		Error(w, http.StatusBadRequest, "IncompleteBody")
 		return
 	}
@@ -407,6 +420,9 @@ func (f *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // befall says whether the fault took the place of what is left of the call.
 func (f *S3) befall(w http.ResponseWriter, fault Fault) bool {
 	if fault.Hold != nil {
+		if fault.Held != nil {
+			close(fault.Held)
+		}
 		select {
 		case <-fault.Hold:
 		case <-f.closed:

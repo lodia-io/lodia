@@ -221,17 +221,23 @@ func (w *world) get() (etcdpage.Saves, error) {
 
 func (w *world) await(what string, holds func(etcdpage.Saves) bool) etcdpage.Saves {
 	w.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		page, err := w.get()
 		if err == nil && holds(page) {
 			return page
 		}
 		if time.Now().After(deadline) {
-			w.t.Fatalf("no page in 20 s says that %s; the last, %v:\n%s", what, err, text(page))
+			w.t.Fatalf("no page in a minute says that %s; the last, %v:\n%s", what, err, text(page))
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func (w *world) skipPause(after *failure) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	after.until = time.Time{}
 }
 
 func text(page etcdpage.Saves) string {

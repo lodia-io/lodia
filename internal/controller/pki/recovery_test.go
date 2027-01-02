@@ -434,16 +434,28 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 	}
 }
 
-func TestAClusterCABundlePutBackWithoutATimeGetsOneWhileItsKeyIsLost(t *testing.T) {
+func TestWhatIsPutBackWithoutATimeGetsOneWhileTheKeyOfTheClusterCAIsLost(t *testing.T) {
 	cp, r, clock := clusterTenant(t, "cluster-bundle-back")
-	copied := secretOf(t, cp, "dev-ca-bundle").Data[lodiav1alpha1.CACertKey]
-	deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle")
+	copied, shown := secretOf(t, cp, "dev-ca-bundle").Data[lodiav1alpha1.CACertKey], secretOf(t, cp, "dev-apiserver-serving")
+	deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle", "dev-apiserver-serving")
 	pass(t, r, clock, cp)
+	asked := string(shown.Data[volumewatch.TimeFile])
+	delete(shown.Data, volumewatch.TimeFile)
 	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-ca-bundle"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: copied}})
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-apiserver-serving"}, Type: shown.Type, Data: shown.Data})
 	pass(t, r, clock, cp)
+	serving := secretOf(t, cp, "dev-apiserver-serving")
+	if at := string(serving.Data[volumewatch.TimeFile]); at < asked || !bytes.Equal(serving.Data[lodiav1alpha1.TLSCertKey], shown.Data[lodiav1alpha1.TLSCertKey]) {
+		t.Errorf("the serving certificate has the time %q beside it, and an API server waits for %s", at, asked)
+	}
 	bundle := secretOf(t, cp, "dev-ca-bundle")
 	if at := bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation]; at == "" || string(bundle.Data[volumewatch.TimeFile]) != at || !bytes.Equal(bundle.Data[lodiav1alpha1.CACertKey], copied) {
 		t.Errorf("the bundle has the time %q beside %q, for which a controller manager waits", bundle.Annotations[lodiav1alpha1.RestartTimeAnnotation], bundle.Data)
+	}
+	clock.SetTime(clock.Now().Add(time.Hour))
+	reconcileOnce(t, r, cp)
+	if again := secretOf(t, cp, "dev-apiserver-serving"); again.ResourceVersion != serving.ResourceVersion {
+		t.Errorf("an hour later the serving certificate has the time %q beside it, want that of before, %q", again.Data[volumewatch.TimeFile], serving.Data[volumewatch.TimeFile])
 	}
 }
 

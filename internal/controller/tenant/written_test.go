@@ -77,6 +77,7 @@ func tenantIn(t *testing.T, namespace string, mode endpointMode) (*lodiav1alpha1
 }
 
 func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		namespace string
 		mode      endpointMode
@@ -86,6 +87,7 @@ func TestATenantThatHasEverythingIsSentNoWriteInAnyMode(t *testing.T) {
 		{"tenant-rests-tunnel", tunnelWithAgentDeployment},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
+			t.Parallel()
 			cp, admin, r := tenantIn(t, c.namespace, c.mode)
 			refuseOperator(t, admin)
 			for name, r := range map[string]*tenant.Reconciler{"the operator that wrote it": r, "a new one": restarted(t, admin)} {

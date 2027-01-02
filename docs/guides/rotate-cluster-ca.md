@@ -7,7 +7,7 @@ description: "Replace the cluster CA of a hosted Kubernetes cluster after its ke
 The cluster CA proves the API server to the nodes and to every kubeconfig.
 Whoever has its key can pass for the API server, and run commands in every pod.
 
-Rotate it when that key has leaked.
+Rotate it when that key has leaked, or a certificate of this CA, such as `<cluster>-apiserver-serving`.
 If somebody may have used it, [that is not enough](rotate-credentials.md#if-it-may-have-been-used).
 If the key is lost, start with [the runbook](../runbooks/ca-key.md#cakey-cluster).
 
@@ -28,14 +28,13 @@ kubectl -n team-a wait credentialrotation/prod-eu-cluster-ca-2026-12 --for=condi
 ```
 
 It takes some 20 minutes, and nobody is cut off but [who has followed none of the four before it](#after-several-rotations).
-Nodes, pods and kubeconfigs go on with the old CA, which leads them to the new one.
 
 Then [copy the CA keys](../operate/ca-keys.md) again.
 
 ## After the rotation
 
 If nothing leaked, only 3 is left.
-If the key leaked, whoever still trusts the old CA can still be deceived, so replace:
+Otherwise whoever still trusts the old CA can still be deceived, so replace:
 
 1. **Every kubeconfig from before it**, also those that CI or a dashboard holds.
    Begin with these: with an old one, `kubeadm` prints a join command that joins nothing.
@@ -95,7 +94,7 @@ for ip in $(kubectl --kubeconfig prod-eu.kubeconfig get nodes \
 done
 ```
 
-An address with nothing behind it did not answer.
+An address with nothing behind it did not answer, or takes TLS 1.3 alone: ask again without `-tls1_2`, by OpenSSL and not macOS's own `openssl`.
 `kubectl port-forward` to port 10250 of a pod in that node's own network, such as its `kube-proxy`, leads there all the same.
 
 This is the new one:

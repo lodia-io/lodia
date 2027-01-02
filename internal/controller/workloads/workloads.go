@@ -381,7 +381,7 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, open
 		return waiting(lodiav1alpha1.ReasonWaitingForTarget, in.target)
 	case in.certificates == nil:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the certificates of this ControlPlane could not be checked: "+apistatus.Failure(in.unread))
-	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Generation != cp.Generation:
+	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Certificates.ObservedGeneration != cp.Generation:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionCertificatesReady, cp.Generation))
 	case !open:
 		return waiting(lodiav1alpha1.ReasonWaitingForDatastore, "etcd has not served yet, or its restore is not complete; see "+lodiav1alpha1.ConditionDatastoreReady)
@@ -399,6 +399,20 @@ func (in *inputs) restartTimes() map[string]time.Time {
 		for _, s := range secrets {
 			if at := in.certificates.RestartTimes[s]; at.After(out[component]) {
 				out[component] = at
+			}
+		}
+	}
+	return out
+}
+
+// secretTimes are the times of the Secrets, and for a serving certificate without one the time that the pods ask for.
+// One that was lost comes back without its time, since nobody restarts for it, and another annotation would restart them all.
+func (in *inputs) secretTimes() map[lodiav1alpha1.Secret]time.Time {
+	out := maps.Clone(in.certificates.RestartTimes)
+	if d := in.deployments[apiServer]; d != nil && out[lodiav1alpha1.APIServerServingSecret].IsZero() {
+		for asked := range strings.SplitSeq(d.Spec.Template.Annotations[secretTimesAnnotation], ",") {
+			if at, ok := strings.CutPrefix(asked, "tls-cert-file="); ok {
+				out[lodiav1alpha1.APIServerServingSecret], _ = time.Parse(time.RFC3339, at)
 			}
 		}
 	}
@@ -520,7 +534,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		hashes:       restartHashes(cp.Name, files.hashed),
 		restarts:     restarts(cp, in.deployments, in.issuers.now),
 		restartTimes: in.restartTimes(),
-		secretTimes:  in.certificates.RestartTimes,
+		secretTimes:  in.secretTimes(),
 		defaults:     p.Resources,
 		issuers:      plan.render,
 		held:         !released,
@@ -1424,11 +1438,24 @@ func repairing(render *appsv1.Deployment, unusable []string) func(client.Object)
 				values[a] = v
 			}
 		}
+		// Which Secrets the pods ask for is a part of the render, and alone it restarts nobody before the rest of that goes out.
+		if values[lodiav1alpha1.RestartTimeAnnotation] == "" && sameTimes(render.Spec.Template.Annotations[secretTimesAnnotation], template.Annotations[secretTimesAnnotation]) {
+			delete(values, secretTimesAnnotation)
+		}
 		if len(values) == 0 {
 			return nil, nil
 		}
 		return json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": values}}}})
 	}
+}
+
+// sameTimes says that next asks for no Secret of asked as of another time.
+func sameTimes(next, asked string) bool {
+	before := strings.Split(asked, ",")
+	return !slices.ContainsFunc(strings.Split(next, ","), func(each string) bool {
+		flag, _, _ := strings.Cut(each, "=")
+		return !slices.Contains(before, each) && strings.Contains(","+asked, ","+flag+"=")
+	})
 }
 
 func newCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {

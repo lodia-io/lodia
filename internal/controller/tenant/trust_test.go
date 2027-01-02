@@ -125,6 +125,7 @@ func stranger(t *testing.T, name string) *x509.Certificate {
 }
 
 func TestTheTenantsOwnCopiesEndHoldingTheBundlesAlone(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-trust-end")
 	pass := func() {
 		t.Helper()
@@ -186,6 +187,7 @@ func TestTheTenantsOwnCopiesEndHoldingTheBundlesAlone(t *testing.T) {
 }
 
 func TestARefusedLookIsMadeAgainUntilItPassesAndTheAddonsGoOn(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-trust-refused")
 	_, stamp, bundle := bundleOf(t, cp)
 	old := stranger(t, "client-ca@0")
@@ -213,6 +215,7 @@ func TestARefusedLookIsMadeAgainUntilItPassesAndTheAddonsGoOn(t *testing.T) {
 }
 
 func TestABundleThatIsGoneStopsTheLookAndNothingElse(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-trust-no-bundle")
 	s, stamp, bundle := bundleOf(t, cp)
 	old := stranger(t, "client-ca@0")
@@ -234,6 +237,7 @@ func TestABundleThatIsGoneStopsTheLookAndNothingElse(t *testing.T) {
 }
 
 func TestAPassComesBackForAMissingConfigMapWhileTheAddonsWait(t *testing.T) {
+	t.Parallel()
 	cp, answering, r := answeredTenant(t, "tenant-trust-missing")
 	if err := passWith(t, r, cp); err != nil {
 		t.Fatal(err)
@@ -254,6 +258,7 @@ func TestAPassComesBackForAMissingConfigMapWhileTheAddonsWait(t *testing.T) {
 }
 
 func TestTheStampAndTheAccessAreWrittenBeforeTheFirstRequestForTheAddons(t *testing.T) {
+	t.Parallel()
 	cp, _, r := answeredTenant(t, "tenant-trust-first")
 	_, stamp, _ := bundleOf(t, cp)
 	reportRolledFor(t, cp, stamp)

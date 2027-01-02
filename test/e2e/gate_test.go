@@ -1415,7 +1415,12 @@ func readLoop(ctx context.Context, c kubernetes.Interface, pod *corev1.Pod) (loo
 	return last, string(raw), nil
 }
 
-func checkLoops(t *testing.T, loops []apiLoopRun, before, after []loopCounts, logs []string, tolerated ...string) {
+func checkLoops(t *testing.T, loops []apiLoopRun, before, after []loopCounts, logs []string) {
+	t.Helper()
+	checkLoopsTolerating(t, loops, before, after, logs, nil)
+}
+
+func checkLoopsTolerating(t *testing.T, loops []apiLoopRun, before, after []loopCounts, logs, tolerated []string) {
 	t.Helper()
 	reads := make([]loopRead, len(loops))
 	for i, l := range loops {

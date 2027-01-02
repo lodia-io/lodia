@@ -1927,6 +1927,9 @@ spec:
                     maxProperties: 64
                     type: object
                     x-kubernetes-validations:
+                    - message: 'ClientsAllowCARotation must stay on: kube-scheduler
+                        reads a new cluster CA only with it'
+                      rule: '!(''ClientsAllowCARotation'' in self) || self[''ClientsAllowCARotation'']'
                     - message: 'a key must be a gate''s bare name, such as CoordinatedLeaderElection,
                         without spaces or a prefix such as kube:'
                       rule: self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))

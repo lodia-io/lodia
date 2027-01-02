@@ -201,6 +201,7 @@ func TestSavesOfARunningEtcd(t *testing.T) {
 				t.Errorf("after the save of %s the next is due at %s", page.Newest.Time, page.Due)
 			}
 		}
+		w.skipPause(&w.state.failed.retention)
 		w.await("four are left", func(etcdpage.Saves) bool { return len(w.objects()) == 4 })
 		ahead := key(e.cluster(), 2, time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), objectstore.CauseScheduled)
 		w.put(ahead)
@@ -210,6 +211,7 @@ func TestSavesOfARunningEtcd(t *testing.T) {
 		if page.Newest.Revision == 2 {
 			t.Errorf("the newest save is %s, by a clock that ran ahead", page.Newest.Object)
 		}
+		w.skipPause(&w.state.failed.retention)
 		w.await("the older revision of a later date is deleted", func(etcdpage.Saves) bool { return !slices.Contains(w.objects(), ahead) })
 	})
 

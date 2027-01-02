@@ -438,6 +438,15 @@ func TestAKeyThatTheFileLacksIsToldAtOnceAndLookedForEveryFiveMinutes(t *testing
 	if on := e.on(t); on["key-3"] != 2 {
 		t.Errorf("with a key missing the values are on %v, want nothing written", on)
 	}
+	e.shows["10.0.0.2"] = good
+	lacks.WaitsFor = "pod lacking-apiserver-b on node node-b, which has not loaded the file yet"
+	for range 60 {
+		if status, _ := e.pass(t); status != lacks {
+			t.Fatalf("%d looks after a pod showed another file the status is %+v, want %+v", e.looks-12, status, lacks)
+		}
+		e.clock.Step(10 * time.Second)
+	}
+	delete(e.shows, "10.0.0.2")
 	e.stores(t, good)
 	if status, _ := e.pass(t); status != (lodiav1alpha1.EncryptionStatus{Complete: e.secret(t).ResourceVersion}) {
 		t.Errorf("the first pass over the good copy reports %+v, want it complete", status)

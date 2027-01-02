@@ -374,6 +374,7 @@ func TestAClusterAtRestIsSavedOnceAfterItsClockWasPutElsewhere(t *testing.T) {
 			}
 			before := made()
 			w.clock.put(c.after)
+			w.await("one more is done", func(p etcdpage.Saves) bool { return made() > before && p.Saving == nil })
 			time.Sleep(500 * time.Millisecond)
 			if n := made() - before; n != 1 {
 				t.Errorf("%d saves of one revision were made in 25 passes, want one, and the store has %q", n, w.objects())
@@ -410,6 +411,7 @@ func TestAMemberThatLeadsNoLongerWaitsForNoStorageVersion(t *testing.T) {
 func TestBeforeEtcdsSnapshotNamesAStorageVersionNothingIsSaved(t *testing.T) {
 	w, etcd := beside(t, nil)
 	etcd.version = ""
+	w.put(key(fakeCluster, 5, time.Now().Add(-time.Hour), objectstore.CauseScheduled))
 	w.start()
 	w.await("the directory is read", func(p etcdpage.Saves) bool { return p.Read })
 	w.ask("one")

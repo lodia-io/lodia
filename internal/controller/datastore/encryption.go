@@ -248,9 +248,7 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 			}
 		}
 		s.watch.Shown(answers(cp) && waitsFor == "", r.Clock.Now())
-		if s.status.MissingKey == "" {
-			s.status.WaitsFor = waitsFor
-		}
+		s.status.WaitsFor = waitsFor
 	}
 	due := !s.watch.Due(s.status.MissingKey != "").After(r.Clock.Now())
 	rewrites := answers(cp) && s.status.Loaded == s.version && s.watch.Settled() && s.status.Rewritten == ""

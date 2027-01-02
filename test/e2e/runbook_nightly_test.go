@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
@@ -110,7 +111,7 @@ func TestKeysLostUnderTwoNodes(t *testing.T) {
 			stayedReady(ctx, t, access, nodes, joined)
 			return ctx
 		}).
-		Assess("the key of the cluster CA lost and replaced: in the grace the guide's script has one of the nodes trust the new CA", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the key of the cluster CA lost and replaced: in the grace the guide's script has one of the nodes trust the new CA, and its loop names that CA beside this node alone", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rotationPolicyInForce(ctx, t, k8s)
 			losesASecret(ctx, t, k8s, key, "cakey-cluster")
 			cluster = createRotation(ctx, t, k8s, key, "cluster-ca", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialClusterCA, IfLost: lodiav1alpha1.IfLostReplace})
@@ -125,6 +126,37 @@ func TestKeysLostUnderTwoNodes(t *testing.T) {
 			}
 			waitForNode(ctx, t, access, nodes[1])
 			stayedReady(ctx, t, access, nodes, joined)
+			dir, run := shellFolder(t, cfg)
+			if err := clientcmd.WriteToFile(access.kubeconfig, filepath.Join(dir, key.Name+".kubeconfig")); err != nil {
+				t.Fatal(err)
+			}
+			printed := func(ctx context.Context, block string) string {
+				t.Helper()
+				run(ctx, "{"+block+"} > printed\n")
+				content, err := os.ReadFile(filepath.Join(dir, "printed"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(content)
+			}
+			asks := pageBlocks(t, key, clusterCAPage, "Which nodes still trust the old CA", "sh")
+			renewed := regexp.MustCompile("cluster-ca@[0-9]+").FindString(printed(ctx, asks[1]))
+			until(ctx, t, time.Minute, "the guide's loop names the new cluster CA, "+renewed+", beside "+nodes[1]+", and only an old one beside "+nodes[0], func(ctx context.Context) error {
+				trusted := printed(ctx, asks[0])
+				for i, name := range nodes {
+					node := &corev1.Node{}
+					if err := access.client.Get(ctx, client.ObjectKey{Name: name}, node); err != nil {
+						return err
+					}
+					at := slices.IndexFunc(node.Status.Addresses, func(a corev1.NodeAddress) bool { return a.Type == corev1.NodeInternalIP })
+					address := node.Status.Addresses[at].Address
+					line := regexp.MustCompile("(?m)^" + regexp.QuoteMeta(address) + " .*cluster-ca@.*$").FindString(trusted)
+					if line == "" || strings.Contains(line, renewed) != (i == 1) {
+						return fmt.Errorf("%s is at %s, and the loop says\n%s", name, address, trusted)
+					}
+				}
+				return nil
+			})
 			return ctx
 		}).
 		Assess("Completed once gracePeriodSeconds is 0: the node that still trusts the old CA alone is not Ready any more, the other one stayed Ready, and the first joins again", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

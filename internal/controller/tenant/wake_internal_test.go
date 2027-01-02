@@ -10,6 +10,7 @@ import (
 )
 
 func TestTenantWakesForWhatItReads(t *testing.T) {
+	t.Parallel()
 	waketest.Wakes(t, tenantWatch,
 		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
 		"status.target.version", "status.target.operatorRevision",

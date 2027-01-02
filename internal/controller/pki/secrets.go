@@ -190,7 +190,9 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	// Later than every time that a component may have restarted for: one from a clock that is ahead would pass for the restart that is asked for now.
 	newest := t.seen.TemplateTime
 	for _, s := range t.existing {
-		newest = later(newest, contract.RestartTime(s.Annotations))
+		// A certificate that has restarted nobody has its time beside it alone.
+		beside, _ := time.Parse(time.RFC3339, string(s.Data[volumewatch.TimeFile]))
+		newest = later(later(newest, beside), contract.RestartTime(s.Annotations))
 	}
 	t.newTime = later(t.now, newest.Add(time.Second))
 	return nil
@@ -284,6 +286,11 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 				return err
 			}
 		}
+	} else if serving := t.existing[t.secret(lodiav1alpha1.APIServerServingSecret)]; serving != nil {
+		// As clusterBundle does, for one that a person has put back.
+		content := map[string][]byte{volumewatch.TimeFile: []byte(rfc3339(t.newTime))}
+		maps.Copy(content, serving.Data)
+		r.applySecret(ctx, t, serving.Name, serving.Type, content, nil)
 	}
 
 	if err := r.clientBundle(ctx, t); err != nil {

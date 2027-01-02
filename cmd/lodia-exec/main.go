@@ -13,8 +13,8 @@
 // (docs/decisions/an-api-server-waits-for-etcd.md),
 // and through install and wait each start of kube-scheduler for its API server
 // (docs/decisions/component-per-deployment.md).
-// In wait-secrets kube-controller-manager awaits its bundle
-// (docs/decisions/the-cluster-ca-waits-for-no-node.md).
+// wait-secrets awaits a pod's Secrets
+// (docs/decisions/trust-ends-with-a-restart.md).
 package main
 
 import (

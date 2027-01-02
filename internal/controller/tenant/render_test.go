@@ -32,6 +32,7 @@ import (
 var updateGolden = flag.Bool("update-golden", false, "write testdata/render from the render instead of comparing with it")
 
 func TestTheRenderIsPinned(t *testing.T) {
+	t.Parallel()
 	table, _ := versions.For("v1.38.8")
 	tableTag := ":" + table.KonnectivityAgent[strings.LastIndex(table.KonnectivityAgent, ":")+1:]
 	const tableTagInGolden = ":$konnectivity"
@@ -208,6 +209,7 @@ func movedEndpoint(e lodiav1alpha1.EndpointStatus) lodiav1alpha1.EndpointStatus 
 }
 
 func TestTheObjectsThatNameTheEndpointAreThoseItsMoveChanges(t *testing.T) {
+	t.Parallel()
 	agents := directControlPlane(lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, "2001:db8::10")
 	agents.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
 	for name, cp := range map[string]*lodiav1alpha1.ControlPlane{
@@ -257,6 +259,7 @@ func TestTheObjectsThatNameTheEndpointAreThoseItsMoveChanges(t *testing.T) {
 }
 
 func TestAWorkloadRollsWhenTheConfigMapThatItsPodsReadAsTheyStartChanges(t *testing.T) {
+	t.Parallel()
 	for id := range readAtStart {
 		hash := func(moved bool) string {
 			t.Helper()
@@ -306,6 +309,7 @@ func apiserverProxyOf(t *testing.T, objects []*unstructured.Unstructured) *appsv
 }
 
 func TestApiserverProxyListensOnAnIPv6AddressInBrackets(t *testing.T) {
+	t.Parallel()
 	const want = "--listen=[fd12:3456:789a::1]:6443"
 	ds := apiserverProxyOf(t, rendered(t, gatewayControlPlane("fd12:3456:789a::1")))
 	if args := ds.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, want) {
@@ -314,6 +318,7 @@ func TestApiserverProxyListensOnAnIPv6AddressInBrackets(t *testing.T) {
 }
 
 func TestAgentsAsADeploymentWithoutReplicasRunOne(t *testing.T) {
+	t.Parallel()
 	cp := proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1")
 	cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
 	agents := &appsv1.Deployment{}
@@ -324,6 +329,7 @@ func TestAgentsAsADeploymentWithoutReplicasRunOne(t *testing.T) {
 }
 
 func TestWhereTheNodesProxyRunsTheAgentsTakeThePublicPath(t *testing.T) {
+	t.Parallel()
 	for _, agent := range []struct {
 		kind  string
 		addon *lodiav1alpha1.Addons
@@ -389,6 +395,7 @@ func TestWhereTheNodesProxyRunsTheAgentsTakeThePublicPath(t *testing.T) {
 }
 
 func TestAGatewayEndpointWithoutATunnelWaits(t *testing.T) {
+	t.Parallel()
 	gateway := gatewayControlPlane("240.0.0.1")
 	gateway.Status.Endpoint.Tunnel = lodiav1alpha1.HostPort{}
 	if reason, waiting := waitsFor(gateway); reason != lodiav1alpha1.ReasonWaitingForEndpoint || waiting == "" {
@@ -427,6 +434,7 @@ func reporting(target, apiServer, controllerManager, scheduler string) *lodiav1a
 }
 
 func TestAVersionOutsideTheTableWaitsForTheTarget(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		cp   *lodiav1alpha1.ControlPlane
 		said string
@@ -444,6 +452,7 @@ func TestAVersionOutsideTheTableWaitsForTheTarget(t *testing.T) {
 }
 
 func TestTheAddonsAreNeverNewerThanTheOldestComponent(t *testing.T) {
+	t.Parallel()
 	table := []string{"v1.36.8", "v1.36.9", "v1.37.0", "v1.37.2", "v1.38.1"}
 	reports := append([]string{""}, table...)
 	checked := 0
@@ -487,6 +496,7 @@ func TestTheAddonsAreNeverNewerThanTheOldestComponent(t *testing.T) {
 }
 
 func TestTheViewerRoleReadsAndChangesNothing(t *testing.T) {
+	t.Parallel()
 	builtIn := []string{"", "events.k8s.io", "discovery.k8s.io", "apps", "autoscaling", "batch", "extensions", "policy", "networking.k8s.io", "resource.k8s.io", "scheduling.k8s.io", "lifecycle.k8s.io", "storage.k8s.io", "apiextensions.k8s.io"}
 	for mode, cp := range map[string]*lodiav1alpha1.ControlPlane{
 		"direct":  directControlPlane(nameHost("203.0.113.10"), "203.0.113.10"),

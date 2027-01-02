@@ -246,8 +246,9 @@ func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
 	return nil
 }
 
-// validateNetwork refuses what the dry run of TryNetwork cannot.
-// That is a rule that the API server admits and some engines turn against the control plane, and a section that cuts pods off from DNS.
+// validateNetwork refuses what the API server would admit in the dry run of TryNetwork.
+// That is a section that cuts pods off from DNS, and a rule that opens every address.
+// It is also a range that no packet carries, or that some engines turn against the control plane.
 func validateNetwork(n egress.Network) error {
 	if len(n.DNSPorts) == 0 {
 		return errors.New("network.dnsPorts is empty, want the target ports of the cluster's DNS: without one no control plane pod resolves a name")

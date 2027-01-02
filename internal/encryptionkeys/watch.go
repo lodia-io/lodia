@@ -70,7 +70,7 @@ func (w *Watch) Look(loaded bool, now time.Time) {
 func (w Watch) Found(status lodiav1alpha1.EncryptionStatus, version, missing string, all bool) lodiav1alpha1.EncryptionStatus {
 	switch {
 	case missing != "":
-		return lodiav1alpha1.EncryptionStatus{MissingKey: missing}
+		return lodiav1alpha1.EncryptionStatus{MissingKey: missing, WaitsFor: status.WaitsFor}
 	case w.Settled() && all:
 		return lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, Rewritten: version}
 	case w.Settled():

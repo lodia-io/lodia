@@ -742,7 +742,7 @@ type secretRow struct {
 func secretTable(cp string) []secretRow {
 	tls := []string{lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
 	files := []string{lodiav1alpha1.CACertKey, lodiav1alpha1.KubeconfigKey, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
-	asked := []string{"rotation-grace-seconds", "rotation-since"}
+	asked, timed := []string{"rotation-grace-seconds", "rotation-since"}, slices.Concat([]string{volumewatch.TimeFile}, tls)
 	rows := []secretRow{
 		{cp + "-cakey-cluster", corev1.SecretTypeTLS, tls, false},
 		{cp + "-cakey-client", corev1.SecretTypeTLS, tls, false},
@@ -752,13 +752,13 @@ func secretTable(cp string) []secretRow {
 		{cp + "-ca-bundle", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-client-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-kubelet-signer", corev1.SecretTypeTLS, slices.Concat(asked, tls), false},
-		{cp + "-apiserver-serving", corev1.SecretTypeTLS, tls, false},
+		{cp + "-apiserver-serving", corev1.SecretTypeTLS, timed, false},
 		{cp + "-apiserver-kubelet-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-front-proxy-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-front-proxy-client", corev1.SecretTypeTLS, tls, false},
 		{cp + "-etcd-ca", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey, volumewatch.TimeFile}, false},
 		{cp + "-apiserver-etcd-client", corev1.SecretTypeTLS, tls, false},
-		{cp + "-konnectivity-server", corev1.SecretTypeTLS, tls, false},
+		{cp + "-konnectivity-server", corev1.SecretTypeTLS, timed, false},
 		{cp + "-konnectivity-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-controller-manager-kubeconfig", corev1.SecretTypeOpaque, files, false},
 		{cp + "-scheduler-kubeconfig", corev1.SecretTypeOpaque, files, false},
@@ -876,6 +876,11 @@ func reconcileOnce(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) ct
 	result, err := attempt(t, r, cp)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for name, s := range secretsOf(t, cp) {
+		if asked, beside := s.Annotations[lodiav1alpha1.RestartTimeAnnotation], string(s.Data[volumewatch.TimeFile]); beside < asked {
+			t.Errorf("a pod asks for %s as of %s and waits for ever, since the time beside it is %q", name, asked, beside)
+		}
 	}
 	return result
 }

@@ -71,10 +71,12 @@ If `CertificatesReady` was False for more than a minute meanwhile, it waits as l
 `CertificatesReady` says in its message how far that is, until it is done.
 
 For less than 25 hours, create the object above beside the change, with a lower `gracePeriodSeconds`.
+Every Secret may then be written once more, with a key of the object's own.
 
 ## If it does not end
 
 The object's message names what it waits for.
+If it names nothing, see whether `AccessReady` of the `ControlPlane` is True.
 
 - **A Secret that the cluster refuses to write again:** a webhook or a policy there is in the way.
   Mend that, and Lodia goes on within a minute, or within nine where the webhook is slow or gives no answer.

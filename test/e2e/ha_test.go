@@ -160,7 +160,7 @@ func TestHighAvailabilityGate(t *testing.T) {
 			end := time.Now()
 			history.check(t, start, end, gateBound)
 			after, logs := readLoopsPast(ctx, t, end, loops)
-			checkLoops(t, loops, before, after, logs, endedWithoutStatus...)
+			checkLoopsTolerating(t, loops, before, after, logs, endedWithoutStatus)
 			checkWrites(ctx, t, end, writes)
 			loops = append(loops, writes)
 			return ctx

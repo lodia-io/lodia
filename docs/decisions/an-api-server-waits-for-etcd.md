@@ -10,7 +10,7 @@ Decided 2026-12-27.
   A try has 20 seconds, as kube-apiserver gives a connection.
   It asks each address by itself, and the first answer ends the wait.
   So neither a silent member nor a learner, which [refuses the read](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/api/v3rpc/interceptor.go#L53-L55), holds it back.
-- **It waits for the bundles of CAs that its flags name, too,** as new as its pod was made for.
+- **It waits for the Secrets that its pod restarts for, too,** as new as the pod was made for.
   A kubelet can mount [an older copy](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/util/manager/watch_based_manager.go#L315-L343).
   kube-apiserver reads etcd's [once](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L287-L296), and what it lets in by another [goes on](trust-ends-with-a-restart.md#why).
 - **An API server ends when etcd is gone, and not when it is slow.**

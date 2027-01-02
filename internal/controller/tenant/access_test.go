@@ -95,6 +95,7 @@ func expectAccessRefused(t *testing.T, cp *lodiav1alpha1.ControlPlane, status me
 }
 
 func TestAPassGivesTheAdministratorsTheirRightsAndRestoresItsOwn(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-access-bound")
 	for _, want := range []struct{ kind, name, role string }{
 		{rbacv1.UserKind, "lodia:operator", "cluster-admin"},
@@ -120,12 +121,14 @@ func TestAPassGivesTheAdministratorsTheirRightsAndRestoresItsOwn(t *testing.T) {
 }
 
 func TestARefusalOfABindingKeepsAccessReadyTrueWhileTheBindingStands(t *testing.T) {
+	t.Parallel()
 	reads := authorizationv1.ResourceAttributes{Verb: "get", Group: rbacv1.GroupName, Resource: "clusterrolebindings"}
 	for _, c := range []struct{ namespace, binding string }{
 		{"tenant-access-refused", "lodia:kubelet-api-admins"},
 		{"tenant-access-refused-operator", "lodia:operator"},
 	} {
 		t.Run(c.binding, func(t *testing.T) {
+			t.Parallel()
 			refused := refusedBinding(c.binding)
 			cp, admin, r := boundTenant(t, c.namespace)
 			served := cp.Generation
@@ -159,6 +162,7 @@ func TestARefusalOfABindingKeepsAccessReadyTrueWhileTheBindingStands(t *testing.
 }
 
 func TestARefusalOfABindingStaysTrueThroughAWaitForTheAPIServer(t *testing.T) {
+	t.Parallel()
 	const binding = "lodia:kubelet-api-admins"
 	refused := refusedBinding(binding)
 	cp, admin, r := boundTenant(t, "tenant-access-refused-wait")
@@ -183,6 +187,7 @@ func TestARefusalOfABindingStaysTrueThroughAWaitForTheAPIServer(t *testing.T) {
 }
 
 func TestATenantsWebhookThatRefusesTheBindingsIsNamedByAccessReady(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-access-webhook")
 	for _, c := range []struct {
 		hook    testenv.Hook
@@ -219,6 +224,7 @@ func TestATenantsWebhookThatRefusesTheBindingsIsNamedByAccessReady(t *testing.T)
 }
 
 func TestARefusedBindingStopsNoOther(t *testing.T) {
+	t.Parallel()
 	operator, kubelets := refusedBinding("lodia:operator"), refusedBinding("lodia:kubelet-api-admins")
 	cp, admin, r := boundTenant(t, "tenant-access-refused-past")
 	editByHand(t, admin, []string{"ClusterRoleBinding lodia:operator"})
