@@ -44,11 +44,7 @@ kubectl -n team-a get events --field-selector type=Warning
 - **An API server in `Init`**, normal for up to a minute: it waits for the agents on the nodes.
 - **An API server or scheduler that logs `waiting`**: look first at what it waits `for`.
   If that is ready, the `error` beside it says why.
-- **An etcd pod**: look into its containers `etcd` and `backup-restore`, and then at etcd-druid's `status.lastErrors`:
-
-    ```sh
-    kubectl -n team-a get etcds.druid.gardener.cloud prod-eu-etcd -o jsonpath='{.status.lastErrors}'
-    ```
+- **An etcd pod**: read the message of `DatastoreReady`, then the log of the container `etcd`, and [bring it back](../runbooks/etcd-quorum.md#2-bring-them-back).
 
 ## The API does not answer
 
@@ -115,7 +111,7 @@ Take the taint away once it is back.
 
 ## etcd's members refuse each other
 
-`DatastoreReady` stays at `2 of 3 members ready`, and a member's log says why, often a ready one's:
+`DatastoreReady` stays at `2 of 3 members serving`, and a member's log says why, often a ready one's:
 
 ```sh
 for n in 0 1 2; do kubectl -n team-a logs prod-eu-etcd-$n -c etcd | grep x509 | tail -n 1; done
@@ -129,15 +125,6 @@ Then delete all three at once, which stops the API for a minute or two; their di
 
 ```sh
 kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1 prod-eu-etcd-2
-```
-
-## etcd's first member is made again and again
-
-From Kubernetes 1.37 on, a change that began while it was away does not end.
-Delete the second, which stops the API for a minute or two:
-
-```sh
-kubectl -n team-a delete pod prod-eu-etcd-1
 ```
 
 ## Lodia itself is down

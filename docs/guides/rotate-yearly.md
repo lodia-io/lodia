@@ -14,8 +14,8 @@ If you suspect that, go by [Everything leaked](rotate-credentials.md#everything-
 ## What a CronJob can do
 
 Nodes, pods and people notice nothing of these six.
-Only a single etcd restarts, twice, and takes the API with it for about 20 seconds each time.
-But a Prometheus with a [copy of etcd's client certificate](../operate/monitor.md#etcds-own-metrics), or an extension API server with a [CA file of its own](rotate-front-proxy-ca.md), needs the new one each time.
+Only a single etcd restarts, twice, and each time the API is down for a short while.
+But an extension API server with a [CA file of its own](rotate-front-proxy-ca.md) needs the new one each time.
 
 ```yaml
 apiVersion: v1

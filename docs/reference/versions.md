@@ -14,7 +14,7 @@ Lodia runs these minor versions, in any of their patches:
 | 1.37 | 2027-10-28 | 1.14 | 0.37 |
 | 1.36 | 2027-06-28 | 1.14 | 0.36 |
 
-All of them run on etcd 3.5.
+All of them run on etcd 3.7.
 
 The first release of Lodia after that date drops the version: a cluster that still runs it can only upgrade.
 The release after that does not run such a cluster at all, so [upgrade](../guides/upgrade-kubernetes.md) in time.
