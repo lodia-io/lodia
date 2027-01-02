@@ -171,6 +171,7 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"a former member has an alarm", three(armed(learner(2))), 0, "the alarm NOSPACE of the member 00000000000000c2, which has left the etcd cluster, is to be disarmed"},
 		{"a member with lost data stays beside one that does not serve", three(stopped(2, etcdpage.StateDataLost), silent(1)), 0, "Pod dev-etcd-2 is to be made anew, since its data is lost, and leaves the etcd cluster once the others serve"},
 		{"an older pod waits for the others", three(older(1)), 0, "Pod dev-etcd-1 is of an older template, and is evicted once the others have served and been connected for 45s"},
+		{"an older pod waits while another ends", three(older(1), ends(2)), time.Hour, "Pod dev-etcd-1 is of an older template, and is not evicted before Pod dev-etcd-2 has ended"},
 		{"an older pod is on a Node that is not Ready", three(older(1), on(1, nodeUnready), spare(1)), 0, "Pod dev-etcd-1 is of an older template, and is not evicted while its Node node-b is not Ready"},
 		{"an older pod is on a Node that is gone", three(older(1), on(1, nodeAbsent)), 0, "Pod dev-etcd-1 is of an older template, and is not evicted while its Node node-b is gone"},
 		{"an older pod is on a Node that cannot be read", three(older(1), on(1, nodeUnknown)), time.Hour, "Pod dev-etcd-1 is of an older template, and is not evicted while its Node node-b cannot be read"},
@@ -189,6 +190,7 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"the Node of a pod is not Ready for less than five minutes", three(silent(2), on(2, nodeUnready)), 5*time.Minute - 1, ""},
 		{"a pod has no Node, and the Nodes cannot be listed", three(unplaced(2, time.Hour), boundTo(2, "kubernetes.io/hostname", "node-x")), time.Hour, ""},
 		{"no Node takes the pod whose volume is gone", three(silent(2), volumeIsGone(2)), time.Hour, "Pod dev-etcd-2 is to be made anew, since its PersistentVolume is gone, and waits for a Node that takes it with a new volume"},
+		{"the volume of an only voter that serves is gone for the first pass that sees it", one(formed, answers(other), volumeIsGone(0), spare(0)), 0, "Pod dev-etcd-0 runs the only member of the etcd cluster, and its PersistentVolume is gone: a person has to look at it"},
 		{"the Node of an only voter that serves is not Ready", one(formed, answers(other), on(0, nodeUnready), spare(0)), time.Hour, "Pod dev-etcd-0 runs the only member of the etcd cluster, and its Node has not been Ready for 5m: a person has to look at it"},
 		{"no Node takes the pod of an only voter that serves", one(formed, answers(other), on(0, nodeUnready)), time.Hour, "Pod dev-etcd-0 runs the only member of the etcd cluster, and its Node has not been Ready for 5m: a person has to look at it"},
 		{"the volume of a voter cannot be read", three(stopped(2, etcdpage.StateUnreadable)), 0, "Pod dev-etcd-2 starts no etcd on PersistentVolumeClaim data-dev-etcd-2, and says Unreadable: a person has to look at the volume"},
@@ -222,6 +224,7 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"a state of a newer helper", one(formed, page(0, "Mended")), 0, `Pod dev-etcd-0 says "Mended", which this version of the operator does not know: its helper is newer, and a newer operator is awaited`},
 		{"a birth", one(start("", word1), shows(etcdpage.StateNoData, "")), 0, "Pod dev-etcd-0 begins a new etcd cluster"},
 		{"the data of the cluster on record is gone", one(formed, shows(etcdpage.StateNoData, "")), 0, "PersistentVolumeClaim data-dev-etcd-0 holds no data of the etcd cluster 00000000000000a5, and Lodia begins no empty one in its place: a person has to put the data back"},
+		{"member 0 of a birth is empty beside claims that have held data", three(noRecord, silent(1), silent(2), stopped(0, etcdpage.StateNoData), unmarked(0), func(r *reading) { r.birth = &etcd.Birth{From: etcdpage.FromEmpty} }), time.Hour, "Pod dev-etcd-1 does not answer"},
 		{"the data of a tenant without a birth is gone", one(noBirth, shows(etcdpage.StateNoData, "")), 0, "PersistentVolumeClaim data-dev-etcd-0 holds no data, and StatefulSet dev-etcd was created while the claim was there, so no etcd cluster begins: a person has to put the data back"},
 	} {
 		m, waits := since(c.ago).of(c.read), ""

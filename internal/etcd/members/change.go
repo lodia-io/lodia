@@ -258,9 +258,7 @@ func (r *Reconciler) keep(ctx context.Context, read *reading, records etcd.Recor
 	next.records, next.set = records, read.set.DeepCopy()
 	next.set.Spec.Replicas = new(int32(replicas))
 	for _, s := range choose(&next, m, now) {
-		if s.do == wait {
-			waits = cmp.Or(waits, s.waits)
-		}
+		waits = cmp.Or(waits, s.waits)
 	}
 	return r.record(ctx, read, records, replicas, waits, m, now)
 }

@@ -208,12 +208,15 @@ func (r *reading) onlyOne(i int, why reason) string {
 }
 
 // stranded is a member that lost its node or its volume and that no other node takes, and empty for any other.
+// The only voter is never made anew, so it is told at once of its volume.
 func (r *reading) stranded(i int, m memory, now time.Time) string {
-	why := r.bereft(i, m, now)
+	why, only := r.bereft(i, m, now), r.votes(i) && len(r.which(r.votes)) == 1
 	switch {
+	case only && r.volumeGone(i):
+		return r.onlyOne(i, volumeLost)
 	case why == "" || r.taken(i):
 		return ""
-	case r.votes(i) && len(r.which(r.votes)) == 1:
+	case only:
 		return r.onlyOne(i, why)
 	}
 	return fmt.Sprintf("%s is to be made anew, since %s, and waits for a Node that takes it with a new volume", r.pod(i), why)
@@ -233,6 +236,7 @@ func (r *reading) unclaimed(i int) string {
 
 // rolling is empty where nobody answers, since what the quorum misses is to be told there.
 func (r *reading) rolling(i int) string {
+	going := r.which(func(j int) bool { return r.members[j].pod != nil && !r.live(j) })
 	unclaimed := r.which(func(j int) bool { return r.unclaimed(j) != "" })
 	unmeasured := r.which(func(j int) bool { return r.serves(j) && !r.measured(j) && j != i })
 	switch {
@@ -240,6 +244,8 @@ func (r *reading) rolling(i int) string {
 		return r.unclaimed(unclaimed[0])
 	case r.quorum == nil:
 		return ""
+	case len(going) > 0:
+		return fmt.Sprintf("%s is of an older template, and is not evicted before %s has ended", r.pod(i), r.pod(going[0]))
 	case r.astray(i) != "":
 		return fmt.Sprintf("%s is of an older template, and is not evicted while %s", r.pod(i), r.astray(i))
 	case r.full() && !r.grows(i):
@@ -347,14 +353,15 @@ func awaits(r *reading) string {
 	}
 }
 
-// silent is the member that the quorum misses first: of those on record, or with a claim, one that does not answer before one that does.
+// silent is the member that the quorum misses first: of those on record one that does not answer before one that does.
+// Without a record they are those whose claims have held data, and where none has, those with a claim.
 func (r *reading) silent() int {
-	votes := r.which(func(i int) bool {
-		if r.records.Formed != nil {
-			return r.onRecord(i) && r.joins(i) == nil
-		}
-		return r.members[i].claim != nil && r.records.Seeding == nil
-	})
+	votes := r.which(r.heldData)
+	if r.records.Formed != nil {
+		votes = r.which(func(i int) bool { return r.onRecord(i) && r.joins(i) == nil })
+	} else if len(votes) == 0 && r.records.Seeding == nil {
+		votes = r.which(func(i int) bool { return r.members[i].claim != nil })
+	}
 	if i := slices.IndexFunc(votes, func(i int) bool { return r.members[i].answer == nil }); i >= 0 {
 		return votes[i]
 	}

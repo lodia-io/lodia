@@ -282,6 +282,9 @@ func TestATenantGrowsToThreeMembersOneLearnerAtATimeAndKeepsEveryWrite(t *testin
 		if learners > 1 {
 			t.Fatalf("%d learners are listed", learners)
 		}
+		if len(records.Formed.Joins) > 0 && n.waits() == "" {
+			t.Errorf("while %+v join, it waits for nothing", records.Formed.Joins)
+		}
 		return n.vote(3)
 	})
 	w.ends()
