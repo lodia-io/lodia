@@ -422,7 +422,7 @@ type rendering struct {
 	restarts     map[string]string
 	restartTimes map[string]time.Time
 	// secretTimes are the times of the Secrets themselves, also where one goes back with a copy.
-	// An API server waits until it has its bundles and keys as of their times or later, and a controller manager its root-ca-file.
+	// An API server waits until it has its bundles, keys and certificates as of their times or later, and a controller manager its root-ca-file.
 	secretTimes map[lodiav1alpha1.Secret]time.Time
 	defaults    map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.

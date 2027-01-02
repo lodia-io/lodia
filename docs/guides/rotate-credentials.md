@@ -10,7 +10,7 @@ If a key is lost, start with [the runbook](../runbooks/ca-key.md).
 
 | What leaked | `credential` | What happens |
 |---|---|---|
-| A kubeconfig from a `KubeconfigRequest`, or `<cluster>-cakey-kubeconfig-requests`, whose holder can act as anybody | `KubeconfigRequestCA` | every such kubeconfig of the cluster [stops working](#a-leaked-kubeconfig) |
+| `<cluster>-cakey-kubeconfig-requests`, whose holder can act as anybody, or a kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster [stops working](#a-leaked-kubeconfig) |
 | The kubeconfig of Lodia or of a control plane component, or `<cluster>-cakey-client` | `ClientCA` | every copy [stops working](rotate-client-ca.md), and no node notices |
 | A machine, or the certificate of its node | none | [that node alone](#a-stolen-machine) is refused |
 | `<cluster>-kubelet-signer` | `KubeletSigner` | every node has to [join again](rotate-kubelet-signer.md) |
@@ -63,7 +63,7 @@ It takes a few minutes:
 kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-Only then does the kubeconfig stop working: deleting its `KubeconfigRequest` ends nothing, and Lodia puts its ClusterRoleBinding back.
+Only then does the kubeconfig stop working: deleting its `KubeconfigRequest` ends nothing, and Lodia puts its ClusterRoleBindings back.
 
 Deleting the object stops no rotation that has started, but [no alert](../operate/alerts.md#lodiarotationcutsnodesoff) speaks of it then.
 If something leaks in the middle, create another with the same 0: it ends the grace of the first, and then starts by itself.

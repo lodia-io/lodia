@@ -163,7 +163,7 @@ The cluster is paused, or the message of `CertificatesReady` or `DatastoreReady`
 
 Warning, after 3 hours.
 `Preparing` or `Completing`: keep the object and [read its message](../guides/rotate-credentials.md#if-a-rotation-does-not-end).
-Otherwise delete it, and create another if the cluster exists.
+Otherwise do what its message asks, and then delete it.
 
 ### LodiaRotationCutsNodesOff
 

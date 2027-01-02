@@ -12,7 +12,7 @@ import (
 
 // A pod asks for its Secrets as of a time, since a kubelet can start it on older copies.
 const (
-	// TimeFile holds a Secret's RestartTimeAnnotation beside its content.
+	// TimeFile holds the time of a Secret beside its content: its RestartTimeAnnotation, or the issue of a serving certificate that restarted nobody.
 	TimeFile = "restart-time"
 	// TimesEnv has the times that a pod asks for, by the flag that names the Secret's file or directory.
 	TimesEnv = "SECRET_TIMES"

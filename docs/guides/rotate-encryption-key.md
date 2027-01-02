@@ -71,7 +71,7 @@ If `CertificatesReady` was False for more than a minute meanwhile, it waits as l
 `CertificatesReady` says in its message how far that is, until it is done.
 
 For less than 25 hours, create the object above beside the change, with a lower `gracePeriodSeconds`.
-The object then gets a key of its own, too, and every Secret is written once more with that.
+Every Secret may then be written once more, with a key of the object's own.
 
 ## If it does not end
 
