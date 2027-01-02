@@ -1438,11 +1438,24 @@ func repairing(render *appsv1.Deployment, unusable []string) func(client.Object)
 				values[a] = v
 			}
 		}
+		// Which Secrets the pods ask for is a part of the render, and alone it restarts nobody before the rest of that goes out.
+		if values[lodiav1alpha1.RestartTimeAnnotation] == "" && sameTimes(render.Spec.Template.Annotations[secretTimesAnnotation], template.Annotations[secretTimesAnnotation]) {
+			delete(values, secretTimesAnnotation)
+		}
 		if len(values) == 0 {
 			return nil, nil
 		}
 		return json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": values}}}})
 	}
+}
+
+// sameTimes says that next asks for no Secret of asked as of another time.
+func sameTimes(next, asked string) bool {
+	before := strings.Split(asked, ",")
+	return !slices.ContainsFunc(strings.Split(next, ","), func(each string) bool {
+		flag, _, _ := strings.Cut(each, "=")
+		return !slices.Contains(before, each) && strings.Contains(","+asked, ","+flag+"=")
+	})
 }
 
 func newCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {

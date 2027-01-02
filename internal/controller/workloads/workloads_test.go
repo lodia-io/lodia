@@ -538,9 +538,10 @@ func expectSecretTimes(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[lodiav1
 	return stamps
 }
 
-func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBack(t *testing.T) {
+func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBackUnderAHold(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
+	held := operatorAt(unpaused(), next)
 	for _, secret := range []lodiav1alpha1.Secret{lodiav1alpha1.ClientCASecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.CABundleSecret} {
 		first := secretOf(t, cp, secret)
 		issued := expectSecretTimes(t, cp)[secret]
@@ -552,7 +553,7 @@ func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBack(t *t
 			if err := k8s.Update(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
-			reconcileThrough(t, cp, unpaused())
+			passOf(t, held, cp)
 			if asked := expectSecretTimes(t, cp)[secret]; asked != at {
 				t.Errorf("a pod waits for %s of %s, want %s", secret, asked, at)
 			}
@@ -582,7 +583,7 @@ func TestAServingCertificateThatIsLostRestartsNobodyAndIsAsNewAsAPodAsksFor(t *t
 		metav1.SetMetaDataAnnotation(&s.ObjectMeta, lodiav1alpha1.RestartTimeAnnotation, at)
 		s.Data["restart-time"] = []byte(at)
 	})
-	reconcileThrough(t, cp, unpaused())
+	passOf(t, operatorAt(unpaused(), next), cp)
 	before := templatesOf(t, cp)
 	if asked := before["kube-apiserver"].Annotations[secretTimes]; !strings.HasSuffix(asked, ",tls-cert-file="+at) {
 		t.Fatalf("an API server asks for %q after a restart for its certificate of %s", asked, at)
@@ -633,6 +634,56 @@ func TestAHeldTenantRestartsForItsSecretsAndTakesNothingElseOfTheRelease(t *test
 		}
 	}
 	expectStamps(t, cp, revision)
+}
+
+func TestASecretThatOnlyTheRenderAsksForRestartsNobodyBeforeTheRestOfIt(t *testing.T) {
+	pinned := func(version string) func(*lodiav1alpha1.ControlPlaneSpec) {
+		return func(spec *lodiav1alpha1.ControlPlaneSpec) {
+			spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: version}}
+		}
+	}
+	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane) (wait, goOn func()){
+		"a release asks for one more": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) (wait, goOn func()) {
+			t.Helper()
+			d := deployment(t, cp, "kube-apiserver")
+			asked := strings.Split(d.Spec.Template.Annotations[secretTimes], ",")
+			d.Spec.Template.Annotations[secretTimes] = strings.Join(slices.DeleteFunc(asked, func(each string) bool { return strings.HasPrefix(each, "cluster-cert=") }), ",")
+			if err := k8s.Update(t.Context(), d); err != nil {
+				t.Fatal(err)
+			}
+			held := operatorAt(unpaused(), next)
+			return func() { passOf(t, held, cp) }, func() {
+				grant(t, cp)
+				passOf(t, held, cp)
+			}
+		},
+		"a pin asks for one less while a key is lost": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) (wait, goOn func()) {
+			t.Helper()
+			putBack := takeSecrets(t, cp, "dev-cakey-front-proxy")
+			update(t, cp, pinned("v0.37.3"))
+			return func() { reconcileThrough(t, cp, unpaused()) }, func() {
+				putBack()
+				for range 2 {
+					reconcileThrough(t, cp, unpaused())
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := running(t, pinned("v0.37.2"))
+			pause(t, cp)
+			wait, goOn := change(t, cp)
+			before := templatesOf(t, cp)["kube-apiserver"]
+			wait()
+			if after := templatesOf(t, cp)["kube-apiserver"]; !equality.Semantic.DeepEqual(after, before) {
+				t.Errorf("the API servers restart to ask for %s, where they asked for %s", after.Annotations[secretTimes], before.Annotations[secretTimes])
+			}
+			goOn()
+			if after := templatesOf(t, cp)["kube-apiserver"]; after.Annotations[secretTimes] == before.Annotations[secretTimes] {
+				t.Errorf("the API servers still ask for %s", after.Annotations[secretTimes])
+			}
+		})
+	}
 }
 
 func TestTheSpecIsRendered(t *testing.T) {
