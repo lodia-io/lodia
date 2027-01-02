@@ -60,6 +60,14 @@ const (
 	// (k8s.io/api@v0.37.4 admissionregistration/v1/types.go#L904-L910).
 	rewriteTimeout = 40 * time.Second
 
+	// roomParts is 3, since a Secret can take twice its size: etcd gives two values or more whole pages of their own
+	// (bbolt@v1.3.12 node.go#L273-L337).
+	// The third part is for what an answer may lack.
+	roomParts = 3
+	// etcdCommits is how often etcd commits, and its size in an answer is that of its last commit
+	// (etcd@v3.5.27 server/mvcc/backend/backend.go#L35, #L428-L445).
+	etcdCommits = 100 * time.Millisecond
+
 	// loadedFile is the metric whose label hash is of the file that an API server reads and writes with
 	// (k8s.io/apiserver@v0.37.4 pkg/server/options/encryptionconfig/metrics/metrics.go#L58-L65).
 	loadedFile = "apiserver_encryption_config_controller_last_config_info"
@@ -267,7 +275,7 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 	}
 	defer func() { _ = c.Close() }()
 	if rewrites {
-		if err := r.rewrite(ctx, cp, c, etcd.Quota().Value()/10*9, s); err != nil {
+		if err := r.rewrite(ctx, cp, c, etcd.Quota().Value(), s); err != nil {
 			return err
 		}
 	}
@@ -384,7 +392,7 @@ func (r *EncryptionReconciler) look(ctx context.Context, c *clientv3.Client, sec
 
 // rewrite sends an empty patch for each value on the list: the API server writes what is not on its first key, though nothing changes
 // (k8s.io/apiserver@v0.37.4 pkg/storage/etcd3/store.go#L562).
-func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *clientv3.Client, most int64, s *fileState) error {
+func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *clientv3.Client, quota int64, s *fileState) error {
 	kubeconfig, err := tenantclient.Kubeconfig(ctx, r.Secrets, r.Reader, cp)
 	if err != nil {
 		return err
@@ -398,25 +406,36 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 	if err != nil {
 		return err
 	}
-	status, err := memberStatus(ctx, c, c.Endpoints()[0])
+	members, err := votersOf(ctx, c)
 	if err != nil {
 		return err
 	}
 	if len(s.stale) == 0 {
 		s.stale, s.refused = s.refused, nil
 	}
-	room, began, due := most-status.DbSizeInUse, r.Clock.Now(), len(s.stale)
+	var written, part int64
+	began, due := r.Clock.Now(), len(s.stale)
 	for len(s.stale) > 0 && r.Clock.Since(began) < rewriteTime {
 		value := s.stale[0]
-		if room < value.size {
-			s.status.WaitsFor = "room in etcd, which is at nine tenths of its quota"
-			return nil
+		if written+value.size > part {
+			if written > 0 {
+				time.Sleep(etcdCommits)
+			}
+			room, err := roomIn(ctx, c, members, quota)
+			if err != nil {
+				return err
+			}
+			if value.size > room/roomParts {
+				s.status.WaitsFor = "room in etcd, which is at nine tenths of its quota"
+				return nil
+			}
+			// Another writer may take all the room meanwhile, and what this pass adds then has to fit into the last tenth.
+			written, part = 0, min(room, quota/10)/roomParts
 		}
-		if value.why = write(ctx, tenant, value.key); value.why == "" {
-			room -= value.size
-		} else {
+		if value.why = write(ctx, tenant, value.key); value.why != "" {
 			s.refused = append(s.refused, value)
 		}
+		written += value.size
 		s.stale = s.stale[1:]
 	}
 	s.status.WaitsFor = ""
@@ -427,6 +446,25 @@ func (r *EncryptionReconciler) rewrite(ctx context.Context, cp *lodiav1alpha1.Co
 		s.status.WaitsFor = fmt.Sprintf("the tenant's API server, which took a minute over %d Secrets and has at least %d left", due-len(s.stale), len(s.stale))
 	}
 	return nil
+}
+
+// roomIn goes by the largest of the members, since each raises the alarm for all once its own file is at the quota
+// (etcd@v3.5.27 server/etcdserver/quota.go#L127-L135, server/etcdserver/apply.go#L975-L982).
+func roomIn(ctx context.Context, c *clientv3.Client, members []*voter, quota int64) (int64, error) {
+	answered, err := ask(members, func(v *voter) (err error) {
+		v.status, err = memberStatus(ctx, c, v.url)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	room := quota
+	for _, v := range answered {
+		// A file can grow by five values for one: etcd writes up to four neighbours anew with it, in pages that lie together
+		// (bbolt@v1.3.12 node.go#L276, db.go#L1112-L1141).
+		room = min(room, quota/10*9-v.status.DbSizeInUse, (quota-v.status.DbSize)/2)
+	}
+	return room, nil
 }
 
 func (v staleValue) named() string { return "Secret " + strings.TrimPrefix(v.key, secretsPrefix) }

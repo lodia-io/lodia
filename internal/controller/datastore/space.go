@@ -216,19 +216,11 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 		return false, err
 	}
 	defer func() { _ = c.Close() }()
-	var list *clientv3.MemberListResponse
-	if err := request(ctx, func(ctx context.Context) (err error) {
-		list, err = c.MemberList(ctx, clientv3.WithSerializable())
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("list the members: %w", err)
+	voters, err := votersOf(ctx, c)
+	if err != nil {
+		return false, err
 	}
-	var voters, answered []*voter
-	for _, member := range list.Members {
-		if !member.GetIsLearner() && len(member.GetClientURLs()) > 0 {
-			voters = append(voters, &voter{url: member.GetClientURLs()[0]})
-		}
-	}
+	var answered []*voter
 	for {
 		// Read again once the files are in memory, since the revision has moved on by then.
 		if answered, err = ask(voters, func(v *voter) (err error) {
@@ -341,6 +333,23 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 		*last = seen{}
 	}
 	return true, nil
+}
+
+func votersOf(ctx context.Context, c *clientv3.Client) ([]*voter, error) {
+	var list *clientv3.MemberListResponse
+	if err := request(ctx, func(ctx context.Context) (err error) {
+		list, err = c.MemberList(ctx, clientv3.WithSerializable())
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("list the members: %w", err)
+	}
+	var voters []*voter
+	for _, member := range list.Members {
+		if !member.GetIsLearner() && len(member.GetClientURLs()) > 0 {
+			voters = append(voters, &voter{url: member.GetClientURLs()[0]})
+		}
+	}
+	return voters, nil
 }
 
 // ask has the voters do the next step, and returns those that did it and all before, or an error where they are no quorum.
