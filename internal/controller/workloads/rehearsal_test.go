@@ -1566,6 +1566,15 @@ func TestATransientAnswerOfTheCopyIsReadAgain(t *testing.T) {
 	cutList := s.cut("copy", "/api/v1/secrets", 1)
 	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
+	for _, once := range []*fault{discovery, cutDiscovery, list, cutList} {
+		testenv.Eventually(t, func() error {
+			if once.served.Load() == 0 {
+				c, _ := rehearsed(t, cp)
+				return fmt.Errorf("the sweep has not come to the next read that fails: Rehearsed is %+v", c)
+			}
+			return nil
+		})
+	}
 	expectRehearsed(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed)
 	if discovery.served.Load() != 1 || list.served.Load() != 1 || cutDiscovery.served.Load() != 1 || cutList.served.Load() != 1 {
 		t.Errorf("the copy answered 429 %d times, 503 %d times and cut its discovery %d times and its list %d times, want once each",
