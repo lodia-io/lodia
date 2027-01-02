@@ -193,8 +193,13 @@ func TestAHandshakeHeldPastItsTimeoutGivesItsPlaceBackAndTheNextPassDialsAfterwa
 	if err := passWith(t, r, cp); err != nil {
 		t.Fatalf("the pass behind a handshake that ended at its timeout: %v", err)
 	}
-	if waited := (<-first).Sub(start); waited > 5*time.Second {
-		t.Errorf("the first request of the pass behind it came after %s, want a dial of its own as soon as the handshake's place is given back", waited)
+	select {
+	case at := <-first:
+		if waited := at.Sub(start); waited > 5*time.Second {
+			t.Errorf("the first request of the pass behind it came after %s, want a dial of its own as soon as the handshake's place is given back", waited)
+		}
+	default:
+		t.Error("the pass behind it sent the tenant no request")
 	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 }
