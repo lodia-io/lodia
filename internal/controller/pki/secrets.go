@@ -190,7 +190,9 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	// Later than every time that a component may have restarted for: one from a clock that is ahead would pass for the restart that is asked for now.
 	newest := t.seen.TemplateTime
 	for _, s := range t.existing {
-		newest = later(newest, contract.RestartTime(s.Annotations))
+		// A certificate that has restarted nobody has its time beside it alone.
+		beside, _ := time.Parse(time.RFC3339, string(s.Data[volumewatch.TimeFile]))
+		newest = later(later(newest, beside), contract.RestartTime(s.Annotations))
 	}
 	t.newTime = later(t.now, newest.Add(time.Second))
 	return nil
