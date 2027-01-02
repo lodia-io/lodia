@@ -29,6 +29,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/encryptionkeys"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 func pageCommands(t *testing.T, cp *lodiav1alpha1.ControlPlane, page, heading string) string {
@@ -313,6 +314,9 @@ func TestTheRunbookPutsBackWhatItReadsFromARunningPod(t *testing.T) {
 			}
 			blocks := pageBlocks(t, cp, "runbooks/ca-key.md", c.heading, "sh")
 			run(put + blocks[len(blocks)-1] + c.put)
+			if serving := before["dev-apiserver-serving"]; serving != nil {
+				delete(serving.Data, volumewatch.TimeFile)
+			}
 			for name, was := range before {
 				if s := secretOf(t, cp, name); !maps.EqualFunc(s.Data, was.Data, bytes.Equal) || s.Type != was.Type {
 					t.Errorf("%s holds %v of the type %s, want %v of the type %s", name, slices.Sorted(maps.Keys(s.Data)), s.Type, slices.Sorted(maps.Keys(was.Data)), was.Type)

@@ -405,6 +405,20 @@ func (in *inputs) restartTimes() map[string]time.Time {
 	return out
 }
 
+// secretTimes are the times of the Secrets, and for a serving certificate without one the time that the pods ask for.
+// One that was lost comes back without its time, since nobody restarts for it, and another annotation would restart them all.
+func (in *inputs) secretTimes() map[lodiav1alpha1.Secret]time.Time {
+	out := maps.Clone(in.certificates.RestartTimes)
+	if d := in.deployments[apiServer]; d != nil && out[lodiav1alpha1.APIServerServingSecret].IsZero() {
+		for asked := range strings.SplitSeq(d.Spec.Template.Annotations[secretTimesAnnotation], ",") {
+			if at, ok := strings.CutPrefix(asked, "tls-cert-file="); ok {
+				out[lodiav1alpha1.APIServerServingSecret], _ = time.Parse(time.RFC3339, at)
+			}
+		}
+	}
+	return out
+}
+
 func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, exposed *Exposed, certificates *pki.Answered, open bool, out *Deployed) error {
 	found, held := &out.apiServer.found, p.Held(cp)
 	in, err := p.read(ctx, cp, certificates, time.Now())
@@ -520,7 +534,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		hashes:       restartHashes(cp.Name, files.hashed),
 		restarts:     restarts(cp, in.deployments, in.issuers.now),
 		restartTimes: in.restartTimes(),
-		secretTimes:  in.certificates.RestartTimes,
+		secretTimes:  in.secretTimes(),
 		defaults:     p.Resources,
 		issuers:      plan.render,
 		held:         !released,

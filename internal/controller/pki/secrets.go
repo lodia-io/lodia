@@ -284,6 +284,11 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 				return err
 			}
 		}
+	} else if serving := t.existing[t.secret(lodiav1alpha1.APIServerServingSecret)]; serving != nil {
+		// As clusterBundle does, for one that a person has put back.
+		content := map[string][]byte{volumewatch.TimeFile: []byte(rfc3339(t.newTime))}
+		maps.Copy(content, serving.Data)
+		r.applySecret(ctx, t, serving.Name, serving.Type, content, nil)
 	}
 
 	if err := r.clientBundle(ctx, t); err != nil {

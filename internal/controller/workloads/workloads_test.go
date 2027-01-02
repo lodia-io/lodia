@@ -519,10 +519,12 @@ func expectSecretTimes(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[lodiav1
 	}{
 		{"kube-apiserver", "client-ca-file", lodiav1alpha1.ClientCASecret}, {"kube-apiserver", "etcd-cafile", lodiav1alpha1.EtcdCASecret},
 		{"kube-apiserver", "keys-dir", lodiav1alpha1.ServiceAccountKeysSecret}, {"kube-apiserver", "requestheader-client-ca-file", lodiav1alpha1.FrontProxyCASecret},
-		{"kube-controller-manager", "root-ca-file", lodiav1alpha1.CABundleSecret},
+		{"kube-apiserver", "tls-cert-file", lodiav1alpha1.APIServerServingSecret}, {"kube-controller-manager", "root-ca-file", lodiav1alpha1.CABundleSecret},
 	} {
 		s := secretOf(t, cp, b.secret)
-		stamps[b.secret] = s.Annotations[lodiav1alpha1.RestartTimeAnnotation]
+		if stamps[b.secret] = s.Annotations[lodiav1alpha1.RestartTimeAnnotation]; stamps[b.secret] == "" {
+			continue
+		}
 		if beside := string(s.Data["restart-time"]); beside != stamps[b.secret] {
 			t.Errorf("%s holds the time %q, and its annotation %q", s.Name, beside, stamps[b.secret])
 		}
@@ -560,6 +562,49 @@ func TestAPodWaitsForItsBundlesAndKeysAsOfTheirOwnTimesAlsoWhereOneGoesBack(t *t
 		put(issued)
 		if after := restartTimesOf(t, cp); after != restarts {
 			t.Errorf("an older copy of %s took the restart times from %s to %s", secret, restarts, after)
+		}
+	}
+}
+
+func TestAServingCertificateThatIsLostRestartsNobodyAndIsAsNewAsAPodAsksFor(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	at := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	put := func(change func(*corev1.Secret)) {
+		t.Helper()
+		s := secretOf(t, cp, lodiav1alpha1.APIServerServingSecret)
+		change(s)
+		if err := k8s.Update(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(func(s *corev1.Secret) {
+		metav1.SetMetaDataAnnotation(&s.ObjectMeta, lodiav1alpha1.RestartTimeAnnotation, at)
+		s.Data["restart-time"] = []byte(at)
+	})
+	reconcileThrough(t, cp, unpaused())
+	before := templatesOf(t, cp)
+	if asked := before["kube-apiserver"].Annotations[secretTimes]; !strings.HasSuffix(asked, ",tls-cert-file="+at) {
+		t.Fatalf("an API server asks for %q after a restart for its certificate of %s", asked, at)
+	}
+	for _, c := range []struct {
+		name   string
+		happen func()
+	}{
+		{"without the time beside it", func() { put(func(s *corev1.Secret) { delete(s.Data, "restart-time") }) }},
+		{"lost", func() {
+			buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.APIServerServingSecret.Name(cp.Name))
+		}},
+	} {
+		c.happen()
+		for range 2 {
+			reconcileThrough(t, cp, unpaused())
+		}
+		if after := templatesOf(t, cp); !equality.Semantic.DeepEqual(after, before) {
+			t.Errorf("a serving certificate %s took the pods from %v to %v", c.name, before["kube-apiserver"].Annotations, after["kube-apiserver"].Annotations)
+		}
+		if beside := string(secretOf(t, cp, lodiav1alpha1.APIServerServingSecret).Data["restart-time"]); beside < at {
+			t.Errorf("a pod asks for the serving certificate of %s, and one %s is of %q", at, c.name, beside)
 		}
 	}
 }

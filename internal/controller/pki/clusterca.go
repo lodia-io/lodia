@@ -15,6 +15,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 const (
@@ -213,6 +214,14 @@ func (r *Part) applyClusterLeaf(ctx context.Context, t *tenant, l clusterLeaf) e
 	var annotations map[string]string
 	if leaf != kept && (refuses || l.secret == lodiav1alpha1.KonnectivityServerSecret) {
 		annotations = t.restartTime(stored, true)
+	}
+	if slices.Contains(timed, l.secret) {
+		// A pod may ask for the time of a certificate that has been lost since, so one that restarts nobody gets a new time, too.
+		beside := data(stored, volumewatch.TimeFile)
+		if beside == nil || leaf != kept {
+			beside = []byte(rfc3339(t.newTime))
+		}
+		content[volumewatch.TimeFile] = beside
 	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, annotations)
 	return nil
