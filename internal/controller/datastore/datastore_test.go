@@ -997,6 +997,71 @@ func TestThePassThatWritesAGenerationCountsItsSecretsAsThere(t *testing.T) {
 	}
 }
 
+func TestAPassThatAnotherWriteOfTheStatefulSetOvertakesReadsItAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, cp string
+		write    func(t *testing.T, ns, cp string)
+	}{
+		{"another operator makes its own generation", "two-operators", func(t *testing.T, ns, cp string) {
+			mustPass(t, operatorAt(k8s, revision), ns, cp)
+		}},
+		{"the members' controller records what it waits for", "two-controllers", func(t *testing.T, ns, cp string) {
+			serve(t, ns, cp, etcdtest.Waits("a wait of this test"))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ns, cp := namespace(t), row.cp
+			createClass(t, newClass(cp, "Retain"))
+			classTenant(t, ns, cp, cp)
+			next := renewCertificates(t, ns, cp)
+			var written *appsv1.StatefulSet
+			var told *metav1.Condition
+			ready := func() *metav1.Condition {
+				return meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+			}
+			r := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if written == nil && obj.GetName() == contract.EtcdCertificateSecretName(cp, contract.EtcdServerRole, next) {
+						row.write(t, ns, cp)
+						written, told = getEtcd(t, ns, cp), ready()
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			}), revision)
+			mounted := func(when string) {
+				for _, name := range engine.Secrets(getEtcd(t, ns, cp)) {
+					if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, &corev1.Secret{}); err != nil {
+						t.Errorf("after %s the StatefulSet mounts Secret %s: %v", when, name, err)
+					}
+				}
+			}
+			result, err := passOf(t, r, ns, cp)
+			if written == nil {
+				t.Fatalf("the pass made no Secret of generation %d", next)
+			}
+			mounted("the pass")
+			if now := getEtcd(t, ns, cp); now.ResourceVersion != written.ResourceVersion {
+				t.Errorf("the pass wrote over the StatefulSet, which mounts %v now, and mounted %v", engine.Secrets(now), engine.Secrets(written))
+			}
+			if now := ready(); !reflect.DeepEqual(now, told) {
+				t.Errorf("after the pass DatastoreReady is %+v, want it as it was, %+v", now, told)
+			}
+			wantConflict(t, result, err)
+
+			mustPass(t, r, ns, cp)
+			mounted("the next pass")
+			if named := engine.CertificateGeneration(cp, getEtcd(t, ns, cp)); named < next {
+				t.Errorf("after the next pass the StatefulSet names generation %d, want a new one", named)
+			}
+			if now := ready(); now.Status != metav1.ConditionTrue {
+				t.Errorf("after the next pass DatastoreReady is %+v, want it True", now)
+			}
+		})
+	}
+}
+
 func TestDatastoreClassNotFound(t *testing.T) {
 	ns := namespace(t)
 	create(t, controlPlane(ns, "named", "absent"))
@@ -1179,17 +1244,15 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, &appsv1.StatefulSet{}))
 	})
-	if err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsConflict(err) {
-		t.Fatalf("a pass from a cache that still holds the deleted StatefulSet returned %v, want a conflict", err)
-	}
+	result, err := passOf(t, builder(stale, stale, revision), ns, cp)
+	wantConflict(t, result, err)
 
 	refusal.lift(t)
 	touch(t, ns, cp)
 	recreated := waitEtcd(t, ns, cp, nil)
 	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "StatefulSet stale-etcd has 0 of 1 members serving")
-	if err := decide(t, builder(stale, stale, revision), ns, cp); !apierrors.IsInvalid(err) {
-		t.Fatalf("a pass from a cache that holds the replaced StatefulSet returned %v, want the UID refused", err)
-	}
+	result, err = passOf(t, builder(stale, stale, revision), ns, cp)
+	wantConflict(t, result, err)
 	if etcd := getEtcd(t, ns, cp); etcd.ResourceVersion != recreated.ResourceVersion {
 		t.Errorf("a pass from a cache that holds the replaced StatefulSet moved its replacement from resourceVersion %s to %s", recreated.ResourceVersion, etcd.ResourceVersion)
 	}

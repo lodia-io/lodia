@@ -9,6 +9,7 @@ Another one comes, for a routine renewal or for a step of a rotation, once every
 It waits for nobody in place of a generation that no member could start with, or whose certificates have ended.
 
 Until every member runs the newest generation, none is deleted.
+Then every other one goes, also one that is only half written, whoever writes it.
 
 One [`CredentialRotation`](rotations-run-from-secrets.md) with `credential: EtcdCA` replaces the CA, [by the rule of every CA](a-new-ca-signs-at-once.md) and without a grace.
 It takes two generations: one that trusts both CAs and shows certificates of the new one, and one that trusts the new CA alone.
