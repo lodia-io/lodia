@@ -381,7 +381,7 @@ func (in *inputs) awaited(cp *lodiav1alpha1.ControlPlane, exposed *Exposed, open
 		return waiting(lodiav1alpha1.ReasonWaitingForTarget, in.target)
 	case in.certificates == nil:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, "the certificates of this ControlPlane could not be checked: "+apistatus.Failure(in.unread))
-	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Generation != cp.Generation:
+	case in.certificates.Certificates.Status != metav1.ConditionTrue || in.certificates.Certificates.ObservedGeneration != cp.Generation:
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionCertificatesReady, cp.Generation))
 	case !open:
 		return waiting(lodiav1alpha1.ReasonWaitingForDatastore, "etcd has not served yet, or its restore is not complete; see "+lodiav1alpha1.ConditionDatastoreReady)
