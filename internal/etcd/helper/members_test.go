@@ -318,8 +318,8 @@ func TestWhatTheClusterSaysAndWhatLiesThereDecide(t *testing.T) {
 			}
 
 			h = m.helper()
-			if l, again := h.look(soon(t)), h.current(); l != nil || again.State != page.State {
-				t.Errorf("once more etcd is to start with %+v, and the page says %+v, want %s again", l, again, page.State)
+			if l, again := h.look(soon(t)), h.current(); l != nil || again.State != page.State || (again.Cluster == nil) != (page.Cluster == nil) {
+				t.Errorf("once more etcd is to start with %+v, and the page says %+v, want %+v again", l, again, page)
 			}
 			if after := sums(t, m.claim); !maps.Equal(after, want) {
 				t.Errorf("once more the claim holds\n%v\nwant\n%v", after, want)
