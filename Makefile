@@ -44,6 +44,9 @@ SUITES_pki-workloads = ./internal/controller/pki ./internal/controller/workloads
 SUITES_datastore-tenant = ./internal/controller/datastore ./internal/controller/tenant
 SUITES_others = $(call all-but,./test/api $(RACE_PACKAGES) $(SUITES_pki-workloads) $(SUITES_datastore-tenant))
 SUITES_FLAGS_datastore-tenant = -parallel 8
+SUITES_pki-tenant = ./internal/controller/pki ./internal/controller/tenant
+SUITES_datastore-workloads = ./internal/controller/datastore ./internal/controller/workloads
+SUITES_FLAGS_datastore-workloads = -parallel 8
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go internal/envoygateway/zz_generated.deepcopy.go api/crds/*.yaml $(CHART)/files/crds/*.yaml $(CHART)/files/policies/*.yaml $(CHART)/files/rbac/*.yaml docs/reference/api.md

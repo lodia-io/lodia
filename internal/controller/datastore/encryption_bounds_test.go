@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +48,30 @@ func (w watchedKV) Get(ctx context.Context, key string, opts ...clientv3.OpOptio
 		w.each(clientv3.OpGet(key, opts...), response)
 	}
 	return response, err
+}
+
+type askedMaintenance struct {
+	clientv3.Maintenance
+	asks func() error
+}
+
+func (a askedMaintenance) Status(ctx context.Context, endpoint string) (*clientv3.StatusResponse, error) {
+	if err := a.asks(); err != nil {
+		return nil, err
+	}
+	return a.Maintenance.Status(ctx, endpoint)
+}
+
+func (e *encryptedTenant) committed(t *testing.T) *clientv3.StatusResponse {
+	t.Helper()
+	if _, err := e.etcd.Compact(t.Context(), 1, clientv3.WithCompactPhysical()); err != nil {
+		t.Fatal(err)
+	}
+	status, err := e.etcd.Status(t.Context(), e.endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
 }
 
 func (e *encryptedTenant) dials(change func(*clientv3.Client)) {
@@ -382,5 +408,137 @@ func TestACauseThatComesBackAfterAGoodPassIsLoggedAgain(t *testing.T) {
 	}
 	if len(lines) != 2 {
 		t.Errorf("a cause that went and came back within eight minutes is logged as %q, want two lines", lines)
+	}
+}
+
+func TestAPassKeepsEtcdsFileBelowTheQuota(t *testing.T) {
+	t.Parallel()
+	const quota = 16 << 20
+	for name, row := range map[string]struct {
+		secrets int
+		beside  func(*encryptedTenant, *http.Request) error
+	}{
+		"another-writer": {120, func(e *encryptedTenant, r *http.Request) error {
+			if !strings.HasSuffix(r.URL.Path, "/00000") {
+				return nil
+			}
+			for i := range 95 {
+				if _, err := e.etcd.Put(r.Context(), fmt.Sprintf("/registry/configmaps/web/%d", i), strings.Repeat("v", 100<<10)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		"no-answers": {250, func(e *encryptedTenant, r *http.Request) error {
+			if _, err := e.etcd.Put(r.Context(), secretsInEtcd+"web"+r.URL.Path[strings.LastIndex(r.URL.Path, "/"):], e.value("key-2")); err != nil {
+				return err
+			}
+			panic(http.ErrAbortHandler)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := encrypted(t, name, testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
+			e.size = 32 << 10
+			for some := range slices.Chunk(numbered("web", row.secrets), 25) {
+				e.put(t, "key-1", some...)
+			}
+			version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+			e.meets = func(r *http.Request) bool {
+				if r.Method == http.MethodPatch {
+					if err := row.beside(e, r); err != nil {
+						t.Error(err)
+					}
+				}
+				return false
+			}
+			status, _ := e.pass(t)
+			after, on := e.committed(t), e.on(t)
+			if after.DbSize >= quota || on["key-2"] == 0 || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) {
+				t.Errorf("a pass leaves a file of %d bytes of %d, the values on %v and the status %+v, want a file below the quota, some on key-2, and the wait for room", after.DbSize, quota, on, status)
+			}
+		})
+	}
+}
+
+func TestSecretsGoIntoTheFreePagesOfALongFileAndALargeOneWaits(t *testing.T) {
+	t.Parallel()
+	const quota = 16 << 20
+	members := testetcd.StartCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.QuotaBackendBytes = quota }).Members
+	e := encryptedIn(t, "long", members[0].ClientURL, quota, encryptionFile(t, "key-1"))
+	put := func(key string, size int) {
+		t.Helper()
+		if _, err := e.etcd.Put(t.Context(), key, strings.Repeat("v", size)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 200 {
+		put(fmt.Sprintf("/bulk/%d", i), 60<<10)
+	}
+	deleted, err := e.etcd.Delete(t.Context(), "/bulk/", clientv3.WithPrefix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.etcd.Compact(t.Context(), deleted.Header.GetRevision()); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range members {
+		for used := int64(quota); used > quota/10; time.Sleep(20 * time.Millisecond) {
+			put("/commits", 1)
+			status, err := e.etcd.Status(t.Context(), m.ClientURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			used = status.DbSizeInUse
+		}
+	}
+	for _, m := range members[:2] {
+		if _, err := e.etcd.Defragment(t.Context(), m.ClientURL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.size = 900 << 10
+	e.put(t, "key-1", "db/large")
+	e.size = 4 << 10
+	small := numbered("app", 300)
+	e.put(t, "key-1", append(small, "web/behind")...)
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	status, _ := e.pass(t)
+	if on := e.on(t); on["key-2"] != len(small) || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) {
+		t.Errorf("with one member's file near the quota and free inside the values are on %v and the status is %+v, want the %d small ones before the large one on key-2, and the wait for room", on, status, len(small))
+	}
+	if _, err := e.etcd.Defragment(t.Context(), members[2].ClientURL); err != nil {
+		t.Fatal(err)
+	}
+	if status := e.passes(t, 2*time.Minute); status != e.at(version) {
+		t.Errorf("once that file is short the status is %+v, want %s rewritten", status, version)
+	}
+}
+
+func TestAQuestionToEtcdThatFailsEndsAPassAndTheNextWritesTheRest(t *testing.T) {
+	t.Parallel()
+	const quota = 16 << 20
+	e := encrypted(t, "cut", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
+	e.size = 4 << 10
+	names := numbered("web", 300)
+	e.put(t, "key-1", names...)
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	asked := 0
+	e.dials(func(c *clientv3.Client) {
+		c.Maintenance = askedMaintenance{c.Maintenance, func() error {
+			if asked++; asked == 2 {
+				return errors.New("etcd does not answer")
+			}
+			return nil
+		}}
+	})
+	status, after := e.pass(t)
+	first := len(e.sent())
+	if status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version}) || first == 0 || after > time.Minute {
+		t.Errorf("a pass whose second question fails has sent %d writes, reports %+v and comes back in %s, want some, nothing to wait for, and within a minute", first, status, after)
+	}
+	status, _ = e.pass(t)
+	if second := len(e.sent()); status != e.at(version) || first+second != len(names) {
+		t.Errorf("the next pass sends %d writes after %d and reports %+v, want each of %d Secrets written once", second, first, status, len(names))
 	}
 }

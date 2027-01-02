@@ -1,0 +1,37 @@
+name: lab-split-tests-pairs
+
+on:
+  push:
+    branches: [lab/split-tests-pairs]
+
+permissions:
+  contents: read
+
+jobs:
+  pairs:
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        run: [1, 2, 3, 4, 5, 6]
+        suites: [pki-tenant, datastore-workloads]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: mkdir -p ~/.cache/go-build && date +%s > ~/.cache/go-build/trim.txt
+      - run: go clean -testcache
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.1
+      - run: |
+          export LAB_FILE="$RUNNER_TEMP/lab.txt"
+          /usr/bin/time -f 'LAB-ALL wall %e user %U sys %S' make test-suites SUITES=${{ matrix.suites }} SUITES_TIMEOUT=15m
+      - if: always()
+        run: cat "$RUNNER_TEMP/lab.txt"
