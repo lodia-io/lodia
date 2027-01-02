@@ -139,9 +139,9 @@ func (h *Handle) Unfinished(ctx context.Context, directory string) ([]Upload, er
 			return at, err
 		}
 		for _, upload := range uploads {
-			if upload.ID == "" || upload.Started.IsZero() {
+			if upload.Started.IsZero() {
 				// Without a time it would look old to whoever ends the old ones.
-				return at, incomplete(prefix, fmt.Sprintf("names no ID or no time of an upload of %q", upload.Key))
+				return at, incomplete(prefix, fmt.Sprintf("names no time of an upload of %q", upload.Key))
 			}
 			upload.Key = strings.TrimPrefix(upload.Key, h.prefix)
 			all = append(all, upload)

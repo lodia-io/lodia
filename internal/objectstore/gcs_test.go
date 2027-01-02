@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.lodia.io/lodia/internal/objectstore"
@@ -55,8 +56,9 @@ func gcsOver(t *testing.T, f *storetest.GCS) *promising {
 				f.Put(key)
 			}
 		},
-		dropBucket: f.DropBucket,
-		left:       f.Left,
+		refuseFirst: func(string) { f.Next("Delete", storetest.Fault{Status: http.StatusForbidden, Code: "forbidden"}) },
+		dropBucket:  f.DropBucket,
+		left:        f.Left,
 	}
 }
 
@@ -139,6 +141,9 @@ func TestGooglesClientTakesNothingOfTheMachine(t *testing.T) {
 func TestAnAccountThatCannotBeUsedIsRefusedWithoutItsValues(t *testing.T) {
 	f := storetest.NewGCS(t, bucket)
 	storetest.Clean(t)
+	at := func(uri string) objectstore.Credentials {
+		return without(t, f.Account(), func(file map[string]any) { file["token_uri"] = uri })
+	}
 	typed := func(kind string) objectstore.Credentials {
 		return without(t, f.Account(), func(file map[string]any) { file["type"] = kind })
 	}
@@ -159,6 +164,10 @@ func TestAnAccountThatCannotBeUsedIsRefusedWithoutItsValues(t *testing.T) {
 		"no private key":                    {without(t, f.Account(), func(file map[string]any) { delete(file, "private_key") }), "no client_email or no private_key"},
 		"no email":                          {without(t, f.Account(), func(file map[string]any) { delete(file, "client_email") }), "no client_email or no private_key"},
 		"a private key that is none":        {without(t, f.Account(), func(file map[string]any) { file["private_key"] = "the-private-key" }), "the private_key of serviceaccount.json cannot be read"},
+		"a token server on no port":         {at("https://oauth2.googleapis.com:the-private-key/token"), "the token_uri of serviceaccount.json"},
+		"a token server behind a space":     {at(" https://oauth2.googleapis.com/token"), "the token_uri of serviceaccount.json"},
+		"a token server without a host":     {at("/token"), "the token_uri of serviceaccount.json"},
+		"a token server of another scheme":  {at("ftp://oauth2.googleapis.com/token"), "the token_uri of serviceaccount.json"},
 		"a bundle without a certificate":    {objectstore.Credentials{accountKey: f.Account()[accountKey], "trustedCaCert": []byte("the-private-key")}, "trustedCaCert holds no certificate"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -201,9 +210,16 @@ func TestAnEndpointIsTheRootOfGooglesAPI(t *testing.T) {
 	}
 }
 
+func gcsOnPipes(t *testing.T) (*promising, *objectstore.Handle) {
+	t.Helper()
+	pipes := storetest.NewPipes()
+	p := gcsOver(t, storetest.GCSOn(t, bucket, pipes))
+	h := p.open(t)
+	h.ConnectBy(pipes.Dial)
+	return p, h
+}
+
 func TestACallToGoogleIsGivenUpOnceItStandsStillAndNotSentAgain(t *testing.T) {
-	const patience = 3 * time.Second
-	t.Cleanup(objectstore.SetPatience(patience))
 	putting := func(ctx context.Context, h *objectstore.Handle) error {
 		return h.Put(ctx, savedKey, bytes.NewReader(content(partSize+1)))
 	}
@@ -239,32 +255,48 @@ func TestACallToGoogleIsGivenUpOnceItStandsStillAndNotSentAgain(t *testing.T) {
 			name += " in its answer"
 		}
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			p := gcsInMemory(t)
-			p.Write(stored, content(1<<10))
-			c.fault.Hold = make(chan struct{})
-			p.Next(c.operation, c.fault)
-			err := c.call(t.Context(), p.open(t))
-			if err == nil || objectstore.Quote(err) != "the store moved no byte for 3s" {
-				t.Errorf("got %v, want the call given up by its patience", err)
-			}
-			if unknown := errors.Is(err, objectstore.ErrOutcomeUnknown); unknown != (c.operation == "Last") {
-				t.Errorf("the error says that nobody can tell: %t: %v", unknown, err)
-			}
-			if got := p.asked(c.operation); got != 1 {
-				t.Errorf("the store was asked %d times for %s, want once", got, c.operation)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				p, h := gcsOnPipes(t)
+				p.Write(stored, content(1<<10))
+				c.fault.Hold = make(chan struct{})
+				p.Next(c.operation, c.fault)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+				defer cancel()
+				err := c.call(ctx, h)
+				stands(t, err)
+				if unknown := errors.Is(err, objectstore.ErrOutcomeUnknown); unknown != (c.operation == "Last") {
+					t.Errorf("the error says that nobody can tell: %t: %v", unknown, err)
+				}
+				if got := p.asked(c.operation); got != 1 {
+					t.Errorf("the store was asked %d times for %s, want once", got, c.operation)
+				}
+			})
 		})
 	}
 	t.Run("and not while it moves bytes slowly", func(t *testing.T) {
-		t.Parallel()
-		p := gcsInMemory(t)
-		p.Next("Chunk", storetest.Fault{Rate: 4 * mib})
+		synctest.Test(t, func(t *testing.T) {
+			p, h := gcsOnPipes(t)
+			p.Next("Chunk", storetest.Fault{Rate: mib / 4})
+			began := time.Now()
+			put(t, h, savedKey, content(partSize))
+			p.holds(t, stored, content(partSize))
+			if took := time.Since(began); took < time.Minute {
+				t.Errorf("the chunk took %s, want it past the 30 s that it may stand still", took)
+			}
+		})
+	})
+}
+
+func TestATryOfACallToGoogleWaitsForThePassingOfAFault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, h := gcsOnPipes(t)
+		p.Next("List", times(2, storetest.Fault{Status: http.StatusServiceUnavailable, Code: "backendError"})...)
 		began := time.Now()
-		put(t, p.open(t), savedKey, content(partSize))
-		p.holds(t, stored, content(partSize))
-		if took := time.Since(began); took < patience {
-			t.Errorf("the chunk took %s, want it past the patience", took)
+		if _, err := h.List(t.Context(), directory); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(began); took <= 0 || took > 3*time.Second {
+			t.Errorf("three tries took %s, want a pause before each later one, of a second and of two at the most", took)
 		}
 	})
 }
@@ -528,6 +560,7 @@ func TestAnAnswerOfGooglesIsQuotedByItsFirstReasonAndNeverItsPage(t *testing.T) 
 		"a page of 404": {http.StatusNotFound, page, "404: Not Found", true},
 		"a redirect":    {http.StatusTemporaryRedirect, "", "307: Temporary Redirect", true},
 		"a 400":         {http.StatusBadRequest, `{"error":{"code":400,"message":"Invalid argument.","errors":[{"reason":"invalid"}]}}`, "invalid: Invalid argument.", true},
+		"a 412":         {http.StatusPreconditionFailed, `{"error":{"code":412,"message":"A policy forbids it.","errors":[{"reason":"orgPolicyConstraintFailed"}]}}`, "orgPolicyConstraintFailed: A policy forbids it.", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -589,6 +622,37 @@ func TestAnEmptyPageOfGooglesIsNotTheLast(t *testing.T) {
 	p.nothingLeft(t)
 }
 
+func TestAnEmptyPageOfGooglesThatNamesItselfFailsItsListing(t *testing.T) {
+	for operation, l := range map[string]listed{"List": ofGoogle.listings()[0], "ListVersions": ofGoogle.listings()[1]} {
+		t.Run(operation, func(t *testing.T) {
+			p := gcsInMemory(t)
+			p.replace(operation, func(string) string { return `{"kind":"storage#objects","nextPageToken":"again"}` })
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			_, err := l.list(ctx, p.open(t))
+			refused(t, err, "ListingIncomplete")
+			if got := p.asked(operation); got != 2 {
+				t.Errorf("the store was asked for %d pages, want 2", got)
+			}
+		})
+	}
+}
+
+func TestAnEntryOfGooglesThatIsNoObjectFailsItsListing(t *testing.T) {
+	p := gcsInMemory(t)
+	p.Put(stored)
+	for _, operation := range []string{"List", "ListVersions"} {
+		p.replace(operation, func(string) string { return `{"kind":"storage#objects","items":[null]}` })
+	}
+	h := p.open(t)
+	_, listed := h.List(t.Context(), directory)
+	_, deleted := objectstore.Delete(t.Context(), p.location, p.credentials)
+	for _, err := range []error{listed, h.DeleteSave(t.Context(), saved(objectstore.CauseFirst)), deleted} {
+		refused(t, err, "ListingIncomplete")
+	}
+	p.holds(t, stored, []byte("x"))
+}
+
 func TestAnEntryOfGooglesWithoutATimeOrAGenerationFailsItsListing(t *testing.T) {
 	for field, l := range map[string]listed{"timeCreated": ofGoogle.listings()[0], "generation": ofGoogle.listings()[1]} {
 		t.Run(field, func(t *testing.T) {
@@ -603,6 +667,70 @@ func TestAnEntryOfGooglesWithoutATimeOrAGenerationFailsItsListing(t *testing.T) 
 				t.Errorf("the store keeps %v, want all of %v", got, before)
 			}
 		})
+	}
+}
+
+func TestADeletionOfGooglesTellsItsFirstRefusal(t *testing.T) {
+	kept := storetest.Fault{Status: http.StatusForbidden, Code: "retentionPolicyNotMet"}
+	for name, c := range map[string]struct {
+		faults         []storetest.Fault
+		asked, deleted int
+	}{
+		"before another":                 {[]storetest.Fault{{}, kept, {Status: http.StatusForbidden, Code: "forbidden"}}, 4, 2},
+		"and stops where no answer came": {append([]storetest.Fault{{}, kept}, times(3, storetest.Fault{Cut: true})...), 5, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := gcsInMemory(t)
+			p.Put(ownPrefix+"/a", ownPrefix+"/b", ownPrefix+"/c", ownPrefix+"/d")
+			p.Next("Delete", c.faults...)
+			progress, err := objectstore.Delete(t.Context(), p.location, p.credentials)
+			refused(t, err, kept.Code)
+			if progress.Deleted != c.deleted || p.asked("Delete") != c.asked {
+				t.Errorf("got %+v after %d calls, want %d deleted after %d", progress, p.asked("Delete"), c.deleted, c.asked)
+			}
+		})
+	}
+}
+
+func TestADeletionOfGooglesEndsWhereTheAccountIsRefusedAToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, h := gcsOnPipes(t)
+		p.fake.(*storetest.GCS).Lifetime = 11 * time.Second
+		p.keepHistory(stored)
+		p.Next("Delete", storetest.Fault{Delay: 2 * time.Second})
+		p.Next("Token", storetest.Fault{}, storetest.Fault{Status: http.StatusBadRequest, Code: "invalid_grant"})
+		refused(t, h.DeleteSave(t.Context(), saved(objectstore.CauseFirst)), "invalid_grant")
+		if tokens, left := p.asked("Token"), p.left(); tokens != 2 || len(left) != 2 {
+			t.Errorf("the store was asked for %d tokens and keeps %v, want 2 and two of three versions", tokens, left)
+		}
+	})
+}
+
+func TestAnAnswerOfGooglesThatSaysNoLengthFailsTheGet(t *testing.T) {
+	f := storetest.NewGCS(t, bucket)
+	l, c := behind(t, f, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Query().Get("alt") != "media" {
+			return false
+		}
+		_, _ = io.WriteString(w, "some bytes")
+		_ = http.NewResponseController(w).Flush()
+		return true
+	})
+	if r, size, err := opened(t, l, c).Get(t.Context(), savedKey); err == nil {
+		_ = r.Close()
+		t.Errorf("an answer without a length gave a body of %d bytes", size)
+	}
+}
+
+func TestAnAccountWithoutItsIDsLeavesTheStoresWordsWhole(t *testing.T) {
+	f := storetest.NewGCS(t, bucket)
+	storetest.Clean(t)
+	h := opened(t, gcsLocation(bucket, f.URL), without(t, f.Account(), func(file map[string]any) { delete(file, "client_id"); file["private_key_id"] = " " }))
+	f.Next("List", storetest.Fault{Status: http.StatusForbidden, Code: "forbidden", Says: "no right to list"})
+	_, err := h.List(t.Context(), directory)
+	if got := objectstore.Quote(err); got != "forbidden: no right to list" {
+		t.Errorf("Quote is %q, want the store's words as they are", got)
 	}
 }
 

@@ -19,7 +19,7 @@ type backend interface {
 	get(ctx context.Context, key string) (io.ReadCloser, int64, error)
 
 	// objects, versions and uploads return one page of a listing, once it is checked.
-	// An object whose size the store does not name has one below zero.
+	// On S3 an object whose size is not named has one below zero; Google's client reads that as 0.
 	objects(ctx context.Context, prefix string, from marker) ([]Object, position, error)
 	versions(ctx context.Context, prefix string, from marker) ([]version, position, error)
 	uploads(ctx context.Context, prefix string, from marker) ([]Upload, position, error)

@@ -49,6 +49,7 @@ type promising struct {
 	replace     func(operation string, edit func(body string) string)
 	keepHistory func(keys ...string)
 	startUpload func(keys ...string)
+	refuseFirst func(key string)
 	dropBucket  func()
 	left        func() []string
 }
@@ -115,6 +116,7 @@ func s3InMemory(t *testing.T) *promising {
 			}
 		},
 		startUpload: f.StartUpload,
+		refuseFirst: func(key string) { f.KeyErrors[key] = "AccessDenied" },
 		dropBucket:  func() { f.Gone = true },
 		left:        func() []string { return remaining(f, "") },
 	}
@@ -489,6 +491,7 @@ var promises = []struct {
 		for name, body := range map[string]string{
 			"an empty body":          "",
 			"an empty JSON object":   "{}",
+			"null":                   "null",
 			"a web page":             "<!DOCTYPE html><html><body>welcome</body></html>",
 			"another listing of S3":  `<?xml version="1.0" encoding="UTF-8"?><ListAllMyBucketsResult xmlns="` + storetest.Namespace + `"></ListAllMyBucketsResult>`,
 			"another Google listing": `{"kind":"storage#buckets"}`,
@@ -554,6 +557,17 @@ var promises = []struct {
 					t.Errorf("the store keeps %v, want the neighbour alone", left)
 				}
 			})
+		}
+	}},
+	{"a deletion goes on past an object that the store keeps", func(t *testing.T, k kind) {
+		p := k.start(t)
+		kept := ownPrefix + "/a"
+		p.Put(kept, ownPrefix+"/b", ownPrefix+"/c")
+		p.refuseFirst(kept)
+		progress, err := objectstore.Delete(t.Context(), p.location, p.credentials)
+		refused(t, err, k.forbidden)
+		if left := p.left(); progress.Empty || progress.Deleted != 2 || len(left) != 1 || !strings.Contains(left[0], kept) {
+			t.Errorf("got %+v, and the store keeps %v; want two deleted and the first kept", progress, left)
 		}
 	}},
 	{"an object that is gone before its deletion fails nothing", func(t *testing.T, k kind) {

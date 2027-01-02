@@ -361,6 +361,9 @@ func (s *s3Store) uploads(ctx context.Context, prefix string, from marker) ([]Up
 	}
 	uploads, keys := make([]Upload, 0, len(page.Uploads)), make([]string, 0, len(page.Uploads))
 	for _, upload := range page.Uploads {
+		if aws.ToString(upload.UploadId) == "" {
+			return nil, position{}, incomplete(prefix, fmt.Sprintf("names no ID of an upload of %q", aws.ToString(upload.Key)))
+		}
 		uploads, keys = append(uploads, Upload{Key: aws.ToString(upload.Key), ID: aws.ToString(upload.UploadId), Started: aws.ToTime(upload.Initiated)}), append(keys, aws.ToString(upload.Key))
 	}
 	at := position{more: aws.ToBool(page.IsTruncated), next: marker{key: aws.ToString(page.NextKeyMarker), id: aws.ToString(page.NextUploadIdMarker)}}
@@ -471,8 +474,7 @@ func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
 }
 
 func (s *s3Store) end(ctx context.Context, key, id string) error {
-	_, sent := marker{id: id}.sent()
-	return refused(s.abort(ctx, key, sent))
+	return refused(s.abort(ctx, key, &id))
 }
 
 func (s *s3Store) abort(ctx context.Context, key string, id *string) error {

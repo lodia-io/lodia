@@ -84,6 +84,10 @@ func openGCS(location Location, credentials Credentials, watched bool) (backend,
 	if err != nil {
 		return nil, nil, unusable("%s cannot be read as the file of a service account", accountKey)
 	}
+	// Else the library fails before its request, as it does with a private_key that it cannot read.
+	if at, err := url.Parse(config.TokenURL); err != nil || at.Host == "" || at.Scheme != "https" && at.Scheme != "http" {
+		return nil, nil, unusable("the token_uri of %s is not the address of a token server, such as https://oauth2.googleapis.com/token", accountKey)
+	}
 	endpoint, err := gcsEndpoint(location.Endpoint)
 	if err != nil {
 		return nil, nil, err
@@ -381,6 +385,9 @@ func (g *gcsStore) list(ctx context.Context, prefix string, from marker, version
 			}
 			return nil, position{}, failed
 		}
+		if slices.Contains(page.Items, nil) {
+			return nil, position{}, incomplete(prefix, "holds an entry that is no object")
+		}
 		// An empty page may have others behind it
 		// (https://docs.cloud.google.com/storage/docs/json_api/v1/objects/list).
 		if next := page.NextPageToken; len(page.Items) > 0 || next == "" || next == token {
@@ -396,13 +403,23 @@ func (g *gcsStore) list(ctx context.Context, prefix string, from marker, version
 }
 
 func (g *gcsStore) remove(ctx context.Context, objects []version) (int, error) {
-	for deleted, v := range objects {
+	deleted := 0
+	var first error
+	for _, v := range objects {
 		err := g.service.Delete(g.bucket, v.key).Context(ctx).Do(googleapi.QueryParameter("generation", *v.id))
-		if err != nil && !absent(err) {
-			return deleted, g.failure("objects.delete", err)
+		if err == nil || absent(err) {
+			deleted++
+			continue
+		}
+		failed := g.failure("objects.delete", err)
+		first = cmp.Or(first, failed)
+		// What refused the token, or gave no answer, would fail the next object, too.
+		_, said := errors.AsType[*googleapi.Error](err)
+		if _, refused := errors.AsType[*Refused](failed); !said || !refused {
+			break
 		}
 	}
-	return len(objects), nil
+	return deleted, first
 }
 
 // absent says whether Google says that there is no such object or bucket, and not a server that knows nothing of its API.
@@ -435,7 +452,9 @@ func (g *gcsStore) failure(call string, err error) error {
 	if len(said.Errors) > 0 && said.Errors[0].Reason != "" {
 		code = said.Errors[0].Reason
 	}
-	if refusal("", said.Code) || said.Code == http.StatusBadRequest || said.Code == http.StatusNotFound {
+	// Lodia sends no precondition, so a 412 is a policy's
+	// (https://docs.cloud.google.com/storage/docs/json_api/v1/status-codes#412_Precondition_Failed).
+	if refusal("", said.Code) || slices.Contains([]int{http.StatusBadRequest, http.StatusNotFound, http.StatusPreconditionFailed}, said.Code) {
 		return &Refused{Code: code, Message: message}
 	}
 	return &answered{code: code, message: message, text: call + " was answered " + code + ": " + message}

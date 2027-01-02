@@ -373,6 +373,18 @@ func TestAnEntryWithoutATimeOrASizeFailsItsListing(t *testing.T) {
 	}
 }
 
+func TestAnUploadWithoutAnIDFailsTheDeletionOfItsPrefix(t *testing.T) {
+	p := s3InMemory(t)
+	p.startUpload(stored)
+	id := regexp.MustCompile(`<UploadId>[^<]*</UploadId>`)
+	p.replace(ofS3.uploads, func(body string) string { return id.ReplaceAllString(body, "") })
+	_, err := objectstore.Delete(t.Context(), p.location, p.credentials)
+	refused(t, err, "ListingIncomplete")
+	if left := p.left(); len(left) != 1 || p.asked(ofS3.end) > 0 {
+		t.Errorf("the store keeps %v after %v, want the upload, and no call to end it", left, p.Operations())
+	}
+}
+
 func TestAVersionWithoutAKeyFailsTheDeletion(t *testing.T) {
 	for _, element := range []string{"Version", "DeleteMarker"} {
 		t.Run(element, func(t *testing.T) {
