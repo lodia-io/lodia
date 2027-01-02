@@ -728,7 +728,8 @@ func (r *reading) unheld() bool {
 
 // outlived is a pod whose claim is marked for deletion and whose member etcd's list and the record have both lost.
 // One that is ending already goes by force where nobody is left to end it.
-// Where nobody answers it is so only for a volume that shows nothing and is not known to have held data: one that cannot be written, and under a start any.
+// Where nobody answers it is so only for a volume that shows nothing and is not known to have held data.
+// Without a start only one that cannot be written counts.
 func (r *reading) outlived(i int, m memory, now time.Time) bool {
 	switch {
 	case r.members[i].pod == nil || !r.live(i) && !r.cutOff(i, m, now) || !r.claimEnds(i) || r.listed(i) != nil || r.onRecord(i):

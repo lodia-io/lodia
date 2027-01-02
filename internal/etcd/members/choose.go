@@ -324,11 +324,11 @@ func roll(r *reading, m memory, now time.Time) []step {
 	return append(steps, step{waits: r.rolling(older[0])})
 }
 
-// spared says that the others serve without the voter: each has done so for a while, and is connected to each other.
+// spared says that the others serve without the voter: each has done so for a while, and all are connected.
 // Where nobody answers, the while has to do.
-// A listed member that is not wanted goes first, since the quorum may need it while the pod is away.
-// Of three voters a pod that is not Ready goes before it: the other two serve, and the member may wait for just this pod.
-// A voter whose claim is gone has to be mended first, since its next pod would bring no data.
+// A listed member that is not wanted goes first, since the quorum may need it meanwhile.
+// Of three voters a pod that is not Ready goes before it, since the newer template may mend it.
+// A voter whose claim is gone is mended first, since its next pod has no data.
 func (r *reading) spared(i int, m memory, now time.Time) bool {
 	if r.quorum != nil && r.leader() < 0 || r.quorum == nil && !lasts(m.unanswered, silence, now) {
 		return false
