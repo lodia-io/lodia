@@ -341,7 +341,10 @@ func (g *gcsStore) versions(ctx context.Context, prefix string, from marker) ([]
 func (g *gcsStore) list(ctx context.Context, prefix string, from marker, versions bool) ([]*storage.Object, position, error) {
 	token := from.key
 	for {
-		call := g.service.List(g.bucket).Prefix(prefix).Versions(versions).Context(ctx)
+		call := g.service.List(g.bucket).Prefix(prefix).Context(ctx)
+		if versions {
+			call.Versions(true)
+		}
 		if token != "" {
 			call.PageToken(token)
 		}
