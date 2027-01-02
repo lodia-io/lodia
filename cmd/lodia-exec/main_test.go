@@ -34,6 +34,8 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"gopkg.in/natefinch/lumberjack.v2"
 	"k8s.io/client-go/rest"
@@ -991,6 +993,10 @@ func answering(stream grpc.ServerStream) error { return stream.SendMsg(&etcdserv
 
 func learning(grpc.ServerStream) error { return rpctypes.ErrGRPCNotSupportedForLearner }
 
+func late(grpc.ServerStream) error {
+	return status.Error(codes.DeadlineExceeded, "stream terminated by RST_STREAM with error code: CANCEL")
+}
+
 func mute(grpc.ServerStream) error {
 	time.Sleep(time.Minute)
 	return nil
@@ -1062,11 +1068,12 @@ func TestWaitEtcdRunsItsCommandOnceAndOnTheFirstAnswerOfAnyMember(t *testing.T) 
 
 func TestWaitEtcdSaysSixTimesAnHourWhyEachMemberHoldsItBackAndEndsOnceItIsTold(t *testing.T) {
 	log, ran := inFakeTime(t, time.Hour-waitEvery/2, func(t *testing.T) map[string]dial {
-		return map[string]dial{"learner": reading(t, learning), "mute": reading(t, mute), "refusing": refusing, "silent": silent}
+		return map[string]dial{"learner": reading(t, learning), "mute": reading(t, mute), "late": reading(t, late), "refusing": refusing, "silent": silent}
 	})
 	causes := []string{
 		`"error":"read through the quorum of http://learner: etcdserver: rpc not supported for learner"`,
 		`"error":"read through the quorum of http://mute: timed out"`,
+		`"error":"read through the quorum of http://late: timed out"`,
 		`"error":"connect to http://refusing: connection error: desc = \"transport: Error while dialing: connection refused\""`,
 		`"error":"http://silent accepts the connection and does not answer, as an etcd does until it has a quorum"`,
 	}
