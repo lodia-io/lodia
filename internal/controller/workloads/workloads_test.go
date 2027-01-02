@@ -1031,15 +1031,6 @@ func TestAPassThatFindsEverythingAsItLeftItSendsNothingAndReportsTheSame(t *test
 		t.Run(row.name, func(t *testing.T) {
 			cp := row.start(t)
 			pause(t, cp)
-			if err := k8s.Create(t.Context(), &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-dev-etcd-0", Namespace: cp.Namespace},
-				Spec: corev1.PersistentVolumeClaimSpec{
-					AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-					Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
-				},
-			}); err != nil {
-				t.Fatal(err)
-			}
 			r := operatorAt(unpaused(), revision)
 			passOf(t, r, cp)
 

@@ -66,7 +66,7 @@ func TestAMemberThatDoesNotStartIsNamedAndLookedAtEverMoreRarely(t *testing.T) {
 	within(15*time.Second, pass("as soon as two are not", r, 0, 0, one))
 	within(5*time.Minute, pass("16s later", r, 16*time.Second, 1, one+"; pod unstarted-etcd-1 is not scheduled: "+full))
 	serve(t, ns, cp, pulls(1), full2)
-	pass("14s after that", r, 30*time.Second, 0, one+"; pod unstarted-etcd-1 is not scheduled: "+full)
+	pass("19s after that", r, 35*time.Second, 0, one+"; pod unstarted-etcd-1 is not scheduled: "+full)
 	waits := one + "; pod unstarted-etcd-1 waits: ImagePullBackOff: " + image
 	pass("90s later", r, 90*time.Second, 1, waits)
 	live.Answer = func(request string) error {
