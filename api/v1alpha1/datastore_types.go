@@ -61,10 +61,10 @@ type DatastoreClassSpec struct {
 
 // EtcdSettings configure etcd members.
 type EtcdSettings struct {
-	// quotaBackendBytes is the database size past which etcd takes no writes but deletes until space is freed.
+	// quotaBackendBytes is the database size past which etcd takes no writes but deletes until space is freed. It is 64Mi or more.
 	// +optional
 	// +kubebuilder:default="4Gi"
-	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="must be greater than zero"
+	// +kubebuilder:validation:XValidation:rule="!quantity(string(self)).isLessThan(quantity('64Mi'))",message="must be at least 64Mi, such as 4Gi: a number without a unit is in bytes"
 	QuotaBackendBytes *resource.Quantity `json:"quotaBackendBytes,omitempty"`
 
 	// resources of each member's etcd, merged by name over the operator's defaults.resources.etcd.

@@ -185,12 +185,14 @@ spec:
                     - type: string
                     default: 4Gi
                     description: quotaBackendBytes is the database size past which
-                      etcd takes no writes but deletes until space is freed.
+                      etcd takes no writes but deletes until space is freed. It is
+                      64Mi or more.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                     x-kubernetes-validations:
-                    - message: must be greater than zero
-                      rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                    - message: 'must be at least 64Mi, such as 4Gi: a number without
+                        a unit is in bytes'
+                      rule: '!quantity(string(self)).isLessThan(quantity(''64Mi''))'
                   resources:
                     description: resources of each member's etcd, merged by name over
                       the operator's defaults.resources.etcd.

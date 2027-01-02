@@ -960,7 +960,7 @@ EtcdSettings configure etcd members.
 
 | Field | Type | |
 | --- | --- | --- |
-| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | The database size past which etcd takes no writes but deletes until space is freed. Default: `4Gi`. |
+| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | The database size past which etcd takes no writes but deletes until space is freed. It is 64Mi or more. Default: `4Gi`. |
 | `resources` | [Resources](#resources) | resources of each member's etcd, merged by name over the operator's defaults.resources.etcd. |
 | `sidecarResources` | [Resources](#resources) | sidecarResources of the container that saves each member's etcd to the store of backup, merged by name over the operator's defaults.resources.etcd-backup-restore. |
 
