@@ -307,7 +307,7 @@ func (h *Helper) listed(list *clientv3.MemberListResponse, v volume, page etcdpa
 			err = errors.Join(h.remove(asideGoes, h.data+aside), h.remove("data is deleted", h.data))
 		}
 		if err != nil {
-			page.State, page.Failed, page.Waits = etcdpage.StateFailed, err.Error(), writable
+			page.State, page.Failed, page.Waits, page.Cluster = etcdpage.StateFailed, err.Error(), writable, h.cluster()
 			break
 		}
 		return &launch{words: append(v.words, h.seen.id), joins: id, flags: []string{existing, "--initial-cluster=" + h.initialCluster(list.Members, me)}}

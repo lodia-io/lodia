@@ -342,6 +342,7 @@ func TestAMemberThatCannotSetAsideOrDeleteStartsNoEtcd(t *testing.T) {
 		{"set aside", false, "", ""},
 		{"delete what was set aside", false, "", "etcd.aside/member"},
 		{"delete under a word", true, join("0000000000000008"), "etcd/member/wal"},
+		{"delete more than the log under a word", true, join("0000000000000008"), "etcd/member/snap"},
 		{"delete what was set aside under a word", true, join("0000000000000008"), "etcd.aside/member"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -349,6 +350,7 @@ func TestAMemberThatCannotSetAsideOrDeleteStartsNoEtcd(t *testing.T) {
 			all := newTenant(t, "127.0.0.1")
 			m := all.member(t, 0, sleeps, "")
 			m.log(oneEntry)
+			m.write("etcd/member/snap/db", "a database")
 			if c.locked != "" {
 				m.write("etcd.aside/member/db", "older")
 			}
@@ -366,6 +368,9 @@ func TestAMemberThatCannotSetAsideOrDeleteStartsNoEtcd(t *testing.T) {
 			h := m.helper()
 			if l, page := h.look(soon(t)), h.current(); l != nil || page.State != etcdpage.StateFailed || !strings.Contains(page.Failed, "permission denied") || page.Waits != "the volume to be writable" {
 				t.Errorf("etcd is to start with %+v, and the page says %+v, want what could not be done", l, page)
+			}
+			if data, err := ownerOf(filepath.Join(m.claim, "etcd", "member", "wal")); err != nil || (h.current().Cluster == nil) != (data == nil) {
+				t.Errorf("the page says %+v, want the cluster whose data lies there now, which is %+v, %v", h.current(), data, err)
 			}
 		})
 	}
