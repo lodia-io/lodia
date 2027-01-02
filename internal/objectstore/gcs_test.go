@@ -27,7 +27,7 @@ import (
 var ofGoogle = kind{
 	name: "Google", start: gcsInMemory,
 	begin: "Begin", part: "Chunk", last: "Last", list: "List", versions: "ListVersions", get: "Get", remove: "Delete",
-	forbidden: "forbidden", noObject: "notFound", noBucket: "notFound",
+	token: "Token", forbidden: "forbidden", noObject: "notFound", noBucket: "notFound",
 }
 
 func gcsInMemory(t *testing.T) *promising {
@@ -38,8 +38,13 @@ func gcsInMemory(t *testing.T) *promising {
 func gcsOver(t *testing.T, f *storetest.GCS) *promising {
 	t.Helper()
 	storetest.Clean(t)
+	var file map[string]string
+	if err := json.Unmarshal(f.Account()[accountKey], &file); err != nil {
+		t.Fatal(err)
+	}
 	return &promising{
 		fake: f, location: gcsLocation(f.Bucket, f.URL), credentials: f.Account(),
+		secrets: []string{strings.TrimSpace(file["private_key"]), file["private_key_id"], file["client_email"], file["client_id"]},
 		page:    func(entries int) { f.Page = entries },
 		replace: func(operation string, edit func(string) string) { f.Replace[operation] = edit },
 		keepHistory: func(keys ...string) {

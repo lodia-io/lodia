@@ -105,11 +105,6 @@ func parseS3(credentials Credentials) (s3Credentials, error) {
 	return parsed, nil
 }
 
-func s3Secrets(credentials Credentials) []string {
-	parsed, _ := parseS3(credentials)
-	return filled(parsed.SecretAccessKey, parsed.AccessKeyID)
-}
-
 // s3Store is a bucket of S3 or of a store that speaks its API.
 type s3Store struct {
 	client *s3.Client
@@ -118,25 +113,25 @@ type s3Store struct {
 	checksum s3types.ChecksumAlgorithm
 }
 
-func openS3(location Location, credentials Credentials, watched bool) (backend, error) {
-	client, err := s3Client(location, credentials, watched)
+func openS3(location Location, credentials Credentials, watched bool) (backend, []string, error) {
+	parsed, err := parseS3(credentials)
 	if err != nil {
-		return nil, err
+		return nil, nil, &Refused{Code: "CredentialsUnreadable", Message: err.Error()}
+	}
+	client, err := s3Client(location, parsed, watched)
+	if err != nil {
+		return nil, nil, err
 	}
 	s := &s3Store{client: client, bucket: location.Bucket}
 	if client.Options().RequestChecksumCalculation == aws.RequestChecksumCalculationWhenSupported {
 		s.checksum = s3types.ChecksumAlgorithmCrc32
 	}
-	return s, nil
+	return s, []string{parsed.SecretAccessKey, parsed.AccessKeyID}, nil
 }
 
 // s3Client never takes the SDK's default chain of credentials, which would reach the operator's own identity.
 // Without accessKeyID the sidecar takes the credentials as a web identity (s3_snapstore.go#L206-L210).
-func s3Client(location Location, credentials Credentials, watched bool) (*s3.Client, error) {
-	parsed, err := parseS3(credentials)
-	if err != nil {
-		return nil, &Refused{Code: "CredentialsUnreadable", Message: err.Error()}
-	}
+func s3Client(location Location, parsed s3Credentials, watched bool) (*s3.Client, error) {
 	switch {
 	case parsed.AccessKeyID == "":
 		return nil, &Refused{Code: "CredentialsUnusable", Message: "the credentials have no accessKeyID: the sidecar takes them as a web identity, whose token file the operator does not have"}
@@ -157,6 +152,7 @@ func s3Client(location Location, credentials Credentials, watched bool) (*s3.Cli
 		// Over the Secret's, as in the sidecar (s3_snapstore.go#L86-L97).
 		options.BaseEndpoint = new(location.Endpoint)
 	}
+	var err error
 	if options.RequestChecksumCalculation, err = checksum("requestChecksumCalculation", parsed.RequestChecksumCalculation, aws.RequestChecksumCalculationWhenSupported, aws.RequestChecksumCalculationWhenRequired); err != nil {
 		return nil, &Refused{Code: "CredentialsUnusable", Message: err.Error()}
 	}

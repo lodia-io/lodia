@@ -127,14 +127,14 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, v view
 	if err != nil {
 		a.left = append(a.left, leftover{key: key, seen: a.now(), stands: true})
 		if !errors.Is(err, objectstore.ErrOutcomeUnknown) {
-			return steady(b.says(err), key)
+			return steady(storeSays(err), key)
 		}
 	}
 	saves, sizes, unlisted := b.saves(ctx, v.cluster)
 	switch held, listed := sizes[key]; {
 	case unlisted == nil && listed && held == body.sent:
 	case err != nil:
-		return steady(b.says(err), key)
+		return steady(storeSays(err), key)
 	case unlisted != nil:
 		return says("the store does not show what it took: " + unlisted.Error())
 	default:

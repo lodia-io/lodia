@@ -97,7 +97,7 @@ func (a *Agent) retain(ctx context.Context, v view) error {
 		if err := b.DeleteSave(ctx, saves[i]); err != nil {
 			left = append(left, saves[i])
 			if refused == nil || !answered(err) {
-				refused = &worded{words: "the save " + saves[i].Key() + " was not deleted: " + b.says(err).Error(), cause: err}
+				refused = &worded{words: "the save " + saves[i].Key() + " was not deleted: " + storeSays(err).Error(), cause: err}
 			}
 			continue
 		}
@@ -156,7 +156,7 @@ func (a *Agent) sweep(ctx context.Context) error {
 		}
 		unfinished, err := b.Unfinished(ctx, directory)
 		if err != nil {
-			return b.says(err)
+			return storeSays(err)
 		}
 		uploads, listed = append(uploads, unfinished...), append(listed, directory)
 	}
@@ -190,7 +190,7 @@ func (a *Agent) endAbandoned(ctx context.Context, cluster etcdpage.ID) error {
 	}
 	uploads, err := b.Unfinished(ctx, saveDirectory(cluster))
 	if err != nil {
-		return b.says(err)
+		return storeSays(err)
 	}
 	now := a.wall()
 	for _, upload := range uploads {
@@ -206,7 +206,7 @@ func (a *Agent) endAbandoned(ctx context.Context, cluster etcdpage.ID) error {
 
 func (a *Agent) endUpload(ctx context.Context, b *bucket, upload objectstore.Upload) error {
 	if err := b.End(ctx, upload); err != nil {
-		return says("an upload that broke off was not ended: " + b.says(err).Error())
+		return says("an upload that broke off was not ended: " + storeSays(err).Error())
 	}
 	a.log.InfoContext(ctx, "ended an upload that broke off", "object", upload.Key)
 	return nil

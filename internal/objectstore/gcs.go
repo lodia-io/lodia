@@ -52,40 +52,41 @@ var otherAccounts = []string{"authorized_user", "external_account", "external_ac
 type gcsStore struct {
 	service *storage.ObjectsService
 	bucket  string
-	secrets []string
 	account *jwt.Config
-	do      func(*http.Request) (*http.Response, error)
+	client  interface {
+		Do(request *http.Request) (*http.Response, error)
+	}
 
 	mu    sync.Mutex
 	token *oauth2.Token
 }
 
-func openGCS(location Location, credentials Credentials, watched bool) (backend, error) {
+func openGCS(location Location, credentials Credentials, watched bool) (backend, []string, error) {
 	unusable := func(format string, a ...any) error {
 		return &Refused{Code: "CredentialsUnusable", Message: fmt.Sprintf(format, a...)}
 	}
 	if _, ok := credentials[accountKey]; !ok {
-		return nil, unusable("the credentials have no %s", accountKey)
+		return nil, nil, unusable("the credentials have no %s", accountKey)
 	}
 	var read account
 	if err := readJSON(credentials, accountKey, &read); err != nil {
-		return nil, unusable("%s", err)
+		return nil, nil, unusable("%s", err)
 	}
 	switch {
 	case slices.Contains(otherAccounts, read.Type):
-		return nil, unusable("%s is of the type %s, and Lodia takes a service_account alone", accountKey, read.Type)
+		return nil, nil, unusable("%s is of the type %s, and Lodia takes a service_account alone", accountKey, read.Type)
 	case read.Type != "service_account":
-		return nil, unusable("the type in %s is not service_account", accountKey)
+		return nil, nil, unusable("the type in %s is not service_account", accountKey)
 	case read.ClientEmail == "" || read.PrivateKey == "":
-		return nil, unusable("%s has no client_email or no private_key", accountKey)
+		return nil, nil, unusable("%s has no client_email or no private_key", accountKey)
 	}
 	config, err := google.JWTConfigFromJSON(credentials[accountKey], storage.DevstorageReadWriteScope)
 	if err != nil {
-		return nil, unusable("%s cannot be read as the file of a service account", accountKey)
+		return nil, nil, unusable("%s cannot be read as the file of a service account", accountKey)
 	}
 	endpoint, err := gcsEndpoint(location.Endpoint)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -94,26 +95,26 @@ func openGCS(location Location, credentials Credentials, watched bool) (backend,
 	if bundle, ok := credentials["trustedCaCert"]; ok {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(bundle) {
-			return nil, unusable("the key trustedCaCert holds no certificate in PEM")
+			return nil, nil, unusable("the key trustedCaCert holds no certificate in PEM")
 		}
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
 	}
 	// A redirect would carry the token to another host.
 	stay := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client := &http.Client{Transport: transport, CheckRedirect: stay}
-	g := &gcsStore{bucket: location.Bucket, secrets: gcsSecrets(credentials), account: config, do: client.Do}
+	g := &gcsStore{bucket: location.Bucket, account: config, client: client}
 	if watched {
-		g.do = newPatient(client, transport).Do
+		g.client = newPatient(client, transport)
 	}
 	// Google's client keeps away from the identities of the machine where it is given both the HTTP client and the endpoint.
 	// By the environment it would log whole requests.
 	service, err := storage.NewService(context.Background(),
 		option.WithHTTPClient(&http.Client{Transport: g, CheckRedirect: stay}), option.WithEndpoint(endpoint), option.WithLogger(slog.New(slog.DiscardHandler)))
 	if err != nil {
-		return nil, fmt.Errorf("make a client of Google Cloud Storage: %w", err)
+		return nil, nil, fmt.Errorf("make a client of Google Cloud Storage: %w", err)
 	}
 	g.service = service.Objects
-	return g, nil
+	return g, []string{read.PrivateKey, read.PrivateKeyID, read.ClientEmail, read.ClientID}, nil
 }
 
 // gcsEndpoint takes no path but the API's own: the client sends uploads to /upload/storage/v1/ of the host, whatever the path, and everything else below it.
@@ -123,13 +124,6 @@ func gcsEndpoint(given string) (string, error) {
 		return "", &Refused{Code: "EndpointUnusable", Message: fmt.Sprintf("the endpoint %q is not the root of Google's API, such as https://storage.googleapis.com/storage/v1/", given)}
 	}
 	return at.Scheme + "://" + at.Host + "/storage/v1/", nil
-}
-
-func gcsSecrets(credentials Credentials) []string {
-	var read account
-	// What cannot be read opens no store.
-	_ = json.Unmarshal(credentials[accountKey], &read)
-	return filled(read.PrivateKey, read.PrivateKeyID, read.ClientEmail, read.ClientID)
 }
 
 // tries is how often a request is sent, as by S3's SDK (https://github.com/aws/aws-sdk-go-v2/blob/v1.51.1/aws/retry/standard.go#L26-L28).
@@ -185,7 +179,7 @@ func (g *gcsStore) try(request *http.Request) (*http.Response, error) {
 		}
 	}
 	token.SetAuthHeader(sent)
-	response, err := g.do(sent)
+	response, err := g.client.Do(sent)
 	if last(request) {
 		if err != nil || response.StatusCode < http.StatusMultipleChoices || unanswered(response.StatusCode) {
 			*ctx.Value(doubt{}).(*bool) = true
@@ -247,7 +241,7 @@ func (r roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { re
 
 // ask reads the answer of a token server whole, so that no failure of its body is left to the library.
 func (g *gcsStore) ask(request *http.Request) (*http.Response, error) {
-	response, err := g.do(request)
+	response, err := g.client.Do(request)
 	if err != nil {
 		return nil, bare(err)
 	}
@@ -267,8 +261,7 @@ func (g *gcsStore) ask(request *http.Request) (*http.Response, error) {
 	if json.Unmarshal(body, &said) != nil || said.Error == "" {
 		said.Error, said.Description = strconv.Itoa(response.StatusCode), ""
 	}
-	said.Error = g.masked(said.Error)
-	message := "the token server answered " + cmp.Or(g.masked(said.Description), http.StatusText(response.StatusCode), "HTTP status "+strconv.Itoa(response.StatusCode))
+	message := "the token server answered " + cmp.Or(said.Description, http.StatusText(response.StatusCode), "HTTP status "+strconv.Itoa(response.StatusCode))
 	if unanswered(response.StatusCode) {
 		return nil, &answered{code: said.Error, message: message, text: said.Error + ": " + message}
 	}
@@ -392,7 +385,7 @@ func absent(err error) bool {
 }
 
 // failure leaves out the URL of a request, since a session's stands for its credentials
-// (https://docs.cloud.google.com/storage/docs/resumable-uploads#session-uris), and each value of the Secret.
+// (https://docs.cloud.google.com/storage/docs/resumable-uploads#session-uris).
 func (g *gcsStore) failure(call string, err error) error {
 	if err == nil {
 		return nil
@@ -411,20 +404,12 @@ func (g *gcsStore) failure(call string, err error) error {
 		// A download leaves the body of its error unread.
 		said = read
 	}
-	code, message := strconv.Itoa(said.Code), cmp.Or(g.masked(said.Message), http.StatusText(said.Code), "HTTP status "+strconv.Itoa(said.Code))
+	code, message := strconv.Itoa(said.Code), cmp.Or(said.Message, http.StatusText(said.Code), "HTTP status "+strconv.Itoa(said.Code))
 	if len(said.Errors) > 0 && said.Errors[0].Reason != "" {
-		code = g.masked(said.Errors[0].Reason)
+		code = said.Errors[0].Reason
 	}
 	if refusal("", said.Code) || said.Code == http.StatusBadRequest || said.Code == http.StatusNotFound {
 		return &Refused{Code: code, Message: message}
 	}
 	return &answered{code: code, message: message, text: call + " was answered " + code + ": " + message}
-}
-
-// masked is for Google's own words, which name the account that has no right.
-func (g *gcsStore) masked(words string) string {
-	for _, secret := range g.secrets {
-		words = strings.ReplaceAll(words, secret, "…")
-	}
-	return words
 }

@@ -1123,7 +1123,8 @@ func TestAKeysRefusalNamesTheFirstKeyByNameAndNoCount(t *testing.T) {
 		if err.Error() != want {
 			t.Errorf("the refusal says %q, want %q", err, want)
 		}
-		if cause := errors.Unwrap(err); cause == nil || !strings.HasPrefix(cause.Error(), count+" of the keys were not deleted, the first refused "+first) {
+		r, _ := errors.AsType[*objectstore.Refused](err)
+		if cause := r.Err; cause == nil || !strings.HasPrefix(cause.Error(), count+" of the keys were not deleted, the first refused "+first) {
 			t.Errorf("the refusal's cause is %v, want the count %s", cause, count)
 		}
 		if i == 0 {

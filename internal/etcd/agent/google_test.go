@@ -5,7 +5,9 @@ package agent
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -19,8 +21,20 @@ import (
 func onGoogle(t *testing.T) (*world, *fakeEtcd, *storetest.GCS) {
 	t.Helper()
 	store := storetest.NewGCS(t, "saves")
+	w, etcd := before(t, store, store)
+	return w, etcd, store
+}
+
+func before(t *testing.T, store *storetest.GCS, way http.Handler) (*world, *fakeEtcd) {
+	t.Helper()
+	server := httptest.NewServer(way)
+	t.Cleanup(server.Close)
+	var account map[string]string
+	if err := json.Unmarshal(store.Account()["serviceaccount.json"], &account); err != nil {
+		t.Fatal(err)
+	}
 	w, etcd := beside(t, func(cfg *Config) {
-		cfg.Store.Class.Provider, cfg.Store.Class.Endpoint = "GCS", store.URL+"/storage/v1/"
+		cfg.Store.Class.Provider, cfg.Store.Class.Endpoint = "GCS", server.URL+"/storage/v1/"
 		files := map[string]string{}
 		for name, value := range store.Account() {
 			files[name] = string(value)
@@ -29,13 +43,15 @@ func onGoogle(t *testing.T) (*world, *fakeEtcd, *storetest.GCS) {
 	})
 	t.Cleanup(func() {
 		page, err := w.get()
-		for _, secret := range objectstore.Secrets("GCS", store.Account()) {
-			if strings.Contains(w.log.String(), secret) || err == nil && strings.Contains(text(page), secret) {
-				t.Errorf("the log or the page holds %q", secret)
+		for _, name := range []string{"private_key", "private_key_id", "client_email", "client_id"} {
+			for line := range strings.Lines(account[name]) {
+				if line = strings.TrimSpace(line); strings.Contains(w.log.String(), line) || err == nil && strings.Contains(text(page), line) {
+					t.Errorf("the log or the page holds of the %s %q", name, line)
+				}
 			}
 		}
 	})
-	return w, etcd, store
+	return w, etcd
 }
 
 func TestSavesAreMadeFetchedAndDeletedOnGoogle(t *testing.T) {

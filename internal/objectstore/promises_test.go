@@ -34,7 +34,7 @@ type kind struct {
 	start func(t *testing.T) *promising
 
 	begin, part, last, list, versions, get, remove string
-	uploads, end                                   string
+	uploads, end, versioning, token                string
 
 	forbidden, noObject, noBucket string
 }
@@ -43,6 +43,7 @@ type promising struct {
 	fake
 	location    objectstore.Location
 	credentials objectstore.Credentials
+	secrets     []string
 
 	page        func(entries int)
 	replace     func(operation string, edit func(body string) string)
@@ -78,7 +79,10 @@ func (p *promising) holds(t *testing.T, key string, want []byte) {
 func (p *promising) tellsNoSecret(t *testing.T, err error) {
 	t.Helper()
 	words := fmt.Sprint(err, objectstore.Quote(err))
-	for _, secret := range append(objectstore.Secrets(p.location.Provider, p.credentials), "upload_id=") {
+	if r, ok := errors.AsType[*objectstore.Refused](err); ok {
+		words += fmt.Sprint(r.Code, r.Message, r.Err)
+	}
+	for _, secret := range append(p.secrets, "upload_id=") {
 		for line := range strings.Lines(secret) {
 			if strings.Contains(words, strings.TrimSpace(line)) {
 				t.Errorf("the error holds %q: %s", line, words)
@@ -99,7 +103,7 @@ func s3InMemory(t *testing.T) *promising {
 	storetest.Clean(t)
 	f := storetest.New(t, bucket)
 	return &promising{
-		fake: f, location: location(f, ownPrefix), credentials: secret(""),
+		fake: f, location: location(f, ownPrefix), credentials: secret(""), secrets: []string{"the-tenants-key", "the-tenants-secret"},
 		page:    func(entries int) { f.Page = entries },
 		replace: func(operation string, edit func(string) string) { f.Replace[operation] = edit },
 		keepHistory: func(keys ...string) {
@@ -120,7 +124,7 @@ var ofS3 = kind{
 	name: "S3", start: s3InMemory,
 	begin: "CreateMultipartUpload", part: "UploadPart", last: "CompleteMultipartUpload",
 	list: "ListObjectsV2", versions: "ListObjectVersions", get: "GetObject", remove: "DeleteObjects",
-	uploads: "ListMultipartUploads", end: "AbortMultipartUpload",
+	uploads: "ListMultipartUploads", end: "AbortMultipartUpload", versioning: "GetBucketVersioning",
 	forbidden: "AccessDenied", noObject: "NoSuchKey", noBucket: "NoSuchBucket",
 }
 
@@ -294,6 +298,33 @@ var promises = []struct {
 				refused(t, err, k.forbidden)
 				p.tellsNoSecret(t, err)
 				p.holds(t, stored, []byte("x"))
+			})
+		}
+	}},
+	{"a value of the credentials that a store quotes is not told", func(t *testing.T, k kind) {
+		putting := func(ctx context.Context, h *objectstore.Handle) error {
+			return h.Put(ctx, savedKey, bytes.NewReader(content(partSize+1)))
+		}
+		deleting := func(ctx context.Context, h *objectstore.Handle) error {
+			return h.DeleteSave(ctx, saved(objectstore.CauseFirst))
+		}
+		for _, c := range append(k.calls(), call{"the token", k.token, putting}, call{"the beginning", k.begin, putting}, call{"a part", k.part, putting}, call{"the last call", k.last, putting},
+			call{"the question of versions", k.versioning, deleting}, call{"a listing of versions", k.versions, deleting}) {
+			if c.operation == "" {
+				continue
+			}
+			t.Run(c.name, func(t *testing.T) {
+				p := k.start(t)
+				p.keepHistory(stored)
+				for _, secret := range p.secrets {
+					p.Next(c.operation, storetest.Fault{Status: http.StatusForbidden, Code: "no-" + secret, Says: "the caller " + secret + " may not as " + strings.Join(strings.Fields(secret), " ")})
+					err := c.call(t.Context(), p.open(t))
+					refused(t, err, "no-…")
+					p.tellsNoSecret(t, err)
+					if got := objectstore.Quote(err); !strings.Contains(got, "the caller … may not as …") {
+						t.Errorf("Quote is %q, want the store's words around the value", got)
+					}
+				}
 			})
 		}
 	}},

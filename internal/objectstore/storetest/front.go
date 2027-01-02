@@ -27,8 +27,8 @@ type front struct {
 	faults   map[string][]Fault
 	requests []Request
 	closed   chan struct{}
-	// refuse answers with an error as the store does.
-	refuse func(w http.ResponseWriter, operation string, status int, code string)
+	// refuse answers with an error as the store does, in the store's own words where says is empty.
+	refuse func(w http.ResponseWriter, operation string, status int, code, says string)
 }
 
 // Request is a call that reached the store, whatever became of it.
@@ -49,10 +49,10 @@ type Fault struct {
 	Held chan<- struct{}
 	// Delay is how long the call waits.
 	Delay time.Duration
-	// Cut closes the connection, and Status and Code are an answer in place of the store's.
-	Cut    bool
-	Status int
-	Code   string
+	// Cut closes the connection, and Status, Code and what the store Says are an answer in place of the store's.
+	Cut        bool
+	Status     int
+	Code, Says string
 	// Rate is how many bytes of the two bodies pass in a second.
 	Rate int
 }
@@ -60,7 +60,7 @@ type Fault struct {
 // pieces is how many in a second carry a body at a Rate, at the least.
 const pieces = 20
 
-func (f *front) open(t testing.TB, p *Pipes, store http.Handler, refuse func(w http.ResponseWriter, operation string, status int, code string)) {
+func (f *front) open(t testing.TB, p *Pipes, store http.Handler, refuse func(w http.ResponseWriter, operation string, status int, code, says string)) {
 	t.Helper()
 	f.faults, f.closed, f.refuse = map[string][]Fault{}, make(chan struct{}), refuse
 	f.Server = Unstarted(store, p)
@@ -151,7 +151,7 @@ func (f *front) serve(w http.ResponseWriter, r *http.Request, operation, key str
 		}
 	}
 	if _, err := io.Copy(&body, in); err != nil || cut != nil {
-		f.refuse(w, operation, http.StatusBadRequest, "IncompleteBody")
+		f.refuse(w, operation, http.StatusBadRequest, "IncompleteBody", "")
 		return
 	}
 
@@ -196,7 +196,7 @@ func (f *front) befall(w http.ResponseWriter, operation string, fault Fault) boo
 		panic(http.ErrAbortHandler)
 	}
 	if fault.Status != 0 {
-		f.refuse(w, operation, fault.Status, fault.Code)
+		f.refuse(w, operation, fault.Status, fault.Code, fault.Says)
 	}
 	return fault.Status != 0
 }

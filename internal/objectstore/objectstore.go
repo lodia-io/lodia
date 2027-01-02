@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,20 +32,6 @@ type Location struct {
 
 // Credentials are the data of the store's credentials Secret.
 type Credentials map[string][]byte
-
-// Secrets returns the values of a store's credentials that no word may hold, also not in the store's own.
-func Secrets(provider string, credentials Credentials) []string {
-	store, known := stores[provider]
-	if !known {
-		return nil
-	}
-	return store.secrets(credentials)
-}
-
-// filled leaves out what is blank and would be found in any words.
-func filled(values ...string) []string {
-	return slices.DeleteFunc(values, func(value string) bool { return strings.TrimSpace(value) == "" })
-}
 
 // Progress is what one call did.
 type Progress struct {
@@ -98,6 +83,13 @@ func (a *answered) ErrorMessage() string { return a.message }
 // Quote is a failed call as a condition quotes it, without what changes from try to try: the IDs of the request, the ports, the current time.
 // A request without an answer is quoted without its path and query, which may hold a save's time, an upload's ID and a part's number.
 func Quote(err error) string {
+	if h, ok := errors.AsType[*hidden](err); ok {
+		return h.values.Replace(quote(err))
+	}
+	return quote(err)
+}
+
+func quote(err error) string {
 	if u, ok := errors.AsType[*unended](err); ok {
 		return Quote(u.error) + "; its upload was not ended: " + Quote(u.left)
 	}
@@ -236,7 +228,7 @@ func Delete(ctx context.Context, location Location, credentials Credentials) (Pr
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	store, err := stores[location.Provider].open(location, credentials, false)
+	store, err := open(location, credentials, false)
 	if err != nil {
 		return Progress{}, err
 	}

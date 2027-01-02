@@ -32,14 +32,18 @@ type backend interface {
 }
 
 // stores are the providers that a location may name.
-var stores = map[string]struct {
-	// open makes a client, of which a watched one gives up a request that moves no byte, as a Handle's does.
-	open func(location Location, credentials Credentials, watched bool) (backend, error)
-	// secrets are the values that no word may hold, as far as they can be read: what cannot be read opens no store.
-	secrets func(Credentials) []string
-}{
-	"S3":  {openS3, s3Secrets},
-	"GCS": {openGCS, gcsSecrets},
+// Each makes a client, of which a watched one gives up a request that moves no byte, and says which values of the credentials no word may hold.
+var stores = map[string]func(location Location, credentials Credentials, watched bool) (store backend, secrets []string, err error){
+	"S3":  openS3,
+	"GCS": openGCS,
+}
+
+func open(location Location, credentials Credentials, watched bool) (backend, error) {
+	store, secrets, err := stores[location.Provider](location, credentials, watched)
+	if err != nil {
+		return nil, err
+	}
+	return hide(store, secrets), nil
 }
 
 // version is an object to delete, or without an ID the one that is current.

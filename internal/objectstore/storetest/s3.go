@@ -8,6 +8,7 @@ package storetest
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
@@ -120,7 +121,7 @@ func On(t testing.TB, bucket string, p *Pipes) *S3 {
 		Failing: map[string]Failure{}, Canned: map[string]Canned{}, Replace: map[string]func(string) string{}, Declared: map[string]int{},
 		KeyErrors: map[string]string{}, Sticky: map[string]bool{},
 	}
-	f.open(t, p, f, func(w http.ResponseWriter, _ string, status int, code string) { Error(w, status, code) })
+	f.open(t, p, f, func(w http.ResponseWriter, _ string, status int, code, says string) { refuse(w, status, code, says) })
 	return f
 }
 
@@ -379,11 +380,13 @@ func (f *S3) replyList(w http.ResponseWriter, operation, body string) {
 var answers atomic.Int64
 
 // Error answers as S3 does.
-func Error(w http.ResponseWriter, status int, code string) {
+func Error(w http.ResponseWriter, status int, code string) { refuse(w, status, code, "") }
+
+func refuse(w http.ResponseWriter, status int, code, says string) {
 	Identify(w)
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>the fake store answers %s</Message></Error>`, code, code)
+	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message></Error>`, Escaped(code), Escaped(cmp.Or(says, "the fake store answers "+code)))
 }
 
 // Identify gives an answer IDs of its own.

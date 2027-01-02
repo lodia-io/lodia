@@ -5,6 +5,7 @@ package storetest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -64,7 +65,13 @@ var accountKey = sync.OnceValue(func() *rsa.PrivateKey {
 // NewGCS starts a store in memory that closes with the test, and lets go of every call that it holds then.
 func NewGCS(t testing.TB, bucket string) *GCS {
 	t.Helper()
-	return newGCS(t, bucket, &googleServer{bucket: bucket, sessions: map[string]*session{}})
+	return GCSOn(t, bucket, nil)
+}
+
+// GCSOn is NewGCS behind pipes, or behind a socket where there are none.
+func GCSOn(t testing.TB, bucket string, p *Pipes) *GCS {
+	t.Helper()
+	return newGCS(t, bucket, &googleServer{bucket: bucket, sessions: map[string]*session{}}, p)
 }
 
 // GCSBefore starts one before a server that runs, with a new bucket of its own there.
@@ -74,19 +81,19 @@ func GCSBefore(t testing.TB, server *url.URL, bucket string) *GCS {
 		r.SetURL(server)
 		// The server makes a session's URL of it, whose calls are to come by here.
 		r.Out.Host = r.In.Host
-	}})
+	}}, nil)
 	f.ask(http.MethodPost, "/storage/v1/b?project=a-project", `{"name":"`+bucket+`"}`)
 	return f
 }
 
-func newGCS(t testing.TB, bucket string, server http.Handler) *GCS {
+func newGCS(t testing.TB, bucket string, server http.Handler, p *Pipes) *GCS {
 	f := &GCS{Bucket: bucket, Page: 1000, Lifetime: time.Hour, Replace: map[string]func(string) string{}, t: t, server: server, tokens: map[string]time.Time{}}
-	f.open(t, nil, f, func(w http.ResponseWriter, operation string, status int, code string) {
+	f.open(t, p, f, func(w http.ResponseWriter, operation string, status int, code, says string) {
 		if operation == "Token" {
-			replyJSON(w, status, map[string]string{"error": code, "error_description": "the account " + accountEmail + " gets no token"})
+			replyJSON(w, status, map[string]string{"error": code, "error_description": cmp.Or(says, "the account "+accountEmail+" gets no token")})
 			return
 		}
-		googleError(w, status, code, accountEmail+" does not have access to the bucket "+bucket+".")
+		googleError(w, status, code, cmp.Or(says, accountEmail+" does not have access to the bucket "+bucket+"."))
 	})
 	return f
 }
