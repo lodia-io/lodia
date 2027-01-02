@@ -208,6 +208,10 @@ func TestAnEndpointIsTheRootOfGooglesAPI(t *testing.T) {
 			put(t, h, savedKey, content(1))
 		})
 	}
+	t.Run("without a scheme", func(t *testing.T) {
+		_, err := objectstore.Open(gcsLocation(bucket, strings.TrimPrefix(f.URL, "http:")), f.Account())
+		refused(t, err, "EndpointUnusable")
+	})
 }
 
 func gcsOnPipes(t *testing.T) (*promising, *objectstore.Handle) {

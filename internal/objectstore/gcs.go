@@ -124,7 +124,7 @@ func openGCS(location Location, credentials Credentials, watched bool) (backend,
 // gcsEndpoint takes no path but the API's own: the client sends uploads to /upload/storage/v1/ of the host, whatever the path, and everything else below it.
 func gcsEndpoint(given string) (string, error) {
 	at, err := url.Parse(cmp.Or(given, "https://storage.googleapis.com/storage/v1/"))
-	if err != nil || at.Host == "" || !slices.Contains([]string{"", "/storage/v1"}, strings.TrimSuffix(at.Path, "/")) {
+	if err != nil || at.Scheme == "" || at.Host == "" || !slices.Contains([]string{"", "/storage/v1"}, strings.TrimSuffix(at.Path, "/")) {
 		return "", &Refused{Code: "EndpointUnusable", Message: fmt.Sprintf("the endpoint %q is not the root of Google's API, such as https://storage.googleapis.com/storage/v1/", given)}
 	}
 	return at.Scheme + "://" + at.Host + "/storage/v1/", nil
