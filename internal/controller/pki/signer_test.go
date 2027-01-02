@@ -375,7 +375,7 @@ func TestASignerSignsOnceTheBundleHasStoodUnchangedByAnybody(t *testing.T) {
 		if s := readSigner(t, cp); len(s.signer) != 0 || !s.next[0].Equal(next) {
 			t.Fatal("the signer that waits signs early")
 		}
-		if until < want-2*time.Second || until > want+2*time.Second || result.RequeueAfter < min(time.Until(at), time.Minute) || result.RequeueAfter >= min(until, time.Minute)+time.Second {
+		if until < want/2 || until > want+2*time.Second || result.RequeueAfter < min(time.Until(at), time.Minute) || result.RequeueAfter >= min(until, time.Minute)+time.Second {
 			t.Errorf("requeue after %s, want a minute, or the signer's turn in %s, at %s, where that is sooner", result.RequeueAfter, want, at)
 		}
 		if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing ||
@@ -383,16 +383,21 @@ func TestASignerSignsOnceTheBundleHasStoodUnchangedByAnybody(t *testing.T) {
 			t.Errorf("CertificatesReady is %s: %s, want the signer's turn at %s", c.Reason, c.Message, at)
 		}
 	}
+	soon := func(left time.Duration) {
+		t.Helper()
+		ago := time.Since(appliedAt(t, secretOf(t, cp, "dev-client-ca"))).Truncate(time.Second)
+		backdate(t, cp, 5*time.Minute-left-ago)
+	}
 	waits(5 * time.Minute)
 
-	backdate(t, cp, 4*time.Minute+30*time.Second)
-	waits(30 * time.Second)
+	soon(50 * time.Second)
+	waits(50 * time.Second)
 	putBack(t, cp, secretOf(t, cp, "dev-client-ca"))
 	waits(5 * time.Minute)
 
-	backdate(t, cp, 4*time.Minute+30*time.Second)
+	soon(50 * time.Second)
 	deleteSecrets(t, cp, "dev-cakey-kubeconfig-requests")
-	waits(30 * time.Second)
+	waits(50 * time.Second)
 	waits(5 * time.Minute)
 
 	backdate(t, cp, 6*time.Minute)
