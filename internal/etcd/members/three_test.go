@@ -762,8 +762,8 @@ func TestALearnerThatIsSentTheDatabaseOfAnIdleClusterVotes(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
 	n.bears()
-	for range entriesThatEtcdLetsAMemberLack/1000 + 1 {
-		n.putsMany(1000)
+	for range entriesThatEtcdLetsAMemberLack/100 + 1 {
+		n.putsMany(100)
 	}
 	n.wants(3)
 	n.until("the second votes", func() bool { return len(n.records().Formed.Voters) == 2 })
