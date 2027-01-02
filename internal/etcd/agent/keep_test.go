@@ -163,11 +163,11 @@ func TestTheRetentionEndsTheUploadsThatAreOlderThanTwoHours(t *testing.T) {
 func TestAnUploadThatALatePartBringsBackIsEndedAgain(t *testing.T) {
 	t.Parallel()
 	w, _ := beside(t, nil)
-	part := make(chan struct{})
-	w.store.Next("UploadPart", storetest.Fault{Hold: part, Bytes: 64 << 20})
+	part, came := make(chan struct{}), make(chan struct{})
+	w.store.Next("UploadPart", storetest.Fault{Hold: part, Held: came, Bytes: 64 << 20})
 	w.store.Next("AbortMultipartUpload", storetest.Fault{}, storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
 	w.start()
-	w.store.Await(t, "UploadPart", 1)
+	<-came
 	w.clock.pass(61 * time.Minute)
 	w.store.Await(t, "ListMultipartUploads", 3)
 	if got := w.uploads(); len(got) > 0 {
