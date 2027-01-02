@@ -3115,8 +3115,6 @@ spec:
                     enum:
                     - S3
                     - GCS
-                    - ABS
-                    - Swift
                     type: string
                 required:
                 - bucket

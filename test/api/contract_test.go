@@ -15,6 +15,9 @@ import (
 	"strings"
 	"testing"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"sigs.k8s.io/yaml"
+
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
@@ -57,6 +60,38 @@ func reference(t *testing.T, page string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func crdSchema(t *testing.T, manifest []byte) apiextensionsv1.JSONSchemaProps {
+	t.Helper()
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := yaml.Unmarshal(manifest, crd); err != nil {
+		t.Fatal(err)
+	}
+	return *crd.Spec.Versions[0].Schema.OpenAPIV3Schema
+}
+
+func at(t *testing.T, schema apiextensionsv1.JSONSchemaProps, path string) apiextensionsv1.JSONSchemaProps {
+	t.Helper()
+	for name := range strings.SplitSeq(path, ".") {
+		if name == "" {
+			continue
+		}
+		child, ok := schema.Properties[name]
+		if !ok {
+			t.Fatalf("the schema has no %s", path)
+		}
+		schema = child
+	}
+	return schema
+}
+
+func rules(schema apiextensionsv1.JSONSchemaProps) []string {
+	out := make([]string, 0, len(schema.XValidations))
+	for _, r := range schema.XValidations {
+		out = append(out, r.Rule)
+	}
+	return out
 }
 
 func TestEveryReasonIsNamedByItsValueAndDocumented(t *testing.T) {
@@ -143,7 +178,7 @@ func TestTheDefaultQuotaIsOneValue(t *testing.T) {
 	if quota.Default == nil || string(quota.Default.Raw) != strconv.Quote(lodiav1alpha1.DefaultQuotaBackendBytes) {
 		t.Errorf("spec.etcd.quotaBackendBytes defaults to %v, want %q", quota.Default, lodiav1alpha1.DefaultQuotaBackendBytes)
 	}
-	literal := regexp.MustCompile(`'([^']*)'`)
+	literal := regexp.MustCompile(`: '([^']*)'\]`)
 	var found int
 	for _, rule := range at(t, class, "spec").XValidations {
 		for _, m := range literal.FindAllStringSubmatch(rule.Rule, -1) {
@@ -152,7 +187,7 @@ func TestTheDefaultQuotaIsOneValue(t *testing.T) {
 				t.Errorf("the rule on spec names the quota %s, want %s: %s", m[1], lodiav1alpha1.DefaultQuotaBackendBytes, rule.Rule)
 			}
 		}
-		if literal.MatchString(rule.Rule) && !strings.Contains(rule.Message, "or "+lodiav1alpha1.DefaultQuotaBackendBytes+":") {
+		if literal.MatchString(rule.Rule) && !strings.Contains(rule.Message, "or "+lodiav1alpha1.DefaultQuotaBackendBytes+",") {
 			t.Errorf("the message of the rule on spec does not name the default quota %s: %s", lodiav1alpha1.DefaultQuotaBackendBytes, rule.Message)
 		}
 	}
