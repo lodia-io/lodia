@@ -392,6 +392,7 @@ func TestAVolumeThatCannotBeUsedStartsNoEtcd(t *testing.T) {
 			}
 		}, chmod(0o500, ""), chmod(0o700, ""), etcdpage.StateUnwritable, etcdpage.StateTried},
 		{"it cannot be written and holds half a save", func(m *member) { m.write("fetch/"+wordB+".db.part", "half") }, chmod(0o500, ""), chmod(0o700, ""), etcdpage.StateUnreadable, etcdpage.StateTried},
+		{"it cannot be written and holds a file in the place of the saves", write(etcdpage.FetchDir, ""), chmod(0o500, ""), chmod(0o700, ""), etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"it cannot be written and holds something else", write("other", ""), chmod(0o500, ""), chmod(0o700, ""), etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"it cannot be read", nil, chmod(0o300, ""), chmod(0o700, ""), etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"its note cannot be read", write(noteFile, `{"controlPlane":"`+controlPlane+`","member":"cp-etcd-0","words":[]}`), chmod(0, noteFile), chmod(0o600, noteFile), etcdpage.StateUnreadable, etcdpage.StateTried},
