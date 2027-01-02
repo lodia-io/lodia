@@ -664,7 +664,7 @@ ControlPlaneStatus is what Lodia observed and did.
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
 | `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates that Lodia keeps in Secrets for this ControlPlane, its CAs among them. It counts each Secret's own certificate, an older one of etcd's until every member runs the newest, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, and a kubelet signer that does not sign yet. |
 | `datastore` | [DatastoreStatus](#datastorestatus) | The store in use. |
-| `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
+| `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. Lodia writes it from the etcd's StatefulSet while one exists, keeps it while there is none, and removes it during the deletion once the prefix is found empty or kept. |
 | `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. Lodia writes it and keeps it for the ControlPlane's life, with or without a store. |
 | `memberRestore` | [MemberRestoreStatus](#memberrestorestatus) | The last etcd member that came back from the store's snapshots or empty; Lodia restarts the API server, then the controller manager and the scheduler, once for each. The next one replaces it. |
 | `encryption` | [EncryptionStatus](#encryptionstatus) | How far the API servers and the Secrets in etcd are with the file of encryption keys, Secret &lt;ControlPlane&gt;-encryption-config. |
@@ -680,7 +680,7 @@ Target is the state Lodia rolls towards now.
 | --- | --- | --- |
 | `version` | string | The Kubernetes version the API server rolls to now: one minor at a time towards spec.version, and with maintenance.autoUpdate.kubernetesVersion the newest patch of that minor, moved in the window. |
 | `operatorRevision` | string | The operator revision this tenant may be rendered with: the operator's build version and a digest of its rendering configuration, compared for equality only. |
-| `datastoreClass` | [DatastoreClassGeneration](#datastoreclassgeneration) | The UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once it is granted, in the window. |
+| `datastoreClass` | [DatastoreClassGeneration](#datastoreclassgeneration) | The UID and generation of the DatastoreClass that status.datastore.classRef names which the etcd may run: an edit of the class, or a class created again under its name, reaches the etcd once it is granted, in the window. |
 | `scheduleTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, the time from which it has waited for nothing else, which orders the queue. |
 
 ### DatastoreClassGeneration
@@ -747,7 +747,7 @@ ComponentStatus counts one component's replicas, those its Deployment asks for, 
 
 | Field | Type | |
 | --- | --- | --- |
-| `desiredReplicas` **required** | integer | How many the Deployment or the Etcd asks for. At least 0. |
+| `desiredReplicas` **required** | integer | How many the Deployment or the etcd's StatefulSet asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version that every replica of the component last ran. |
@@ -810,8 +810,8 @@ DatastoreStatus is the store the API server uses. Lodia writes it whole once the
 
 | Field | Type | |
 | --- | --- | --- |
-| `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the Etcd names it. |
-| `desiredReplicas` **required** | integer | How many the Deployment or the Etcd asks for. At least 0. |
+| `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the etcd's StatefulSet records it. |
+| `desiredReplicas` **required** | integer | How many the Deployment or the etcd's StatefulSet asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 
@@ -835,7 +835,7 @@ SnapshotLocation is where snapshots are: a store, a bucket in it and a prefix in
 | `endpoint` | string | endpoint of an S3-compatible store; absent for the provider's own. |
 | `bucket` **required** | string | The bucket in the store. |
 | `prefix` **required** | string | The prefix in the bucket. |
-| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it. |
+| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the etcd's StatefulSet records it. |
 
 ### StoreProvider
 
@@ -863,7 +863,7 @@ A field that holds one is named fooRef, as the API conventions name a reference 
 
 ### MemberRestoreStatus
 
-MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last snapshot, or started empty.
+MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored from the store's snapshots, at the revision of the last one, or started empty.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1144,7 +1144,7 @@ BackupSnapshotLocation is where a Backup's copy is.
 | `endpoint` | string | endpoint of an S3-compatible store; absent for the provider's own. |
 | `bucket` **required** | string | The bucket in the store. |
 | `prefix` **required** | string | The prefix in the bucket. |
-| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it. |
+| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the etcd's StatefulSet records it. |
 | `fromSecret` | [StoreSecretFields](#storesecretfields) | The part of the store that the provider reads from the credentials Secret. |
 
 ### StoreSecretFields

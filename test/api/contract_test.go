@@ -150,6 +150,7 @@ func TestTheNamesOfTheTenantsContainersArePromised(t *testing.T) {
 		{"APIServerComponent", lodiav1alpha1.APIServerComponent},
 		{"ControllerManagerComponent", lodiav1alpha1.ControllerManagerComponent},
 		{"SchedulerComponent", lodiav1alpha1.SchedulerComponent},
+		{"EtcdComponent", lodiav1alpha1.EtcdComponent},
 		{"RehearsalComponent", lodiav1alpha1.RehearsalComponent},
 	} {
 		if row := "| `" + c.value + "` | `" + c.name + "` |"; !strings.Contains(page, row) {

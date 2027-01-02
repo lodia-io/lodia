@@ -2437,7 +2437,7 @@ spec:
                     properties:
                       desiredReplicas:
                         description: desiredReplicas is how many the Deployment or
-                          the Etcd asks for.
+                          the etcd's StatefulSet asks for.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2477,7 +2477,7 @@ spec:
                     properties:
                       desiredReplicas:
                         description: desiredReplicas is how many the Deployment or
-                          the Etcd asks for.
+                          the etcd's StatefulSet asks for.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2516,7 +2516,7 @@ spec:
                     properties:
                       desiredReplicas:
                         description: desiredReplicas is how many the Deployment or
-                          the Etcd asks for.
+                          the etcd's StatefulSet asks for.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2619,7 +2619,7 @@ spec:
                   classRef:
                     description: classRef is the DatastoreClass that every member
                       of a dedicated etcd last ran; a first class, and one of another
-                      name, is there as soon as the Etcd names it.
+                      name, is there as soon as the etcd's StatefulSet records it.
                     properties:
                       generation:
                         description: generation is the class's generation.
@@ -2643,7 +2643,7 @@ spec:
                     type: object
                   desiredReplicas:
                     description: desiredReplicas is how many the Deployment or the
-                      Etcd asks for.
+                      etcd's StatefulSet asks for.
                     format: int32
                     minimum: 0
                     type: integer
@@ -3085,7 +3085,7 @@ spec:
               snapshots:
                 description: |-
                   snapshots is where this ControlPlane's continuous snapshots are.
-                  Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
+                  Lodia writes it from the etcd's StatefulSet while one exists, keeps it while there is none, and removes it during the deletion once the prefix is found empty or kept.
                 properties:
                   bucket:
                     description: bucket is the bucket in the store.
@@ -3094,8 +3094,8 @@ spec:
                     type: string
                   datastoreClassName:
                     description: datastoreClassName is the DatastoreClass whose store
-                      and credentials the snapshots were written with, as the Etcd
-                      records it.
+                      and credentials the snapshots were written with, as the etcd's
+                      StatefulSet records it.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -3127,8 +3127,8 @@ spec:
                   datastoreClass:
                     description: 'datastoreClass is the UID and generation of the
                       DatastoreClass that status.datastore.classRef names which the
-                      Etcd may run: an edit of the class, or a class created again
-                      under its name, reaches the Etcd once it is granted, in the
+                      etcd may run: an edit of the class, or a class created again
+                      under its name, reaches the etcd once it is granted, in the
                       window.'
                     properties:
                       generation:

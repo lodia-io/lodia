@@ -241,8 +241,8 @@ spec:
                     type: string
                   datastoreClassName:
                     description: datastoreClassName is the DatastoreClass whose store
-                      and credentials the snapshots were written with, as the Etcd
-                      records it.
+                      and credentials the snapshots were written with, as the etcd's
+                      StatefulSet records it.
                     maxLength: 253
                     minLength: 1
                     type: string

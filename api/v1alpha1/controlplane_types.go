@@ -882,7 +882,7 @@ type ControlPlaneStatus struct {
 	Datastore DatastoreStatus `json:"datastore,omitzero"`
 
 	// snapshots is where this ControlPlane's continuous snapshots are.
-	// Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
+	// Lodia writes it from the etcd's StatefulSet while one exists, keeps it while there is none, and removes it during the deletion once the prefix is found empty or kept.
 	// +optional
 	Snapshots SnapshotLocation `json:"snapshots,omitzero"`
 
@@ -927,7 +927,7 @@ type Target struct {
 	// +kubebuilder:validation:MaxLength=128
 	OperatorRevision string `json:"operatorRevision,omitempty"`
 
-	// datastoreClass is the UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once it is granted, in the window.
+	// datastoreClass is the UID and generation of the DatastoreClass that status.datastore.classRef names which the etcd may run: an edit of the class, or a class created again under its name, reaches the etcd once it is granted, in the window.
 	// +optional
 	DatastoreClass DatastoreClassGeneration `json:"datastoreClass,omitzero"`
 
@@ -1115,7 +1115,7 @@ type HostPort struct {
 
 // DatastoreStatus is the store the API server uses. Lodia writes it whole once the store exists.
 type DatastoreStatus struct {
-	// classRef is the DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the Etcd names it.
+	// classRef is the DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the etcd's StatefulSet records it.
 	// +optional
 	ClassRef DatastoreClassStatus `json:"classRef,omitzero"`
 
@@ -1146,7 +1146,7 @@ type SnapshotLocation struct {
 	// +kubebuilder:validation:MaxLength=512
 	Prefix string `json:"prefix,omitempty"`
 
-	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it.
+	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the etcd's StatefulSet records it.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -1168,7 +1168,7 @@ type RestoreStatus struct {
 	CompletionTime metav1.Time `json:"completionTime,omitzero"`
 }
 
-// MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last snapshot, or started empty.
+// MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored from the store's snapshots, at the revision of the last one, or started empty.
 type MemberRestoreStatus struct {
 	// member is the member's name.
 	// +required
@@ -1234,9 +1234,9 @@ type EncryptionStatus struct {
 	WaitsFor string `json:"waitsFor,omitempty"`
 }
 
-// RolloutCount counts a component's replicas or an etcd's members: how many its Deployment or its Etcd asks for, how many of them are ready, and how many run the current spec.
+// RolloutCount counts a component's replicas or an etcd's members: how many its Deployment or the etcd's StatefulSet asks for, how many of them are ready, and how many run the current spec.
 type RolloutCount struct {
-	// desiredReplicas is how many the Deployment or the Etcd asks for.
+	// desiredReplicas is how many the Deployment or the etcd's StatefulSet asks for.
 	// +required
 	// +kubebuilder:validation:Minimum=0
 	DesiredReplicas *int32 `json:"desiredReplicas,omitempty"`
