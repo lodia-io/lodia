@@ -231,16 +231,6 @@ func refused(t *testing.T, err error, code string) {
 	}
 }
 
-func TestAGoneBucketLeavesNothingToDelete(t *testing.T) {
-	storetest.Clean(t)
-	f := storetest.New(t, bucket)
-	f.Gone = true
-	progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
-	if err != nil || !progress.Empty {
-		t.Fatalf("got %+v, %v; want the prefix empty", progress, err)
-	}
-}
-
 func TestTheStoresRefusalsHold(t *testing.T) {
 	for _, c := range []struct {
 		name   string

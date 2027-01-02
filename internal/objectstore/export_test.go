@@ -34,5 +34,5 @@ func SetLeaving(d time.Duration) func() {
 }
 
 func (h *Handle) TrustRoots(pool *x509.CertPool) {
-	h.client.Options().HTTPClient.(*patient).client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+	h.store.(*s3Store).client.Options().HTTPClient.(*patient).client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
 }

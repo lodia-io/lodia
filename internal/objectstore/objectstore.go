@@ -46,6 +46,8 @@ type Refused struct {
 	Message string
 	// Err has the IDs of the request in its text, which Error leaves out.
 	Err error
+	// gone says that the bucket is.
+	gone bool
 }
 
 func (r *Refused) Error() string {
@@ -189,7 +191,7 @@ func accepted(location Location, does string) error {
 	if _, _, ok := OwnPrefix(location.Prefix); !ok {
 		return &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q is not <path>/<namespace UID>/controlplanes/<UID> or <path>/<namespace UID>/backups/<UID>", location.Prefix)}
 	}
-	if location.Provider != "S3" {
+	if stores[location.Provider] == nil {
 		return &Refused{Code: "ProviderUnsupported", Message: fmt.Sprintf("Lodia %s on S3 and S3-compatible stores, not on %s", does, location.Provider)}
 	}
 	return nil
@@ -202,5 +204,78 @@ func Delete(ctx context.Context, location Location, credentials Credentials) (Pr
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	return deleteS3(ctx, location, credentials)
+	store, err := stores[location.Provider](location, credentials, false)
+	if err != nil {
+		return Progress{}, err
+	}
+	prefix := location.Prefix + "/"
+	versioned, err := store.keepsVersions(ctx)
+	if err != nil {
+		return done(ctx, Progress{}, err)
+	}
+	var progress Progress
+	for {
+		// The first page alone: the next round lists from the start again, so that a call deletes what it has time for.
+		objects, err := firstPage(ctx, store, prefix, versioned)
+		if err != nil {
+			return done(ctx, progress, err)
+		}
+		deleted, err := store.remove(ctx, objects)
+		progress.Deleted += deleted
+		if err != nil {
+			return done(ctx, progress, err)
+		}
+		uploads, _, err := store.uploads(ctx, prefix, marker{})
+		if err != nil {
+			return done(ctx, progress, err)
+		}
+		for _, upload := range uploads {
+			if err := store.end(ctx, upload.Key, upload.ID); err != nil {
+				return done(ctx, progress, err)
+			}
+			progress.Deleted++
+		}
+		if len(objects) == 0 && len(uploads) == 0 {
+			progress.Empty = true
+			return progress, nil
+		}
+		select {
+		case <-ctx.Done():
+			return progress, nil
+		default:
+		}
+	}
+}
+
+func firstPage(ctx context.Context, store backend, prefix string, versioned bool) ([]version, error) {
+	if versioned {
+		objects, _, err := store.versions(ctx, prefix, marker{})
+		return objects, err
+	}
+	page, _, err := store.objects(ctx, prefix, marker{})
+	var objects []version
+	for _, object := range page {
+		objects = append(objects, version{key: object.Key})
+	}
+	return objects, err
+}
+
+// done is what a deletion returns once a request failed.
+func done(ctx context.Context, progress Progress, err error) (Progress, error) {
+	select {
+	case <-ctx.Done():
+		if errors.Is(err, context.DeadlineExceeded) {
+			// A store that never answers would read as a deletion in progress.
+			if progress.Deleted == 0 {
+				return progress, &stalled{said: "the store deleted nothing within " + budget.String(), cause: err}
+			}
+			return progress, nil
+		}
+	default:
+	}
+	// As Gardener's providers take it (gardener-extension-provider-aws@v1.76.2 pkg/aws/client/client.go#L354-L366).
+	if r, ok := errors.AsType[*Refused](err); ok && r.gone {
+		return Progress{Empty: true, Deleted: progress.Deleted}, nil
+	}
+	return progress, err
 }
