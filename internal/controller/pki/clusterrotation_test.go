@@ -589,6 +589,7 @@ func TestALostClusterCAIsReplacedOnceTheRefusedWriteOfTheNewOneGoesThrough(t *te
 }
 
 func TestTheGraceOfALostClusterCAIsLoweredByItsObjectAndByOneThatWaits(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-grace")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 	first := newRotation(t, cp, "first", 0, ofClusterCA, replacing, withoutGrace)
@@ -617,6 +618,7 @@ func TestTheGraceOfALostClusterCAIsLoweredByItsObjectAndByOneThatWaits(t *testin
 }
 
 func TestAnObjectWithoutIfLostIsServedByTheOneThatReplacesALostClusterCA(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-if-lost")
 	loseClusterKey(t, r, clock, cp, "not replaced within 30 days")
 	waits := newRotation(t, cp, "waits", 0, ofClusterCA)
@@ -859,6 +861,7 @@ func TestTheRunThatCannotWriteTheBundleOfANewClusterCANamesNoTimeForTheFirstEtcd
 }
 
 func TestTheOldClusterCAIsStillToLeaveWhileAWriteIsOwed(t *testing.T) {
+	t.Parallel()
 	for _, owed := range []struct {
 		secret   string
 		replaced int
@@ -883,6 +886,7 @@ func TestTheOldClusterCAIsStillToLeaveWhileAWriteIsOwed(t *testing.T) {
 }
 
 func TestBeforeTheFirstEtcdANewClusterCASaysNothingOfALostKey(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := clusterTenant(t, "cluster-first-owed")
 	o := newRotation(t, cp, "rotate", 0, ofClusterCA)
 	r.Client = failingApply{Client: controller, secret: "dev-ca-bundle"}
@@ -913,6 +917,7 @@ func TestARotationOfTheClusterCAGoesOnWhileTheClientCAIsLost(t *testing.T) {
 }
 
 func TestTheComponentsFollowTheClusterCAWhileTheKeysOfBothAreLost(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-and-client-lost")
 	deleteSecrets(t, cp, "dev-cakey-client", "dev-cakey-cluster", "dev-scheduler-kubeconfig")
 	clusterBegun(t, r, clock, cp, newRotation(t, cp, "rotate", 3600, ofClusterCA, replacing))

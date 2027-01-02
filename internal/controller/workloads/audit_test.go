@@ -22,7 +22,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/auditcopy"
@@ -64,6 +63,7 @@ func storedFile(t *testing.T, cp *lodiav1alpha1.ControlPlane, suffix string) (*c
 }
 
 func TestThePolicyIsWrittenWithItsRunesWhileTheAuthenticationConfigurationIsRefused(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	taken := get(t, cp).Generation
 	policy := policyOf("Request", "alice \u007f\u0080\u0085\u009f\ufffe\uffff")
@@ -99,6 +99,7 @@ func TestThePolicyIsWrittenWithItsRunesWhileTheAuthenticationConfigurationIsRefu
 }
 
 func TestThePolicyIsWrittenBesideAnAuthenticationConfigurationWithoutJWTAuthenticators(t *testing.T) {
+	t.Parallel()
 	policy := policyOf("Metadata")
 	want, err := auditpolicy.File(policy)
 	if err != nil {
@@ -156,6 +157,7 @@ func TestThePolicyIsWrittenBesideAnAuthenticationConfigurationWithoutJWTAuthenti
 }
 
 func TestAHeldPassCreatesTheAPIServerOnTheStoredPolicyWhichTheGrantRolls(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		strip func(*corev1.ConfigMap)
@@ -199,6 +201,7 @@ func TestAHeldPassCreatesTheAPIServerOnTheStoredPolicyWhichTheGrantRolls(t *test
 }
 
 func TestThePolicyGoesInAPassThatSendsNoDeploymentOnceEveryReplicaRunsWithoutIt(t *testing.T) {
+	t.Parallel()
 	cp := running(t, withAudit(policyOf("Metadata")))
 	pause(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) { s.APIServer.Audit = lodiav1alpha1.Audit{} })
@@ -218,6 +221,7 @@ func TestThePolicyGoesInAPassThatSendsNoDeploymentOnceEveryReplicaRunsWithoutIt(
 }
 
 func TestAHeldPassNeverDeletesThePolicyWhichAPassAfterTheGrantDeletes(t *testing.T) {
+	t.Parallel()
 	cp := running(t, withAudit(policyOf("Metadata")))
 	pause(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) { s.APIServer.Audit = lodiav1alpha1.Audit{} })
@@ -240,6 +244,7 @@ func TestAHeldPassNeverDeletesThePolicyWhichAPassAfterTheGrantDeletes(t *testing
 }
 
 func TestKubeAPIServerRecordsToTheRenderedFileWhatTheCopierCopies(t *testing.T) {
+	t.Parallel()
 	policy := policyOf("RequestResponse")
 	cp := running(t, withAudit(policy))
 	written, err := storedPolicy(t, cp)
@@ -256,7 +261,7 @@ func TestKubeAPIServerRecordsToTheRenderedFileWhatTheCopierCopies(t *testing.T) 
 	done := make(chan error, 1)
 	go func() { done <- auditcopy.New(log, filepath.Join(dir, "position.json"), copied).Run(ctx) }()
 
-	env := &envtest.Environment{UseExistingCluster: new(false)}
+	env := testenv.APIServer(t)
 	api := env.ControlPlane.GetAPIServer()
 	stderr := &syncBuffer{}
 	api.Err = stderr

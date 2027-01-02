@@ -202,6 +202,7 @@ func leaving(c client.WithWatch, left **lodiav1alpha1.ControlPlane) client.WithW
 }
 
 func TestAHeldPassWritesNothingThatExistsAndReportsWhatRuns(t *testing.T) {
+	t.Parallel()
 	for mode, start := range map[string]func(*testing.T, ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane{
 		"loadBalancer": running, "nodePort": runningOnNodePort, "gateway": gatewayRunning,
 	} {
@@ -246,6 +247,7 @@ func TestAHeldPassWritesNothingThatExistsAndReportsWhatRuns(t *testing.T) {
 }
 
 func TestARevisionHasRunOnceEveryPartIsWholeAndAlsoWhereItRollsNoPod(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	expectStamps(t, cp, revision)
 	pause(t, cp)
@@ -278,6 +280,7 @@ func TestARevisionHasRunOnceEveryPartIsWholeAndAlsoWhereItRollsNoPod(t *testing.
 }
 
 func TestARevisionHasNotRunWhileAReplicaOfThePreviousOneIsLeft(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	templates := templatesOf(t, cp)
@@ -307,6 +310,7 @@ func TestARevisionHasNotRunWhileAReplicaOfThePreviousOneIsLeft(t *testing.T) {
 }
 
 func TestAHeldPassCreatesWhatIsMissing(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t, highAvailability)
 	pause(t, cp)
 	named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: cp.Namespace, Name: name} }
@@ -342,6 +346,7 @@ func TestAHeldPassCreatesWhatIsMissing(t *testing.T) {
 }
 
 func TestAHeldPassAtANewGenerationKeepsTheGenerationItDescribes(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	ready := *condition(t, cp)
 	generations := generationsOf(t, cp)
@@ -381,6 +386,7 @@ func setTargetVersion(t *testing.T, cp *lodiav1alpha1.ControlPlane, to string) {
 }
 
 func TestAPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct{ target, report string }{
 		"a target":   {target: "v1.34.1"},
 		"a reported": {report: "v1.33.2"},
@@ -419,6 +425,7 @@ func TestAPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
 }
 
 func TestAHeldPassWithATargetOutsideTheTableCountsUnderARefusal(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -443,6 +450,7 @@ func triedScheduler(ns string) string {
 }
 
 func TestAHeldPassTriesTheGrantUntilTheRefusalsCauseIsGone(t *testing.T) {
+	t.Parallel()
 	for _, gone := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cause gone %t", gone), func(t *testing.T) {
 			cp := running(t, atAnyTime)
@@ -541,6 +549,7 @@ func heldPass(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.Contro
 }
 
 func TestAHeldPassMeetsItsRefusedCreationBesideTheRefusalItsDryRunFinds(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -582,6 +591,7 @@ func TestAHeldPassMeetsItsRefusedCreationBesideTheRefusalItsDryRunFinds(t *testi
 }
 
 func TestAHeldCreateThatSucceedsEndsItsRefusal(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -612,6 +622,7 @@ func TestAHeldCreateThatSucceedsEndsItsRefusal(t *testing.T) {
 }
 
 func TestAPassAppliesPastARefusalWhatDoesNotDependOnIt(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -647,6 +658,7 @@ func TestAPassAppliesPastARefusalWhatDoesNotDependOnIt(t *testing.T) {
 }
 
 func TestARefusedSchedulerFileLeavesTheSchedulerUnwrittenAndWritesTheOtherDeployments(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -676,6 +688,7 @@ func TestARefusedSchedulerFileLeavesTheSchedulerUnwrittenAndWritesTheOtherDeploy
 }
 
 func TestAHeldPassTriesARefusedRouteUpdate(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	taken := routesReady(t, cp).ObservedGeneration
 	pause(t, cp)
@@ -719,6 +732,7 @@ func TestAHeldPassTriesARefusedRouteUpdate(t *testing.T) {
 }
 
 func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	taken := routesReady(t, cp).ObservedGeneration
 	pause(t, cp)
@@ -761,6 +775,7 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 }
 
 func TestAHeldPassDeletesTheRoutesOfAHostnameAnotherControlPlaneOwns(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	pause(t, cp)
 	owner := lodiav1alpha1.ControlPlane{
@@ -786,6 +801,7 @@ func TestAHeldPassDeletesTheRoutesOfAHostnameAnotherControlPlaneOwns(t *testing.
 }
 
 func TestAHeldPassDeletesThePodDisruptionBudgetsARemovedHighAvailabilityLeaves(t *testing.T) {
+	t.Parallel()
 	cp := running(t, highAvailability)
 	pause(t, cp)
 	for _, component := range componentNames {
@@ -802,6 +818,7 @@ func TestAHeldPassDeletesThePodDisruptionBudgetsARemovedHighAvailabilityLeaves(t
 }
 
 func TestAHeldCreateThatFailsMidPassIsFinishedByTheNextPass(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	named := metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}

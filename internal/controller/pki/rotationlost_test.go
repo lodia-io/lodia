@@ -172,6 +172,7 @@ func TestLodiaKeepsItsKubeconfigsWhileNoBundleCanTellOfTheNewClientCA(t *testing
 }
 
 func TestASignerLostInTheGraceIsMadeAgainForItsObjectAndCutsNobodyOff(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-lost-signer-grace")
 	first := readClientCAs(t, cp)
 	o := newRotation(t, cp, "rotate", 7200, ofSigner)
@@ -196,6 +197,7 @@ func TestASignerLostInTheGraceIsMadeAgainForItsObjectAndCutsNobodyOff(t *testing
 }
 
 func TestWithoutTheSignerAndTheBundleOnlyARotationWithZeroThatSaysReplaceGoesOn(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-lost-signer")
 	first := readClientCAs(t, cp)
 	under := newRotation(t, cp, "under-way", 7200, ofSigner)

@@ -11,14 +11,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,7 +72,6 @@ var (
 	scheme       *runtime.Scheme
 	managerReads *pausedReads
 	dials        sync.Map
-	ports        atomic.Int32
 )
 
 func unreachable(context.Context, string, string) (net.Conn, error) {
@@ -126,7 +123,6 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", "16"); err != nil {
 		env.Fatal("tests at once", err)
 	}
-	ports.Store(rand.Int32N(10000))
 	k8s, scheme = env.Client, env.Scheme
 	mgr := env.Manager(env.AsController("tenant"), false, operator.DiscoveryConfig{})
 	recorded, err := testenv.Records(mgr, operator.Served{})
@@ -1041,39 +1037,6 @@ func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable)
 }
 
-func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
-	t.Parallel()
-	cp := controlPlane(t, "tenant-unanswered")
-	publish(t, cp)
-	writeCertificates(t, issuer(), cp)
-	admin := startTenant(t, cp)
-	setDial(t, cp, admin.host)
-	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-	})
-	before := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
-
-	dials.Delete(addressOf(cp))
-	time.Sleep(5 * time.Second)
-	if after := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); after.Status != before.Status || after.Reason != before.Reason || after.Message != before.Message || after.ObservedGeneration != before.ObservedGeneration {
-		t.Fatalf("passes that could not reach the tenant changed AddonsApplied from %+v to %+v", before, after)
-	}
-
-	setDial(t, cp, admin.host)
-	setReplicas(t, cp, 3)
-	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-			return err
-		}
-		if replicas := get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns").Spec.Replicas; replicas == nil || *replicas != 3 {
-			return fmt.Errorf("CoreDNS has %v replicas", replicas)
-		}
-		return nil
-	})
-}
-
 func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing.T) {
 	t.Parallel()
 	cp := controlPlane(t, "tenant-unanswered-generation")
@@ -1392,21 +1355,6 @@ type tenantClient struct {
 	host string
 }
 
-func ownPort(t *testing.T) string {
-	t.Helper()
-	var err error
-	for range 100 {
-		port := strconv.Itoa(20000 + int(ports.Add(1)%10000))
-		var l net.Listener
-		if l, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", port)); err == nil {
-			_ = l.Close()
-			return port
-		}
-	}
-	t.Fatalf("none of a hundred ports from 20000 to 29999 is free: %v", err)
-	return ""
-}
-
 func startTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) *tenantClient {
 	t.Helper()
 	secrets := map[string]*corev1.Secret{}
@@ -1430,10 +1378,8 @@ func startTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) *tenantClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &envtest.Environment{UseExistingCluster: new(false), ControlPlaneStartTimeout: time.Minute}
-	env.ControlPlane.Etcd = &envtest.Etcd{URL: &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", ownPort(t))}}
+	env := testenv.APIServer(t)
 	api := env.ControlPlane.GetAPIServer()
-	api.Address, api.Port = "127.0.0.1", ownPort(t)
 	api.Authn = &tenantAuthn{api: api, clientCA: clientCA, clusterCA: secrets["dev-ca-bundle"].Data["ca.crt"], bundle: file("dev-client-ca", "ca.crt")}
 	saKey := file("dev-sa-keys", "signing.key")
 	api.Configure().

@@ -69,6 +69,7 @@ func decodeAuthentication(t *testing.T, c *corev1.ConfigMap) apiserverv1.Authent
 }
 
 func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	for _, jwt := range [][]lodiav1alpha1.JWTAuthenticator{nil, {}, acceptance(), acceptance()[1:]} {
 		cp.Spec.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: jwt}}
@@ -93,6 +94,7 @@ func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 }
 
 func TestAJWTAuthenticatorOnControlplaneIsRenderedWithoutATypeAndEveryOtherOnClusterAndEachKeepsTheReservedNames(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	cp.Spec.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: acceptance()}}
 	written, _, err := configMaps(cp)
@@ -151,6 +153,7 @@ func equalAnonymous(a, b *apiserverv1.AnonymousAuthConfig) bool {
 }
 
 func TestARefusedPassKeepsOnlyThisControlPlanesFileThatLoadsAndSaysWhatTheAPIServerServes(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)

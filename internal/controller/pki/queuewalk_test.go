@@ -324,7 +324,6 @@ func (s queueWalk) events(kinds string) []queueStep {
 
 func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T) {
 	t.Parallel()
-	w := newQueueWalker(t)
 	for _, c := range []struct {
 		name, kinds string
 		begin       queueWalk
@@ -334,7 +333,8 @@ func TestEveryObjectEndsInWhateverOrderTheyComeAndTheirRecordIsLost(t *testing.T
 		{"an object from before the first client CA", "nd", queueWalk{Left: 3, First: true, Record: queuedRecord{Phase: queueLost}, Objects: [walkObjects]queuedObject{{There: true}}, Made: 1}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			w.t = t
+			t.Parallel()
+			w := newQueueWalker(t)
 			walk(t, c.begin, walkSpace[queueWalk]{
 				steps:  w.steps,
 				events: func(s queueWalk) []queueStep { return s.events(c.kinds) },

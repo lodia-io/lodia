@@ -20,10 +20,12 @@ import (
 )
 
 func TestAKubeconfigRequestWakesForWhatItReads(t *testing.T) {
+	t.Parallel()
 	waketest.Wakes(t, requestWatch, "metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec", "status.endpoint.apiServer")
 }
 
 func TestAComponentCredentialWakesForWhatItReads(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)

@@ -105,7 +105,7 @@ type etcdWalker struct {
 
 func newEtcdWalker(t *testing.T) *etcdWalker {
 	t.Helper()
-	w := &etcdWalker{walkCertificates: newWalkCertificates(t)}
+	w := &etcdWalker{walkCertificates: newWalkCertificates(t), runs: map[etcdRunKey]*etcdWrite{}}
 	for i := 1; i < walkCAs; i++ {
 		ended, err := w.cas[i].Issue(certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}, w.base.Add(-time.Hour), 30*time.Minute)
 		if err != nil {
@@ -535,7 +535,6 @@ func (w *etcdWalker) rest(s etcdWalk) string {
 
 func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 	t.Parallel()
-	w := newEtcdWalker(t)
 	for _, c := range []struct {
 		name, kinds    string
 		size           int8
@@ -566,13 +565,15 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 		{"a way on, whatever is lost, away or has ended", "lnkbpgxart", 3, 4, false, true, true},
 	} {
 		t.Run(fmt.Sprintf("%s, %d members", c.name, c.size), func(t *testing.T) {
+			t.Parallel()
+			w := newEtcdWalker(t)
 			first := numberedLeaf{1}
 			begin := etcdWalk{CA: numberedCA{Own: 1}, N: 1, Size: c.size, Bundle: 1 << 1, Pair: first, CAs: 1, Left: c.events}
 			begin.Gens[0] = etcdWalkGeneration{Trust: 1 << 1, Leaf: first}
 			for k := range begin.API {
 				begin.API[k] = etcdWalkAPIServer{begin.Bundle, begin.Bundle, first, false}
 			}
-			w.t, w.patient, w.quiet, w.person, w.blind, w.runs = t, c.patient, c.quiet, c.person, strings.ContainsAny(c.kinds, "bBgys"), map[etcdRunKey]*etcdWrite{}
+			w.patient, w.quiet, w.person, w.blind = c.patient, c.quiet, c.person, strings.ContainsAny(c.kinds, "bBgys")
 			walk(t, begin, walkSpace[etcdWalk]{
 				steps:  w.steps,
 				events: func(s etcdWalk) []etcdStep { return w.events(s, c.kinds) },

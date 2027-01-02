@@ -427,6 +427,20 @@ func TestACompactionAfterAPassAddsLittleToEtcdsFile(t *testing.T) {
 	}
 }
 
+func TestASecretThatDoesNotFitTwiceIsNotWritten(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "tight", testetcd.Config{QuotaBackendBytes: 16 << 20}, encryptionFile(t, "key-1"))
+	e.size = 1 << 20
+	for _, name := range numbered("web", 13) {
+		e.put(t, "key-1", name)
+	}
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}
+	if status, _ := e.pass(t); status != want || len(e.sent()) != 0 {
+		t.Errorf("with 13 of 16 MiB in use a pass over Secrets of 1 MiB leaves the values on %v and reports %+v, want none written and %+v", e.on(t), status, want)
+	}
+}
+
 func TestSecretsOfEverySizeAreWrittenAgainAsEtcdCompacts(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20

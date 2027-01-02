@@ -28,6 +28,7 @@ func tagOf(image string) string {
 }
 
 func TestTheImagesFollowTheTargetAndTheAPIServersReport(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		target, apiServer string
 		kubeAPIServer     string
@@ -74,6 +75,7 @@ func TestTheImagesFollowTheTargetAndTheAPIServersReport(t *testing.T) {
 }
 
 func TestTheControllerManagerAndSchedulerAreNeverNewerThanTheAPIServersReport(t *testing.T) {
+	t.Parallel()
 	table := []string{"v1.36.8", "v1.36.9", "v1.37.0", "v1.37.2", "v1.38.1"}
 	reports := append([]string{""}, table...)
 	checked := 0

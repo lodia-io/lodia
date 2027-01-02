@@ -22,6 +22,7 @@ func withAdmission(admission lodiav1alpha1.Admission) func(*lodiav1alpha1.Contro
 }
 
 func TestAFileThatOnlySomeSpecsHaveStaysAsItIsForTheReplicasOfTheOlderTemplateAndGoesAfterThem(t *testing.T) {
+	t.Parallel()
 	limits := lodiav1alpha1.EventRateLimit{Limits: []lodiav1alpha1.EventLimit{{Type: "Namespace", QPS: 500, Burst: 1000}}}
 	podSecurity := lodiav1alpha1.PodSecurity{Defaults: &lodiav1alpha1.PodSecurityDefaults{Enforce: "baseline"}}
 	cp := running(t, withAudit(policyOf("Metadata")), withAdmission(lodiav1alpha1.Admission{EventRateLimit: limits, PodSecurity: podSecurity}))

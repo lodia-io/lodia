@@ -37,6 +37,7 @@ func rotatedCAs(t *testing.T, rotations int) ([]*certs.Certificate, []authority)
 }
 
 func TestALeafLeadsToTheFourCAsBeforeItsOwn(t *testing.T) {
+	t.Parallel()
 	cas, records := rotatedCAs(t, 5)
 	leaf, err := records[5].own.Issue(certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}, time.Now(), time.Hour)
 	if err != nil {
@@ -61,6 +62,7 @@ func TestALeafLeadsToTheFourCAsBeforeItsOwn(t *testing.T) {
 }
 
 func TestACASignsOnceEverybodyAcceptsWhatItSigns(t *testing.T) {
+	t.Parallel()
 	cas, records := rotatedCAs(t, 1)
 	linked, both, now := records[1], records[1].trusted(), time.Now()
 	unlinked := authority{own: cas[1], replaced: linked.replaced}
@@ -86,6 +88,7 @@ func TestACASignsOnceEverybodyAcceptsWhatItSigns(t *testing.T) {
 }
 
 func TestACertificateStaysUntilTheNewOneIsAcceptedByWhoeverTrustsAnyCABefore(t *testing.T) {
+	t.Parallel()
 	cas, records := rotatedCAs(t, 1)
 	now := time.Now()
 	oldest, err := certs.NewCA("client-ca@oldest", now.Add(-2*time.Hour), 30*24*time.Hour)
@@ -128,6 +131,7 @@ func TestACertificateStaysUntilTheNewOneIsAcceptedByWhoeverTrustsAnyCABefore(t *
 }
 
 func TestAGraceOnlyFallsAndOnlyWhileTheRotationIsUnderWay(t *testing.T) {
+	t.Parallel()
 	_, records := rotatedCAs(t, 1)
 	hour, minute := new(int64(3600)), new(int64(60))
 	for _, c := range []struct {
@@ -178,6 +182,7 @@ func signerRotation(uid types.UID, grace *int64) lodiav1alpha1.CredentialRotatio
 }
 
 func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
+	t.Parallel()
 	const day int64 = 24 * 60 * 60
 	signer, err := certs.NewCA(signerSubject+"@1", time.Now(), time.Hour)
 	if err != nil {
@@ -213,6 +218,7 @@ func TestTheGraceThatObjectsAskForTogether(t *testing.T) {
 }
 
 func TestAnObjectOfTheRecordIsOpenUntilItIsCompletedOrRefused(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	_, records := rotatedCAs(t, 0)
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", CreationTimestamp: metav1.NewTime(now.Add(-time.Hour))}}
@@ -245,6 +251,7 @@ func TestAnObjectOfTheRecordIsOpenUntilItIsCompletedOrRefused(t *testing.T) {
 }
 
 func TestALostClientCAIsReplacedOnlyForAnObjectThatSaysReplace(t *testing.T) {
+	t.Parallel()
 	cas, records := rotatedCAs(t, 1)
 	there, bundle := record{authority: records[0]}, set{cas[0].Cert}
 	plain := lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{UID: "plain"}, Spec: lodiav1alpha1.CredentialRotationSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "dev"}, Credential: lodiav1alpha1.RotationCredentialClientCA}}
@@ -287,6 +294,7 @@ func TestALostClientCAIsReplacedOnlyForAnObjectThatSaysReplace(t *testing.T) {
 }
 
 func TestAKubeconfigKeepsACertificateWhoseLinkTheAPIServersAccept(t *testing.T) {
+	t.Parallel()
 	cas, records := rotatedCAs(t, 2)
 	lodia := certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}
 	stored, err := records[1].own.Issue(lodia, time.Now(), time.Hour)
@@ -301,6 +309,7 @@ func TestAKubeconfigKeepsACertificateWhoseLinkTheAPIServersAccept(t *testing.T) 
 }
 
 func TestAClockThatDiffersReplacesOnlyACertificateThatIsNotValidYet(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	serving := certs.Profile{CommonName: "kube-apiserver", Usages: clientAuth}
 	for _, c := range []struct {
@@ -326,6 +335,7 @@ func TestAClockThatDiffersReplacesOnlyACertificateThatIsNotValidYet(t *testing.T
 }
 
 func TestTheKubeletSignerWithTime(t *testing.T) {
+	t.Parallel()
 	const day = 24 * time.Hour
 	now := time.Now().UTC().Truncate(time.Second)
 	madeAs := func(name string, from time.Time, lifetime time.Duration) *certs.Certificate {
@@ -422,6 +432,7 @@ func subject(c *certs.Certificate) string {
 }
 
 func TestTheRequestCAWithTime(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Second)
 	madeAt := func(at time.Time) *certs.Certificate {
 		t.Helper()
@@ -493,6 +504,7 @@ func TestTheRequestCAWithTime(t *testing.T) {
 }
 
 func TestARecordBesideWhatTheBundleTells(t *testing.T) {
+	t.Parallel()
 	_, records := rotatedCAs(t, 2)
 	root := func(i int) set { return set{records[i].own.Cert} }
 	asked := func(a authority) record {

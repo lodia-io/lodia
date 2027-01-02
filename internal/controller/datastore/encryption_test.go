@@ -555,6 +555,7 @@ func TestWhatIsNotOnTheFirstKeyIsWrittenAgain(t *testing.T) {
 	e := encrypted(t, "rewriting", testetcd.Config{}, encryptionFile(t, "key-1", "identity"))
 	e.put(t, "key-1", "web/a", "web/gone")
 	e.put(t, "identity", "db/plain")
+	e.put(t, "key-1", "web/a")
 	e.put(t, "key-2", "db/done")
 	e.refuses["web/gone"] = tenantAnswer(http.StatusNotFound, apierrors.NewNotFound(corev1.Resource("secrets"), "gone").Error())
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1", "identity"))
@@ -566,7 +567,7 @@ func TestWhatIsNotOnTheFirstKeyIsWrittenAgain(t *testing.T) {
 	}
 	status, _ := e.pass(t)
 	sent := e.sent()
-	if want := []string{"PATCH example.com/api/v1/namespaces/web/secrets/a", "PATCH example.com/api/v1/namespaces/web/secrets/gone", "PATCH example.com/api/v1/namespaces/db/secrets/plain"}; !slices.Equal(sent, want) {
+	if want := []string{"PATCH example.com/api/v1/namespaces/web/secrets/gone", "PATCH example.com/api/v1/namespaces/db/secrets/plain", "PATCH example.com/api/v1/namespaces/web/secrets/a"}; !slices.Equal(sent, want) {
 		t.Errorf("the tenant got %v, want %v, the oldest value first", sent, want)
 	}
 	if on := e.on(t); status != e.at(version) || on["key-2"] != 3 || len(on) != 1 {
@@ -751,7 +752,7 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 	}
 	starts := func() (*envtest.Environment, client.Client) {
 		t.Helper()
-		env := &envtest.Environment{UseExistingCluster: new(false)}
+		env := testenv.APIServer(t)
 		env.ControlPlane.GetAPIServer().Configure().Set("etcd-servers", endpoint).Set("encryption-provider-config", file).Set("encryption-provider-config-automatic-reload", "true")
 		cfg, err := env.Start()
 		t.Cleanup(func() { _ = env.Stop() })

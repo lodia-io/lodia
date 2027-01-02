@@ -12,6 +12,7 @@ import (
 )
 
 func TestTheReplacementsWakeOnlyForADeletionOrAnotherUID(t *testing.T) {
+	t.Parallel()
 	if replaced.Create(event.CreateEvent{Object: waketest.Full()}) || !replaced.Delete(event.DeleteEvent{Object: waketest.Full()}) {
 		t.Error("the replacements wake for a creation, or not for a deletion")
 	}
@@ -19,6 +20,7 @@ func TestTheReplacementsWakeOnlyForADeletionOrAnotherUID(t *testing.T) {
 }
 
 func TestARehearsalWakesForWhatItReads(t *testing.T) {
+	t.Parallel()
 	waketest.Wakes(t, rehearsalWatch,
 		"metadata.uid", "metadata.generation", "metadata.deletionTimestamp", "spec",
 		"status.kubernetes.upgrade.step", "status.target.version", "status.endpoint", "status.serviceAccount.issuers",

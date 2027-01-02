@@ -435,6 +435,7 @@ func TestNoCAOrKeyIsMadeForATenantThatHasHadAnEtcd(t *testing.T) {
 }
 
 func TestWhatIsPutBackWithoutATimeGetsOneWhileTheKeyOfTheClusterCAIsLost(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := clusterTenant(t, "cluster-bundle-back")
 	copied, shown := secretOf(t, cp, "dev-ca-bundle").Data[lodiav1alpha1.CACertKey], secretOf(t, cp, "dev-apiserver-serving")
 	deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle", "dev-apiserver-serving")

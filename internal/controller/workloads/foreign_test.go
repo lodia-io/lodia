@@ -89,6 +89,7 @@ func deleteObjects(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestAnObjectAnotherOwnerKeepsOutsideTheCacheIsLeftAloneAndEveryOtherIsWritten(t *testing.T) {
+	t.Parallel()
 	const address = "198.51.100.7"
 	owner := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "someone", UID: "22222222-2222-4222-8222-222222222222", Controller: new(true)}
 	every := slices.Sorted(maps.Keys(objectsOf(t, running(t, highAvailability))))

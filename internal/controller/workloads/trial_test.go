@@ -44,6 +44,7 @@ func unlabelledTunnel(_ client.ObjectKey, obj client.Object) {
 }
 
 func TestAHeldDryRunWithoutAnAnswerKeepsTheRefusalOnRecordUntilTheCountTurns(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, kind, object, conditionType string
 		resource                          schema.GroupResource
@@ -90,6 +91,7 @@ func TestAHeldDryRunWithoutAnAnswerKeepsTheRefusalOnRecordUntilTheCountTurns(t *
 }
 
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	var dryRuns atomic.Int32
@@ -125,6 +127,7 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 }
 
 func TestAHeldPassNamesARefusedRouteBesideARouteNotAccepted(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	pause(t, cp)
 	refusing := interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
@@ -149,6 +152,7 @@ func TestAHeldPassNamesARefusedRouteBesideARouteNotAccepted(t *testing.T) {
 }
 
 func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -194,6 +198,7 @@ func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
 }
 
 func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -232,6 +237,7 @@ func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
 }
 
 func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	var dryRuns, writes atomic.Int32
@@ -316,6 +322,7 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 }
 
 func TestAHeldWaitForTheCertificatesCountsWhatRunsUnderTheRefusalThatStands(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -366,6 +373,7 @@ func (r nodeless) List(ctx context.Context, list client.ObjectList, opts ...clie
 }
 
 func TestAHeldWaitOnATargetTheTableDoesNotHoldCountsWhatRuns(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -395,6 +403,7 @@ func TestAHeldWaitOnATargetTheTableDoesNotHoldCountsWhatRuns(t *testing.T) {
 }
 
 func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -422,6 +431,7 @@ func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 }
 
 func TestAHeldWaitTriesTheServiceWhileLoadBalancerReadyIsNotTrue(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atLBAddress, atAnyTime)
 	pause(t, cp)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.99"})
@@ -452,6 +462,7 @@ func TestAHeldWaitTriesTheServiceWhileLoadBalancerReadyIsNotTrue(t *testing.T) {
 }
 
 func TestAHeldNodePortPassWithoutANodeAtItsEndpointKeepsWhatServes(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
 			cp := runningOnNodePort(t)
@@ -506,6 +517,7 @@ func (r sortsFirst) List(ctx context.Context, list client.ObjectList, opts ...cl
 }
 
 func TestANodePortPassWithoutAReadyNodeKeepsTheEndpointForItsNodeToComeBack(t *testing.T) {
+	t.Parallel()
 	for name, rev := range map[string]string{"granted": revision, "held": next} {
 		t.Run(name, func(t *testing.T) {
 			cp := runningOnNodePort(t)
@@ -526,6 +538,7 @@ func TestANodePortPassWithoutAReadyNodeKeepsTheEndpointForItsNodeToComeBack(t *t
 }
 
 func TestAGrantedNodePortPassWithoutAReadyNodeCountsWhatRuns(t *testing.T) {
+	t.Parallel()
 	cp := runningOnNodePort(t)
 	pause(t, cp)
 	taken := get(t, cp).Generation

@@ -68,6 +68,7 @@ func members(t *testing.T) corev1.ResourceRequirements {
 }
 
 func TestTheCopyIsPinned(t *testing.T) {
+	t.Parallel()
 	nodePort := lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}, Konnectivity: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31132}, InCluster: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}}
 	for mode, c := range map[string]struct {
 		spec     lodiav1alpha1.ControlPlaneSpec
@@ -131,6 +132,7 @@ func flagsByName(command []string) map[string]string {
 }
 
 func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
+	t.Parallel()
 	resources := &lodiav1alpha1.Resources{
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("6Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("2Gi")},
@@ -249,6 +251,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 }
 
 func TestTheCopyDialsTheDNSPortsOverUDPAloneAndTheEtcd(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	for _, ports := range [][]int32{{53}, {5353}, {53, 8053}, nil} {
 		network := platformNetwork("203.0.113.0/24")

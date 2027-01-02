@@ -38,11 +38,12 @@ type clusterWalker struct {
 	*walkCertificates
 	ended [walkCAs]*certs.Certificate
 	runs  map[clusterWalk]*clusterStep
+	links map[clusterWalk]bool
 }
 
 func newClusterWalker(t *testing.T) *clusterWalker {
 	t.Helper()
-	w := &clusterWalker{walkCertificates: newWalkCertificates(t), runs: map[clusterWalk]*clusterStep{}}
+	w := &clusterWalker{walkCertificates: newWalkCertificates(t), runs: map[clusterWalk]*clusterStep{}, links: map[clusterWalk]bool{}}
 	for i := 1; i < walkCAs; i++ {
 		ended, err := w.cas[i].Issue(certs.Profile{CommonName: "lodia:operator", Usages: clientAuth}, w.base.Add(-time.Hour), 30*time.Minute)
 		if err != nil {
@@ -83,7 +84,13 @@ func (w *clusterWalker) record(s clusterWalk) record {
 }
 
 func (w *clusterWalker) linked(s clusterWalk) bool {
-	return w.record(s).signs(nil, false, w.now(s))
+	of := clusterWalk{CA: s.CA, Quarter: s.Quarter, Grace: s.Grace}
+	linked, ok := w.links[of]
+	if !ok {
+		linked = w.record(of).signs(nil, false, w.now(of))
+		w.links[of] = linked
+	}
+	return linked
 }
 
 func (w *clusterWalker) counted(s clusterWalk) record {
@@ -415,7 +422,6 @@ func (w *clusterWalker) rest(s clusterWalk) string {
 
 func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testing.T) {
 	t.Parallel()
-	w := newClusterWalker(t)
 	for _, c := range []struct {
 		name, kinds string
 		events      int8
@@ -428,12 +434,13 @@ func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testi
 		{"a copy from the middle that nobody is told any more", "lwcomj", 6},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newClusterWalker(t)
 			leaf := numberedLeaf{1}
 			begin := clusterWalk{
 				CA: numberedCA{Own: 1}, Bundle: 1 << 1, Conf: 1 << 1, Info: 1 << 1, Leaves: [2]numberedLeaf{leaf, leaf}, Shown: [2]numberedLeaf{leaf, leaf},
 				Nodes: [2]caNumbers{1 << 1, 1 << 1}, Safe: [2]bool{true, true}, CAs: 1, Left: c.events,
 			}
-			w.t = t
 			walk(t, begin, walkSpace[clusterWalk]{
 				steps:  w.steps,
 				events: func(s clusterWalk) []clusterStep { return w.events(s, c.kinds) },

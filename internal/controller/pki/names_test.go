@@ -17,6 +17,7 @@ import (
 )
 
 func TestNoSecretNameOfOneControlPlaneIsAnothers(t *testing.T) {
+	t.Parallel()
 	suffixes := append([]string{string(lodiav1alpha1.EtcdBackupSecret)}, names(true)...)
 	for _, role := range contract.EtcdCertificateRoles() {
 		suffixes = append(suffixes, "etcd-"+string(role)+"-1", "etcd-"+string(role)+"-12")
@@ -38,6 +39,7 @@ func gatewayControlPlane() *lodiav1alpha1.ControlPlane {
 }
 
 func TestTheTunnelsNameBelongsToGatewayModeOnly(t *testing.T) {
+	t.Parallel()
 	if want, got := append(names(false), "tunnel-serving"), names(true); !slices.Equal(want, got) {
 		t.Errorf("a ControlPlane has the names %v, one behind a Gateway %v: they differ by more than the tunnel's", names(false), got)
 	}
@@ -60,6 +62,7 @@ func TestTheTunnelsNameBelongsToGatewayModeOnly(t *testing.T) {
 }
 
 func TestReservedNames(t *testing.T) {
+	t.Parallel()
 	tn := &tenant{cp: &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}}}
 	for _, c := range []struct {
 		name       string
@@ -85,6 +88,7 @@ func TestReservedNames(t *testing.T) {
 }
 
 func TestTheEtcdCertificatesNameEtcdDruidsServices(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	etcd := &druidv1alpha1.Etcd{
 		ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace},

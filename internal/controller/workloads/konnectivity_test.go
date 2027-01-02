@@ -32,6 +32,7 @@ func konnectivityAt(host lodiav1alpha1.EndpointHost) func(*lodiav1alpha1.Control
 }
 
 func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t *testing.T) {
+	t.Parallel()
 	waitingFor := func(services string) string {
 		return "waiting for an address of the load balancer of Service " + services + ", which LoadBalancerReady says"
 	}
@@ -90,6 +91,7 @@ func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t
 }
 
 func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
+	t.Parallel()
 	const awaited = "etcd has not served yet, or its restore is not complete; see DatastoreReady"
 	for _, c := range []struct {
 		name     string
@@ -137,6 +139,7 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 }
 
 func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atLBAddress, konnectivityAt(lbAddress))
 	both := of + " reports endpoint.loadBalancer.host " + lbAddress + "; " + ofKonnectivity + " reports endpoint.loadBalancer.konnectivity.host " + lbAddress
 	testenv.Eventually(t, func() error {
@@ -179,6 +182,7 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 }
 
 func TestAHeldTenantWhoseKonnectivityAloneMovesIsGrantedAtOnceOnTheAddonsReport(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	before := get(t, cp).Status.Endpoint
 	applyStatus(t, cp, "test/addons", map[string]any{"addons": map[string]any{"version": version, "operatorRevision": revision, "endpoint": map[string]any{

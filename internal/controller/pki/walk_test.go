@@ -4,6 +4,7 @@
 package pki
 
 import (
+	"hash/maphash"
 	"slices"
 	"strings"
 	"testing"
@@ -29,11 +30,14 @@ type walkSpace[S comparable] struct {
 
 func walk[S comparable](t *testing.T, begin S, of walkSpace[S]) {
 	t.Helper()
-	ids, states, parents := map[S]int32{begin: 0}, []S{begin}, []int32{-1}
-	var steps [][]int32
+	seed := maphash.MakeSeed()
+	ids, states, parents, sameHash := map[uint64]int32{maphash.Comparable(seed, begin): 0}, []S{begin}, []int32{-1}, []int32{-1}
+	var steps []int32
+	until := []int32{0}
 	var rests []bool
 	fail := func(i int32, why string) {
 		t.Helper()
+		t.Fail()
 		var path []string
 		for ; parents[i] >= 0; i = parents[i] {
 			before := states[parents[i]]
@@ -49,7 +53,7 @@ func walk[S comparable](t *testing.T, begin S, of walkSpace[S]) {
 			fail(i, why)
 		}
 		if of.cut(s) {
-			steps, rests = append(steps, nil), append(rests, true)
+			until, rests = append(until, int32(len(steps))), append(rests, true)
 			continue
 		}
 		own := of.steps(s)
@@ -59,24 +63,31 @@ func walk[S comparable](t *testing.T, begin S, of walkSpace[S]) {
 			}
 		}
 		rests = append(rests, len(own) == 0)
-		var next []int32
 		for k, step := range slices.Concat(own, of.events(s)) {
-			id, ok := ids[step.to]
+			hash := maphash.Comparable(seed, step.to)
+			first, ok := ids[hash]
 			if !ok {
+				first = -1
+			}
+			id := first
+			for id >= 0 && states[id] != step.to {
+				id = sameHash[id]
+			}
+			if id < 0 {
 				id = int32(len(states))
-				ids[step.to] = id
-				states, parents = append(states, step.to), append(parents, i)
+				ids[hash] = id
+				states, parents, sameHash = append(states, step.to), append(parents, i), append(sameHash, first)
 			}
 			if k < len(own) {
-				next = append(next, id)
+				steps = append(steps, id)
 			}
 		}
-		steps = append(steps, next)
+		until = append(until, int32(len(steps)))
 	}
 	for changed := true; changed; {
 		changed = false
 		for i := len(states) - 1; i >= 0; i-- {
-			if !rests[i] && slices.ContainsFunc(steps[i], func(next int32) bool { return rests[next] }) {
+			if !rests[i] && slices.ContainsFunc(steps[until[i]:until[i+1]], func(next int32) bool { return rests[next] }) {
 				rests[i], changed = true, true
 			}
 		}

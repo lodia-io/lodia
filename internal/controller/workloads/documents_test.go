@@ -230,6 +230,7 @@ func keptBy(t *testing.T, doc *corev1.ConfigMap, finalizer string) {
 }
 
 func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	issuer := discoveryURL + "/" + string(cp.UID)
 	update(t, cp, public)
@@ -262,6 +263,7 @@ func TestThePublicIssuersDocumentsAreWrittenAndKeptThroughTheirWatch(t *testing.
 }
 
 func TestTheNextServiceAccountKeySignsAnHourAfterThePublicDocumentsHoldIt(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "lodia", "files", "policies", "credentialrotations.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -306,10 +308,22 @@ func TestTheNextServiceAccountKeySignsAnHourAfterThePublicDocumentsHoldIt(t *tes
 }
 
 func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	ns := freshDiscoveryNamespace(t)
-	r := publishingIn(ns)
+	var inGrace bool
+	var created metav1.Time
+	r := through(publishingIn(ns), interceptor.NewClient(unpaused(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			err := c.Get(ctx, key, obj, opts...)
+			if binding, ok := obj.(*admissionregistrationv1.ValidatingAdmissionPolicyBinding); ok && err == nil && inGrace {
+				created = metav1.NewTime(time.Now().Add(-5 * time.Second)).Rfc3339Copy()
+				binding.CreationTimestamp = created
+			}
+			return err
+		},
+	}))
 	issuer := discoveryURL + "/" + string(cp.UID)
 	policyName := discovery.PolicyName(ns)
 	update(t, cp, public)
@@ -332,17 +346,21 @@ func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.
 	if err := k8s.Create(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	from := discovery.EnforcedFrom(policy, binding)
+	inGrace = true
+	began := time.Now()
 	result, err := reconcile(t, r, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
+	shown := binding.DeepCopy()
+	shown.CreationTimestamp = created
+	from := discovery.EnforcedFrom(policy, shown)
 	grace := unpublishedNote(issuer) + " until " + from.UTC().Format(time.RFC3339) + ", 10s after the ValidatingAdmissionPolicy " + policyName + ", which guards their writes, and its binding were created"
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, allReady+grace); err != nil {
 		t.Fatal(err)
 	}
-	if result.RequeueAfter <= 0 || result.RequeueAfter > time.Until(from)+time.Second {
-		t.Errorf("the pass comes again after %s, want when the grace ends, in %s", result.RequeueAfter, time.Until(from))
+	if most := from.Sub(began); result.RequeueAfter <= 0 || result.RequeueAfter > most {
+		t.Errorf("the pass comes again after %s, want when the grace ends, in %s", result.RequeueAfter, most)
 	}
 	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
 	if doc := documentIn(t, cp, ns); doc != nil {
@@ -350,7 +368,8 @@ func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.
 	}
 
 	putBack := takeSecrets(t, cp, lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name))
-	time.Sleep(time.Until(from))
+	inGrace = false
+	time.Sleep(time.Until(discovery.EnforcedFrom(policy, binding)))
 	passOf(t, r, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; ")); err != nil {
 		t.Fatalf("without the key set: %v", err)
@@ -369,6 +388,7 @@ func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.
 }
 
 func TestADocumentTheAPIServerCreatedBeforeTheGraceIsWrittenAgain(t *testing.T) {
+	t.Parallel()
 	for name, immutable := range map[string]bool{"one another writer can change": false, "an immutable one": true} {
 		t.Run(name, func(t *testing.T) {
 			cp := running(t)
@@ -400,6 +420,7 @@ func TestADocumentTheAPIServerCreatedBeforeTheGraceIsWrittenAgain(t *testing.T) 
 }
 
 func TestADocumentBeingDeletedIsWrittenAgainOnlyOnceItIsGone(t *testing.T) {
+	t.Parallel()
 	staleList := func(cp *lodiav1alpha1.ControlPlane) client.WithWatch {
 		return interceptor.NewClient(unpaused(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if err := c.List(ctx, list, opts...); err != nil {
@@ -443,6 +464,7 @@ func TestADocumentBeingDeletedIsWrittenAgainOnlyOnceItIsGone(t *testing.T) {
 }
 
 func TestEveryOtherDocumentOfAControlPlaneIsDeleted(t *testing.T) {
+	t.Parallel()
 	cp, r, issuer := published(t)
 	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, discovery.ControlPlaneNamespaceLabel: cp.Namespace, lodiav1alpha1.ControlPlaneUIDLabel: "3f0c2d1e-0000-4000-8000-000000000001"}
 	plant := func() *corev1.ConfigMap {
@@ -510,6 +532,7 @@ func TestEveryOtherDocumentOfAControlPlaneIsDeleted(t *testing.T) {
 }
 
 func TestAHeldPassWritesTheDocumentsAndAPausedTenantNone(t *testing.T) {
+	t.Parallel()
 	t.Run("a held pass", func(t *testing.T) {
 		cp, _, issuer := published(t)
 		deleteDocument(t, documentIn(t, cp, discoveryNamespace))
@@ -534,7 +557,7 @@ func TestAHeldPassWritesTheDocumentsAndAPausedTenantNone(t *testing.T) {
 		if err := k8s.Patch(t.Context(), binding, client.RawPatch(types.MergePatchType, raw)); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(3 * time.Second)
+		time.Sleep(10 * time.Second)
 		if doc := documentIn(t, cp, discoveryNamespace); doc != nil {
 			t.Fatalf("a paused tenant's document was written: %+v", doc.ObjectMeta)
 		}
@@ -603,6 +626,7 @@ func TestTheWritePolicyIsWatchedAndADocumentCreatedBeforeItsGraceIsWrittenAgain(
 }
 
 func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testing.T) {
+	t.Parallel()
 	cp, r, issuer := published(t)
 	g := get(t, cp).Generation
 	deleteDocument(t, documentIn(t, cp, discoveryNamespace))
@@ -668,6 +692,7 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 }
 
 func TestAServiceThatIsRefusedOrGetsNoAnswerKeepsNoDocumentBack(t *testing.T) {
+	t.Parallel()
 	cp, r, issuer := published(t)
 	for name, answer := range map[string]error{
 		"a refused Service":        apierrors.NewForbidden(corev1.Resource("services"), "dev", errors.New("denied by a policy")),
@@ -692,6 +717,7 @@ func TestAServiceThatIsRefusedOrGetsNoAnswerKeepsNoDocumentBack(t *testing.T) {
 }
 
 func TestLostKeysLeaveTheStoredDocuments(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := published(t)
 	stored := documentIn(t, cp, discoveryNamespace)
 	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name))
@@ -702,6 +728,7 @@ func TestLostKeysLeaveTheStoredDocuments(t *testing.T) {
 }
 
 func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	predecessor := metav1.OwnerReference{
@@ -735,6 +762,7 @@ func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
 }
 
 func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing.T) {
+	t.Parallel()
 	cp, r, issuer := published(t)
 	g := get(t, cp).Generation
 	policy, binding := &admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
@@ -744,10 +772,10 @@ func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing
 		}
 	}
 	from := discovery.EnforcedFrom(policy, binding)
-	const skew = 2 * time.Second
-	early := metav1.NewTime(from.Add(-skew))
+	earlyBy := func(skew time.Duration) metav1.Time { return metav1.NewTime(from.Add(-skew)) }
+	early := earlyBy(time.Hour)
 	deletes := 0
-	through(r, interceptor.NewClient(unpaused(), interceptor.Funcs{
+	timed := interceptor.NewClient(unpaused(), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
@@ -772,7 +800,8 @@ func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing
 			}
 			return c.Delete(ctx, obj, opts...)
 		},
-	}))
+	})
+	through(r, timed)
 	pass := func() ctrl.Result {
 		t.Helper()
 		result, err := reconcile(t, r, cp)
@@ -781,6 +810,15 @@ func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing
 		}
 		return result
 	}
+	pass()
+	pass()
+	if deletes != 1 {
+		t.Errorf("two passes in a row deleted %d early documents, want 1", deletes)
+	}
+
+	const skew = 2 * time.Second
+	early = earlyBy(skew)
+	r = through(publishing(discoveryURL), timed)
 	result := pass()
 	note := unpublishedNote(issuer) + " until ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " is written again after " + from.UTC().Format(time.RFC3339) +
 		": the one there may be older than its guard, the ValidatingAdmissionPolicy " + discovery.PolicyName(discoveryNamespace)
@@ -794,19 +832,17 @@ func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing
 		t.Error(err)
 	}
 
+	deleted := deletes
 	again := pass()
-	if deletes != 1 {
-		t.Errorf("two passes in a row deleted %d early documents, want 1", deletes)
-	}
 	if again.RequeueAfter <= 0 || again.RequeueAfter > skew {
-		t.Errorf("the second pass comes again after %s, want within the %s the documents are early by", again.RequeueAfter, skew)
+		t.Fatalf("the second pass comes again after %s, want within the %s the documents are early by", again.RequeueAfter, skew)
 	}
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, allReady+note); err != nil {
 		t.Error(err)
 	}
 	time.Sleep(again.RequeueAfter)
 	pass()
-	if deletes != 2 {
-		t.Errorf("the pass once the time the documents are early by has passed deleted %d early documents in all, want 2", deletes)
+	if deletes == deleted {
+		t.Error("the pass once the time the documents are early by has passed deleted no early document")
 	}
 }

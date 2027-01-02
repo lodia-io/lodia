@@ -26,8 +26,12 @@ paths:
   `internal/statuswrite` keeps the answer to a write in the process for ten seconds by the object's UID, and its writers take turns by it.
   So two tests that share a UID would meet what the other left.
 - In a package whose tests run in parallel a new one says `t.Parallel()` and has a namespace of its own.
-  It runs alone only where it measures what the whole process shares, such as its allocations.
-- An API server that a test starts beside other tests, and its etcd, get ports below those that the kernel gives out (`ownPort` in `internal/controller/tenant`).
+  It runs alone only where it measures what the whole process shares, such as its allocations, or changes what there is once for all, such as a Node, a CRD or an admission policy.
+- No test rests on a pass being quick: beside other tests and packages one takes ten seconds and more.
+  So a window of time that a pass has to fall into is an hour wide.
+  A test's own clock goes on from the real time where that is later than its own, since the API server stamps what a pass writes with the real one.
+- A test of the rehearsal has a fleet of its own (`onStage`), since the rehearsal counts the copies in every namespace that it reads.
+- An API server that a test starts beside other tests comes from `testenv.APIServer`, with ports of its own (`testetcd.Port`).
   Envtest picks a free one a second before its server takes it, and the server of another test may have it by then and answer envtest's `/healthz`.
 - Whoever waits for silence waits longer than the period of what could break it.
 - The name says what holds, the message says what is wrong, and there is no comment.

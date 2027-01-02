@@ -13,6 +13,7 @@ import (
 )
 
 func TestTheRecordOfAnInternalCAGoesAStepOnly(t *testing.T) {
+	t.Parallel()
 	cas, records := rotatedCAs(t, 2)
 	next, err := certs.NewCA("front-proxy-ca@3", time.Now(), 24*time.Hour)
 	if err != nil {
@@ -61,6 +62,7 @@ func TestTheRecordOfAnInternalCAGoesAStepOnly(t *testing.T) {
 }
 
 func TestABundleGetsANewTimeWithEveryChangeButACAThatHasALink(t *testing.T) {
+	t.Parallel()
 	cas, records := rotatedCAs(t, 1)
 	linked, now := records[1], time.Now()
 	unlinked := authority{own: cas[1], replaced: linked.replaced}

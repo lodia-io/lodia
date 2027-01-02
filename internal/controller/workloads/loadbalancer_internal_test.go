@@ -73,6 +73,7 @@ func ingressesOf(name string, entries ...string) *corev1.Service {
 }
 
 func TestADiscoveredHostIsKeptWhileTheLoadBalancerReportsIt(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, published string
 		ingress         []string
@@ -126,6 +127,7 @@ func TestADiscoveredHostIsKeptWhileTheLoadBalancerReportsIt(t *testing.T) {
 }
 
 func TestTheEndpointAtAHostIsTheSpecsWhateverTheLoadBalancerReports(t *testing.T) {
+	t.Parallel()
 	for host, inCluster := range map[lodiav1alpha1.EndpointHost]lodiav1alpha1.HostPort{
 		"203.0.113.10":        {Host: "203.0.113.10", Port: 443},
 		"api.dev.example.com": {Host: "240.0.0.1", Port: 6443},
@@ -157,6 +159,7 @@ func TestTheEndpointAtAHostIsTheSpecsWhateverTheLoadBalancerReports(t *testing.T
 }
 
 func TestLoadBalancerReadyFromWhatTheLoadBalancerReports(t *testing.T) {
+	t.Parallel()
 	const of, ofKonnectivity = "the load balancer of Service dev-kube-apiserver", "the load balancer of Service dev-konnectivity"
 	const repair = "the annotation of endpoint.loadBalancer.annotations that asks the load balancer for it is missing or was ignored"
 	const repairKonnectivity = "the annotation of endpoint.loadBalancer.konnectivity.annotations that asks the load balancer for it is missing or was ignored"
@@ -214,6 +217,7 @@ func TestLoadBalancerReadyFromWhatTheLoadBalancerReports(t *testing.T) {
 }
 
 func TestLoadBalancerReadyIsTheFirstOfBothServicesByRank(t *testing.T) {
+	t.Parallel()
 	const api, konnectivity = "the load balancer of Service dev-kube-apiserver", "the load balancer of Service dev-konnectivity"
 	for _, c := range []struct {
 		name                            string
@@ -250,6 +254,7 @@ func TestLoadBalancerReadyIsTheFirstOfBothServicesByRank(t *testing.T) {
 }
 
 func TestANodePortHostIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
+	t.Parallel()
 	node := func(name string, ready bool, addresses ...corev1.NodeAddress) *corev1.Node {
 		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{Addresses: addresses}}
 		if ready {
@@ -300,6 +305,7 @@ func TestANodePortHostIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
 }
 
 func TestAServiceOfNobodysWhoseAdoptionIsRefusedIsNotThere(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)

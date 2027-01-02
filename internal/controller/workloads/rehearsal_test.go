@@ -43,6 +43,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
@@ -51,6 +53,8 @@ import (
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/secretcache"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -70,17 +74,25 @@ func (c *offsetClock) Now() time.Time { return time.Now().Add(time.Duration(c.of
 
 func (c *offsetClock) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
 
-var rehearsalClock = &offsetClock{}
+type copyServer struct {
+	cfg   *rest.Config
+	admin client.Client
+	etcd  string
+}
 
-type copies struct {
+type stage struct {
 	*httptest.Server
 	tenantProxy   *httptest.Server
 	tenantAddress string
+	copy          *copyServer
+	clock         offsetClock
+	mgr           ctrl.Manager
+	secrets       *secretcache.Reader
+	recorded      func() (*consistency.Record, client.Client, client.Reader)
+	namespaces    []string
+	taken         int
 	refuse        atomic.Bool
 	refused       atomic.Int32
-	admin         client.Client
-	etcd          string
-	tenant        string
 	mu            sync.Mutex
 	paths         []string
 	faults        map[string]*fault
@@ -99,143 +111,228 @@ type fault struct {
 }
 
 var (
-	copyServers      *copies
-	testenvAdmin     *rest.Config
-	apis             client.Client
-	newRehearsal     func() *workloads.RehearsalReconciler
-	startedRehearsal func() (*workloads.RehearsalReconciler, error)
+	sharedCopy   *copyServer
+	serving      tls.Certificate
+	managerRole  *rest.Config
+	testenvAdmin *rest.Config
+	apis         client.Client
 )
 
-func startCopies(env *testenv.Env) *copies {
-	scheme := testenv.Scheme(apiextensionsv1.AddToScheme, apiregistrationv1.AddToScheme)
+func startCopies(env *testenv.Env) error {
 	testenvAdmin = env.Admin()
 	var err error
-	if apis, err = client.New(testenvAdmin, client.Options{Scheme: scheme}); err != nil {
-		env.Fatal("the tenant's client", err)
+	if apis, err = client.New(testenvAdmin, client.Options{Scheme: copyScheme()}); err != nil {
+		return err
+	}
+	if serving, err = tls.LoadX509KeyPair(env.ServingCertificate()); err != nil {
+		return err
 	}
 	second := env.StartSecond()
-	admin, err := client.New(second, client.Options{Scheme: scheme})
+	sharedCopy, err = newCopyServer(second, env.SecondEtcd())
+	return err
+}
+
+func copyScheme() *runtime.Scheme {
+	return testenv.Scheme(apiextensionsv1.AddToScheme, apiregistrationv1.AddToScheme)
+}
+
+func newCopyServer(cfg *rest.Config, etcd string) (*copyServer, error) {
+	admin, err := client.New(cfg, client.Options{Scheme: copyScheme()})
 	if err != nil {
-		env.Fatal("the copy's client", err)
+		return nil, err
 	}
-	if err := copyCRDs(apis, admin); err != nil {
-		env.Fatal("the copy's CRDs", err)
-	}
-	transport, err := rest.TransportFor(second)
+	return &copyServer{cfg: cfg, admin: admin, etcd: etcd}, copyCRDs(apis, admin)
+}
+
+func copyOfItsOwn(t *testing.T) *copyServer {
+	t.Helper()
+	env := testenv.APIServer(t)
+	cfg, err := env.Start()
+	t.Cleanup(func() { _ = env.Stop() })
 	if err != nil {
-		env.Fatal("the copy's transport", err)
+		t.Fatal(err)
 	}
-	target, err := url.Parse(second.Host)
+	c, err := newCopyServer(cfg, env.ControlPlane.Etcd.URL.String())
 	if err != nil {
-		env.Fatal("the copy's address", err)
+		t.Fatal(err)
 	}
-	certFile, keyFile := env.ServingCertificate()
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	return c
+}
+
+func onStage(t *testing.T, more ...string) *stage {
+	t.Helper()
+	return stageOver(t, sharedCopy, more...)
+}
+
+func stageOver(t *testing.T, over *copyServer, more ...string) *stage {
+	t.Helper()
+	s := &stage{copy: over, faults: map[string]*fault{}, delays: map[string]*delays{}, namespaces: []string{namespace(t), namespace(t), namespace(t)}}
+	options, err := operator.Cache(true, operator.DiscoveryConfig{})
 	if err != nil {
-		env.Fatal("the serving certificate", err)
+		t.Fatal(err)
 	}
-	tenantTransport, err := rest.TransportFor(testenvAdmin)
+	options.NewInformer = testenv.Within(slices.Concat(s.namespaces, more)...)
+	options.ReaderFailOnMissingInformer = true
+	s.mgr, err = ctrl.NewManager(managerRole, ctrl.Options{
+		Scheme: operator.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, Cache: options, Controller: config.Controller{SkipNameValidation: new(true)},
+	})
 	if err != nil {
-		env.Fatal("the tenant's transport", err)
+		t.Fatal(err)
 	}
-	tenant, err := url.Parse(testenvAdmin.Host)
-	if err != nil {
-		env.Fatal("the tenant's address", err)
+	s.secrets = secretcache.New(s.mgr.GetCache(), s.mgr.GetAPIReader())
+	if s.recorded, err = testenv.Records(s.mgr, operator.Served{GatewayAPI: true, BackendTrafficPolicy: true}); err != nil {
+		t.Fatal(err)
 	}
-	c := &copies{admin: admin, etcd: env.SecondEtcd(), tenant: env.Etcd(), tenantAddress: tenant.Host, faults: map[string]*fault{}, delays: map[string]*delays{}}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = transport
-	c.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c.mu.Lock()
-		c.paths = append(c.paths, r.URL.Path)
+	if err := s.startedRehearsal().SetupWithManager(s.mgr, 2); err != nil {
+		t.Fatal(err)
+	}
+	s.openProxies(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.mgr.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	if !s.mgr.GetCache().WaitForCacheSync(t.Context()) {
+		t.Fatal("the cache of the rehearsal's manager did not sync")
+	}
+	return s
+}
+
+func (s *stage) openProxies(t *testing.T) {
+	t.Helper()
+	proxyTo := func(cfg *rest.Config) (proxy *httputil.ReverseProxy, address string) {
+		target, err := url.Parse(cfg.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy = httputil.NewSingleHostReverseProxy(target)
+		if proxy.Transport, err = rest.TransportFor(cfg); err != nil {
+			t.Fatal(err)
+		}
+		return proxy, target.Host
+	}
+	started := func(handler http.HandlerFunc) *httptest.Server {
+		server := httptest.NewUnstartedServer(handler)
+		server.TLS = &tls.Config{Certificates: []tls.Certificate{serving}, MinVersion: tls.VersionTLS12}
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		return server
+	}
+	toCopy, _ := proxyTo(s.copy.cfg)
+	toTenant, tenantAddress := proxyTo(testenvAdmin)
+	s.tenantAddress = tenantAddress
+	s.Server = started(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.paths = append(s.paths, r.URL.Path)
 		var wait time.Duration
-		if d := c.delays[r.URL.Path]; d != nil {
+		if d := s.delays[r.URL.Path]; d != nil {
 			d.queries = append(d.queries, r.URL.RawQuery)
 			if len(d.each) > 0 {
 				wait, d.each = d.each[0], d.each[1:]
 			}
 		}
-		c.mu.Unlock()
+		s.mu.Unlock()
 		select {
 		case <-time.After(wait):
 		case <-r.Context().Done():
 			return
 		}
-		if !c.fail("copy", w, r) {
-			proxy.ServeHTTP(w, r)
+		if !s.fail("copy", w, r) {
+			toCopy.ServeHTTP(w, r)
 		}
-	}))
-	c.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-	c.StartTLS()
-	toTenant := httputil.NewSingleHostReverseProxy(tenant)
-	toTenant.Transport = tenantTransport
-	c.tenantProxy = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !c.fail("tenant", w, r) {
+	})
+	s.tenantProxy = started(func(w http.ResponseWriter, r *http.Request) {
+		if !s.fail("tenant", w, r) {
 			toTenant.ServeHTTP(w, r)
 		}
-	}))
-	c.tenantProxy.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-	c.tenantProxy.StartTLS()
-	copyServers = c
-	return c
-}
-
-func (c *copies) Close() {
-	c.tenantProxy.Close()
-	c.Server.Close()
-}
-
-func (c *copies) inject(t *testing.T, side, path string, code, times int) *fault {
-	t.Helper()
-	return c.add(t, side, path, &fault{code: code, left: times})
-}
-
-func (c *copies) cut(t *testing.T, side, path string, times int) *fault {
-	t.Helper()
-	return c.add(t, side, path, &fault{code: http.StatusOK, left: times, cut: true})
-}
-
-func (c *copies) add(t *testing.T, side, path string, f *fault) *fault {
-	t.Helper()
-	c.mu.Lock()
-	c.faults[side+" "+path] = f
-	c.mu.Unlock()
-	t.Cleanup(func() {
-		c.mu.Lock()
-		delete(c.faults, side+" "+path)
-		c.mu.Unlock()
 	})
+}
+
+func (s *stage) newRehearsal() *workloads.RehearsalReconciler {
+	return &workloads.RehearsalReconciler{
+		Client: s.mgr.GetClient(), Reader: ownPods{s.mgr.GetAPIReader(), s.namespaces}, Secrets: s.secrets, Clock: &s.clock, SignerImage: signerImage,
+		Network: network, Resources: resources, Druid: &etcddruid.Engine{}, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: s.dial,
+	}
+}
+
+func (s *stage) startedRehearsal() *workloads.RehearsalReconciler {
+	r := s.newRehearsal()
+	r.Record, r.Client, r.Reader = s.recorded()
+	r.Reader = ownPods{r.Reader, s.namespaces}
+	return r
+}
+
+type ownPods struct {
+	client.Reader
+	namespaces []string
+}
+
+func (r ownPods) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := r.Reader.List(ctx, list, opts...)
+	if pods, ok := list.(*corev1.PodList); ok {
+		pods.Items = slices.DeleteFunc(pods.Items, func(pod corev1.Pod) bool { return !slices.Contains(r.namespaces, pod.Namespace) })
+	}
+	return err
+}
+
+func (s *stage) unpaused() client.WithWatch {
+	return interceptor.NewClient(unpaused(), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			return ownPods{c, s.namespaces}.List(ctx, list, opts...)
+		},
+	})
+}
+
+func (s *stage) namespace(t *testing.T) string {
+	t.Helper()
+	if s.taken == len(s.namespaces) {
+		t.Fatalf("the rehearsal's cache holds %d namespaces, and the test asks for another", s.taken)
+	}
+	s.taken++
+	return s.namespaces[s.taken-1]
+}
+
+func (s *stage) inject(side, path string, code, times int) *fault {
+	return s.add(side, path, &fault{code: code, left: times})
+}
+
+func (s *stage) cut(side, path string, times int) *fault {
+	return s.add(side, path, &fault{code: http.StatusOK, left: times, cut: true})
+}
+
+func (s *stage) add(side, path string, f *fault) *fault {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.faults[side+" "+path] = f
 	return f
 }
 
-func (c *copies) slow(t *testing.T, path string, each ...time.Duration) *delays {
-	t.Helper()
+func (s *stage) slow(path string, each ...time.Duration) *delays {
 	d := &delays{each: each}
-	c.mu.Lock()
-	c.delays[path] = d
-	c.mu.Unlock()
-	t.Cleanup(func() {
-		c.mu.Lock()
-		delete(c.delays, path)
-		c.mu.Unlock()
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delays[path] = d
 	return d
 }
 
-func (c *copies) queries(d *delays) []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (s *stage) queries(d *delays) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return slices.Clone(d.queries)
 }
 
-func (c *copies) fail(side string, w http.ResponseWriter, r *http.Request) bool {
-	c.mu.Lock()
-	f := c.faults[side+" "+r.URL.Path]
+func (s *stage) fail(side string, w http.ResponseWriter, r *http.Request) bool {
+	s.mu.Lock()
+	f := s.faults[side+" "+r.URL.Path]
 	answer := f != nil && f.left != 0
 	if answer && f.left > 0 {
 		f.left--
 	}
-	c.mu.Unlock()
+	s.mu.Unlock()
 	if !answer {
 		return false
 	}
@@ -253,23 +350,23 @@ func (c *copies) fail(side string, w http.ResponseWriter, r *http.Request) bool 
 	return true
 }
 
-func (c *copies) dial(ctx context.Context, network, address string) (net.Conn, error) {
+func (s *stage) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	if address == net.JoinHostPort(copyIP, "6443") {
-		if c.refuse.Load() {
-			c.refused.Add(1)
+		if s.refuse.Load() {
+			s.refused.Add(1)
 			return nil, errors.New("connection refused")
 		}
-		address = c.Listener.Addr().String()
-	} else if address == c.tenantAddress {
-		address = c.tenantProxy.Listener.Addr().String()
+		address = s.Listener.Addr().String()
+	} else if address == s.tenantAddress {
+		address = s.tenantProxy.Listener.Addr().String()
 	}
 	return (&net.Dialer{}).DialContext(ctx, network, address)
 }
 
-func (c *copies) read() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.paths)
+func (s *stage) read() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.paths)
 }
 
 func copyCRDs(tenant, copyAdmin client.Client) error {
@@ -304,16 +401,16 @@ func copyCRDs(tenant, copyAdmin client.Client) error {
 	return nil
 }
 
-func rehearsing(t *testing.T) *lodiav1alpha1.ControlPlane {
+func (s *stage) rehearsing(t *testing.T) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	cp := controlPlaneForRehearsal(t)
+	cp := s.controlPlaneForRehearsal(t)
 	startRehearsal(t, cp)
 	return cp
 }
 
-func controlPlaneForRehearsal(t *testing.T) *lodiav1alpha1.ControlPlane {
+func (s *stage) controlPlaneForRehearsal(t *testing.T) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	return readyForRehearsal(t, apart(t, namespace(t)))
+	return readyForRehearsal(t, apart(t, s.namespace(t)))
 }
 
 const unbuilt = "test/unbuilt"
@@ -340,13 +437,9 @@ func rehearse(t *testing.T, r *workloads.RehearsalReconciler, cp *lodiav1alpha1.
 	return result, err
 }
 
-func expectLookAgainWithin(t *testing.T, cp *lodiav1alpha1.ControlPlane, most time.Duration) {
+func (s *stage) expectLookAgainWithin(t *testing.T, cp *lodiav1alpha1.ControlPlane, most time.Duration) {
 	t.Helper()
-	restarted, err := startedRehearsal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result, err := rehearse(t, restarted, cp); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > most {
+	if result, err := rehearse(t, s.startedRehearsal(), cp); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > most {
 		t.Errorf("a pass over the copy ends with %v and waits %s, want a look again within %s", err, result.RequeueAfter, most)
 	}
 }
@@ -538,7 +631,9 @@ func expectNoCopy(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestAReadyCopyPassesWithItsReport(t *testing.T) {
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.rehearsing(t)
 	generation := get(t, cp).Generation
 	pod := eventuallyCopy(t, cp, generation)
 	expectRehearsed(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, version)
@@ -556,7 +651,7 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 		!slices.Equal(policy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
 		t.Errorf("the copy's NetworkPolicy has types %v and egress %+v, want Ingress, Egress and %+v", policy.Spec.PolicyTypes, policy.Spec.Egress, want)
 	}
-	before := len(copyServers.read())
+	before := len(s.read())
 	setCopy(t, pod, readyCopy())
 	expectRehearsed(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed, "the copy at "+version+" listed ", " objects of ")
 	expectNoCopy(t, cp)
@@ -579,7 +674,7 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 			t.Errorf("%s writes %s of the status: %t", entry.Manager, fields, owns)
 		}
 	}
-	read := copyServers.read()[before:]
+	read := s.read()[before:]
 	for _, path := range []string{"/api", "/apis", "/apis/apiregistration.k8s.io/v1/apiservices", "/apis/apiextensions.k8s.io/v1/customresourcedefinitions", "/api/v1/configmaps", "/apis/lodia.io/v1alpha1/controlplanes"} {
 		if !slices.Contains(read, path) {
 			t.Errorf("the sweep did not read %s through the copy: %v", path, read)
@@ -588,15 +683,17 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 }
 
 func TestWhatThePlatformSetsUnderNetworkReachesTheCopysPolicy(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.controlPlaneForRehearsal(t)
 	pause(t, cp)
 	startRehearsal(t, cp)
 	platform := egress.Network{DNSPorts: []int32{5353}, ManagementAPIPorts: []int32{6443}}
 	stopped := errors.New("the pass stops at its first write")
 	var policy *networkingv1.NetworkPolicy
-	r := newRehearsal()
+	r := s.newRehearsal()
 	r.Network = platform
-	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
+	r.Client = interceptor.NewClient(s.unpaused(), interceptor.Funcs{
 		Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
 			raw, err := json.Marshal(obj)
 			if err != nil {
@@ -618,10 +715,12 @@ func TestWhatThePlatformSetsUnderNetworkReachesTheCopysPolicy(t *testing.T) {
 }
 
 func TestTheCopyIsAdmittedInANamespaceThatEnforcesRestricted(t *testing.T) {
+	t.Parallel()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "workloads-", Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}}
 	if err := k8s.Create(t.Context(), ns); err != nil {
 		t.Fatal(err)
 	}
+	onStage(t, ns.Name)
 	cp := readyForRehearsal(t, apart(t, ns.Name))
 	startRehearsal(t, cp)
 	pod := eventuallyCopy(t, cp, get(t, cp).Generation)
@@ -654,7 +753,9 @@ func copysEtcd(t *testing.T, pod *corev1.Pod) corev1.Container {
 }
 
 func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *testing.T) {
-	cp := apart(t, namespace(t))
+	t.Parallel()
+	s := onStage(t)
+	cp := apart(t, s.namespace(t))
 	runsAt(t, cp, rehearsedFrom)
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
 		"apiServer":    map[string]any{"host": lbAddress, "port": int64(443)},
@@ -663,7 +764,7 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 	}})
 	writeKubeconfig(t, cp)
 	startRehearsal(t, cp)
-	r := newRehearsal()
+	r := s.newRehearsal()
 	testenv.Eventually(t, func() error {
 		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		if err != nil {
@@ -690,11 +791,13 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 }
 
 func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) {
+	t.Parallel()
 	raised := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("6Gi")},
 	}
-	cp := readyForRehearsal(t, apart(t, namespace(t)), &lodiav1alpha1.DatastoreClass{
+	s := onStage(t)
+	cp := readyForRehearsal(t, apart(t, s.namespace(t)), &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "gone", UID: "c1a55000-0000-4000-8000-000000000001", Generation: 3},
 		Spec: lodiav1alpha1.DatastoreClassSpec{
 			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("48Gi")},
@@ -725,15 +828,16 @@ func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) 
 }
 
 func TestACopyThatDoesNotAnswerIsReadAgainAndNotFailed(t *testing.T) {
-	copyServers.refuse.Store(true)
-	t.Cleanup(func() { copyServers.refuse.Store(false) })
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	s.refuse.Store(true)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
 	time.Sleep(3 * time.Second)
 	if c, _ := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonRehearsing {
 		t.Errorf("Rehearsed is %+v while the copy does not answer, want Rehearsing", c)
 	}
-	copyServers.refuse.Store(false)
+	s.refuse.Store(false)
 	testenv.EventuallyWithin(t, 2*time.Minute, func() error {
 		c, _ := rehearsed(t, cp)
 		if c == nil || c.Reason != lodiav1alpha1.ReasonPassed {
@@ -744,26 +848,26 @@ func TestACopyThatDoesNotAnswerIsReadAgainAndNotFailed(t *testing.T) {
 }
 
 func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
-	copyServers.refuse.Store(true)
-	t.Cleanup(func() { copyServers.refuse.Store(false) })
+	t.Parallel()
 	for _, after := range []time.Duration{20 * time.Minute, time.Hour, 24 * time.Hour} {
 		t.Run(after.String(), func(t *testing.T) {
-			cp := rehearsing(t)
+			s := onStage(t)
+			s.refuse.Store(true)
+			cp := s.rehearsing(t)
 			gone := eventuallyCopy(t, cp, get(t, cp).Generation)
 			keep(t, gone)
-			refused := copyServers.refused.Load()
+			refused := s.refused.Load()
 			setCopy(t, gone, readyCopy())
 			testenv.Eventually(t, func() error {
-				if copyServers.refused.Load() == refused {
+				if s.refused.Load() == refused {
 					return errors.New("the sweep has not dialled the copy")
 				}
 				return nil
 			})
-			if result, err := rehearse(t, newRehearsal(), cp); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > 5*time.Second {
+			if result, err := rehearse(t, s.newRehearsal(), cp); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > 5*time.Second {
 				t.Errorf("a pass over the copy that does not answer ends with %v and waits %s, want the read sent again within 5 s", err, result.RequeueAfter)
 			}
-			rehearsalClock.offset.Store(int64(after))
-			t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+			s.clock.offset.Store(int64(after))
 			wakeRehearsal(t, cp)
 			expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "gave no verdict within 15m of its creation: ", "connection refused")
 			testenv.Eventually(t, func() error {
@@ -775,9 +879,9 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 				}
 				return nil
 			})
-			rehearsalClock.offset.Store(0)
+			s.clock.offset.Store(0)
 
-			other := rehearsing(t)
+			other := s.rehearsing(t)
 			setCopy(t, eventuallyCopy(t, other, get(t, other).Generation), corev1.PodStatus{Phase: corev1.PodPending})
 			expectRehearsed(t, other, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing)
 			endRehearsal(t, other)
@@ -795,14 +899,15 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 }
 
 func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
-	copyServers.refuse.Store(true)
-	t.Cleanup(func() { copyServers.refuse.Store(false) })
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	s.refuse.Store(true)
+	cp := s.controlPlaneForRehearsal(t)
 	pause(t, cp)
 	startRehearsal(t, cp)
 	deletions := 0
-	r := newRehearsal()
-	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
+	r := s.newRehearsal()
+	r.Client = interceptor.NewClient(s.unpaused(), interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if _, ok := obj.(*corev1.Pod); ok {
 				deletions++
@@ -828,8 +933,7 @@ func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
 	t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
 	setCopy(t, pod, readyCopy())
 	pass()
-	rehearsalClock.offset.Store(int64(20 * time.Minute))
-	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	s.clock.offset.Store(int64(20 * time.Minute))
 	for want := 1; want <= 2; want++ {
 		pass()
 		if c, _ := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonCopyFailed || !strings.HasSuffix(c.Message, "connection refused") || deletions != want {
@@ -839,11 +943,13 @@ func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
 }
 
 func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.controlPlaneForRehearsal(t)
 	pause(t, cp)
 	startRehearsal(t, cp)
-	r := newRehearsal()
-	r.Client = testenv.Overtaken(unpaused())
+	r := s.newRehearsal()
+	r.Client = testenv.Overtaken(s.unpaused())
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if pod := copyOf(t, cp); pod != nil {
 		t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
@@ -854,10 +960,12 @@ func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T
 }
 
 func TestAPassOnACacheBehindTheRehearsalsLastWriteSendsNoRequest(t *testing.T) {
+	t.Parallel()
+	s := onStage(t)
 	cp := controlPlane(t, loadBalancer())
 	var requests testenv.Requests
 	server := requests.Server(k8s)
-	r := newRehearsal()
+	r := s.newRehearsal()
 	r.Client, r.Reader, r.Record = server, server, testenv.Behind(t, cp)
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
@@ -888,7 +996,9 @@ func keep(t *testing.T, pod *corev1.Pod) {
 }
 
 func TestAPodWithTheCopysLabelsNoControlPlaneControlsIsNeitherCountedNorJudged(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.controlPlaneForRehearsal(t)
 	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "owner"}}
 	if err := k8s.Create(t.Context(), owner); err != nil {
 		t.Fatal(err)
@@ -902,7 +1012,7 @@ func TestAPodWithTheCopysLabelsNoControlPlaneControlsIsNeitherCountedNorJudged(t
 		},
 		Spec: spec,
 	}
-	elsewhere := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace(t), Name: "not-a-copy", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "anything", lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}}, Spec: spec}
+	elsewhere := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace(t), Name: "not-a-copy", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "anything", lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}}, Spec: spec}
 	for _, pod := range []*corev1.Pod{foreign, elsewhere} {
 		if err := k8s.Create(t.Context(), pod); err != nil {
 			t.Fatal(err)
@@ -928,16 +1038,19 @@ func TestAPodWithTheCopysLabelsNoControlPlaneControlsIsNeitherCountedNorJudged(t
 }
 
 func TestACopyItsNodeEndedHoldsNoPlaceWhileItsControlPlaneIsPaused(t *testing.T) {
+	t.Parallel()
 	endedCopyHoldsNoPlaceWhilePaused(t, corev1.PodStatus{Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline", PodIP: copyIP})
 }
 
 func TestACopyThatSucceededHoldsNoPlaceWhileItsControlPlaneIsPaused(t *testing.T) {
+	t.Parallel()
 	endedCopyHoldsNoPlaceWhilePaused(t, corev1.PodStatus{Phase: corev1.PodSucceeded, PodIP: copyIP})
 }
 
 func endedCopyHoldsNoPlaceWhilePaused(t *testing.T, ended corev1.PodStatus) {
 	t.Helper()
-	paused := rehearsing(t)
+	s := onStage(t)
+	paused := s.rehearsing(t)
 	pod := eventuallyCopy(t, paused, get(t, paused).Generation)
 	pause := func(ctx context.Context, on bool) error {
 		fresh := &lodiav1alpha1.ControlPlane{}
@@ -959,7 +1072,7 @@ func endedCopyHoldsNoPlaceWhilePaused(t *testing.T, ended corev1.PodStatus) {
 	time.Sleep(2 * time.Second)
 	setCopy(t, pod, ended)
 
-	other := rehearsing(t)
+	other := s.rehearsing(t)
 	eventuallyCopy(t, other, get(t, other).Generation)
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(pod), pod); err != nil || !pod.DeletionTimestamp.IsZero() {
 		t.Errorf("the paused tenant's ended copy is gone or being deleted: %v", err)
@@ -967,6 +1080,8 @@ func endedCopyHoldsNoPlaceWhilePaused(t *testing.T, ended corev1.PodStatus) {
 }
 
 func TestTwoTenantsUnderALimitOfOneNeverGetTwoCopies(t *testing.T) {
+	t.Parallel()
+	s := onStage(t)
 	watcher, err := k8s.Watch(t.Context(), &corev1.PodList{}, client.MatchingLabels{lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent})
 	if err != nil {
 		t.Fatal(err)
@@ -978,7 +1093,7 @@ func TestTwoTenantsUnderALimitOfOneNeverGetTwoCopies(t *testing.T) {
 		running := map[string]bool{}
 		for event := range watcher.ResultChan() {
 			pod, ok := event.Object.(*corev1.Pod)
-			if !ok {
+			if !ok || !slices.Contains(s.namespaces, pod.Namespace) {
 				continue
 			}
 			key := pod.Namespace + "/" + pod.Name
@@ -994,7 +1109,7 @@ func TestTwoTenantsUnderALimitOfOneNeverGetTwoCopies(t *testing.T) {
 			}
 		}
 	}()
-	a, b := rehearsing(t), rehearsing(t)
+	a, b := s.rehearsing(t), s.rehearsing(t)
 	var first, second *lodiav1alpha1.ControlPlane
 	testenv.Eventually(t, func() error {
 		switch {
@@ -1008,7 +1123,7 @@ func TestTwoTenantsUnderALimitOfOneNeverGetTwoCopies(t *testing.T) {
 		return nil
 	})
 	expectRehearsed(t, second, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsalLimit, "fleet.maxConcurrentRehearsals, 1, copies run")
-	if result, err := rehearse(t, newRehearsal(), second); err != nil || result.RequeueAfter != 30*time.Second {
+	if result, err := rehearse(t, s.newRehearsal(), second); err != nil || result.RequeueAfter != 30*time.Second {
 		t.Errorf("a tenant that waits for a place ends its pass with %v and waits %s, want a look for one in 30 s", err, result.RequeueAfter)
 	}
 	setCopy(t, eventuallyCopy(t, first, get(t, first).Generation), readyCopy())
@@ -1030,7 +1145,9 @@ func TestTwoTenantsUnderALimitOfOneNeverGetTwoCopies(t *testing.T) {
 }
 
 func TestAnAPIServerThatExitsFailsTheRehearsalWhichRunsAgainKeepingItsVerdict(t *testing.T) {
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.rehearsing(t)
 	generation := get(t, cp).Generation
 	setCopy(t, eventuallyCopy(t, cp, generation), exitedCopy(unknownGate))
 	failed := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "exited 1 (Error): "+quotedGate)
@@ -1041,8 +1158,7 @@ func TestAnAPIServerThatExitsFailsTheRehearsalWhichRunsAgainKeepingItsVerdict(t 
 		t.Fatal(err)
 	}
 	defer updates.Stop()
-	rehearsalClock.offset.Store(int64(11 * time.Minute))
-	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	s.clock.offset.Store(int64(11 * time.Minute))
 	wakeRehearsal(t, cp)
 	again := eventuallyCopy(t, cp, generation)
 	setCopy(t, again, corev1.PodStatus{Phase: corev1.PodPending})
@@ -1071,20 +1187,18 @@ func TestAnAPIServerThatExitsFailsTheRehearsalWhichRunsAgainKeepingItsVerdict(t 
 }
 
 func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
+	t.Parallel()
+	s := onStage(t)
 	for _, c := range []struct{ restart, mark time.Duration }{{4 * time.Minute, 10 * time.Minute}, {14 * time.Minute, 20 * time.Minute}} {
 		t.Run(c.restart.String(), func(t *testing.T) {
-			cp := rehearsing(t)
+			cp := s.rehearsing(t)
 			setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), exitedCopy(unknownGate))
 			failed := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed)
 			expectNoCopy(t, cp)
 
 			copies := watchCopies(t, cp)
-			rehearsalClock.offset.Store(int64(c.restart))
-			t.Cleanup(func() { rehearsalClock.offset.Store(0) })
-			restarted, err := startedRehearsal()
-			if err != nil {
-				t.Fatal(err)
-			}
+			s.clock.offset.Store(int64(c.restart))
+			restarted := s.startedRehearsal()
 			result, err := rehearse(t, restarted, cp)
 			if err != nil {
 				t.Fatal(err)
@@ -1092,7 +1206,7 @@ func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
 			if pod := created(copies, time.Second); pod != nil || result.RequeueAfter <= c.mark-c.restart-time.Minute || result.RequeueAfter > c.mark-c.restart {
 				t.Errorf("a restarted operator %s after the verdict of %s made a copy (%t) and waits %s, want no copy and the rest of the time to the %s mark", c.restart, failed.LastTransitionTime, pod != nil, result.RequeueAfter, c.mark)
 			}
-			rehearsalClock.offset.Store(int64(c.mark + time.Second))
+			s.clock.offset.Store(int64(c.mark + time.Second))
 			if _, err := rehearse(t, restarted, cp); err != nil {
 				t.Fatal(err)
 			}
@@ -1104,14 +1218,15 @@ func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
 }
 
 func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.rehearsing(t)
 	generation := get(t, cp).Generation
 	setCopy(t, eventuallyCopy(t, cp, generation), exitedCopy(unknownGate))
 	failed := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed)
 	expectNoCopy(t, cp)
-	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 	at := func(d time.Duration) {
-		rehearsalClock.offset.Store(int64(time.Until(failed.LastTransitionTime.Add(d))))
+		s.clock.offset.Store(int64(time.Until(failed.LastTransitionTime.Add(d))))
 	}
 
 	at(11 * time.Minute)
@@ -1135,22 +1250,20 @@ func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
 }
 
 func TestARunAgainThatFindsNoPlaceKeepsItsVerdictAndLooksForOneAgain(t *testing.T) {
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), exitedCopy(unknownGate))
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed)
 	expectNoCopy(t, cp)
-	other := rehearsing(t)
+	other := s.rehearsing(t)
 	eventuallyCopy(t, other, get(t, other).Generation)
 
-	restarted, err := startedRehearsal()
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := s.startedRehearsal()
 	if _, err := rehearse(t, restarted, cp); err != nil {
 		t.Fatal(err)
 	}
-	rehearsalClock.offset.Store(int64(11 * time.Minute))
-	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	s.clock.offset.Store(int64(11 * time.Minute))
 	if result, err := rehearse(t, restarted, cp); err != nil || result.RequeueAfter != 30*time.Second {
 		t.Errorf("a run again that finds no place ends with %v and waits %s, want a look for one in 30 s", err, result.RequeueAfter)
 	}
@@ -1187,7 +1300,9 @@ func created(copies <-chan watch.Event, within time.Duration) *corev1.Pod {
 }
 
 func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.controlPlaneForRehearsal(t)
 	foreign := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-upgrade-rehearsal"},
 		Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}},
@@ -1205,7 +1320,7 @@ func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
 	}
 	startRehearsal(t, cp)
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, "NetworkPolicy "+cp.Name+"-upgrade-rehearsal")
-	if result, err := rehearse(t, newRehearsal(), cp); err != nil || result.RequeueAfter != time.Minute {
+	if result, err := rehearse(t, s.newRehearsal(), cp); err != nil || result.RequeueAfter != time.Minute {
 		t.Errorf("a pass over a NetworkPolicy of another owner ends with %v and waits %s, want a look again in a minute", err, result.RequeueAfter)
 	}
 	if err := k8s.Delete(t.Context(), foreign); err != nil {
@@ -1216,7 +1331,9 @@ func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
 }
 
 func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.controlPlaneForRehearsal(t)
 	quota := &corev1.ResourceQuota{
 		ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "no-pods"},
 		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("0")}},
@@ -1238,12 +1355,14 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 }
 
 func TestARefusalWhoseStatusWriteConflictsIsStillThePassesError(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.controlPlaneForRehearsal(t)
 	pause(t, cp)
 	startRehearsal(t, cp)
 	const refusal = "this namespace takes no more Pods"
-	r := newRehearsal()
-	r.Client = testenv.Overtaken(interceptor.NewClient(unpaused(), interceptor.Funcs{
+	r := s.newRehearsal()
+	r.Client = testenv.Overtaken(interceptor.NewClient(s.unpaused(), interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if _, ok := obj.(*corev1.Pod); ok {
 				return apierrors.NewForbidden(corev1.Resource("pods"), "", errors.New(refusal))
@@ -1268,7 +1387,9 @@ func wakeRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestANewGenerationReplacesARunningCopy(t *testing.T) {
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.rehearsing(t)
 	old := eventuallyCopy(t, cp, get(t, cp).Generation)
 	fresh := get(t, cp)
 	patch := client.MergeFrom(fresh.DeepCopy())
@@ -1284,7 +1405,9 @@ func TestANewGenerationReplacesARunningCopy(t *testing.T) {
 }
 
 func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), exitedCopy(unknownGate))
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, quotedGate)
 	expectNoCopy(t, cp)
@@ -1299,7 +1422,9 @@ func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
 }
 
 func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.controlPlaneForRehearsal(t)
 	latest137, _ := versions.Latest("1.37")
 	runsAt(t, cp, "v1.36.10")
 	startRehearsal(t, cp)
@@ -1330,7 +1455,9 @@ func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing
 }
 
 func TestACopyThatDoesNotRunItsAPIServerSaysWhatItWaitsForAndThenFailsTheStep(t *testing.T) {
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), corev1.PodStatus{
 		Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline",
 		InitContainerStatuses: []corev1.ContainerStatus{{
@@ -1341,39 +1468,39 @@ func TestACopyThatDoesNotRunItsAPIServerSaysWhatItWaitsForAndThenFailsTheStep(t 
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "init container snapshot CrashLoopBackOff, last exited 1 (Error): context deadline exceeded")
 	expectNoCopy(t, cp)
 
-	stuck := rehearsing(t)
+	stuck := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, stuck, get(t, stuck).Generation), corev1.PodStatus{Phase: corev1.PodRunning, PodIP: copyIP, ContainerStatuses: []corev1.ContainerStatus{{
 		Name: "kube-apiserver", Started: new(true), Image: "registry.k8s.io/kube-apiserver:" + version,
 		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
 	}}})
 	expectRehearsed(t, stuck, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" runs on a fresh snapshot of the etcd")
-	expectLookAgainWithin(t, stuck, 5*time.Minute)
-	rehearsalClock.offset.Store(int64(6 * time.Minute))
-	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	s.expectLookAgainWithin(t, stuck, 5*time.Minute)
+	s.clock.offset.Store(int64(6 * time.Minute))
 	wakeRehearsal(t, stuck)
 	expectRehearsed(t, stuck, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "runs and is not ready 5m after the pod's creation")
 	expectNoCopy(t, stuck)
-	rehearsalClock.offset.Store(0)
+	s.clock.offset.Store(0)
 
 	const noNode = "not scheduled: Unschedulable: 0/3 nodes are available: 3 Insufficient cpu."
-	unscheduled := rehearsing(t)
+	unscheduled := s.rehearsing(t)
 	pod := eventuallyCopy(t, unscheduled, get(t, unscheduled).Generation)
 	expectRehearsed(t, unscheduled, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a copy of the API server at "+version+" does not run yet: the pod is Pending")
 	setCopy(t, pod, corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{
 		{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/3 nodes are available: 3 Insufficient cpu."},
 	}})
 	expectRehearsed(t, unscheduled, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "does not run yet: "+noNode)
-	expectLookAgainWithin(t, unscheduled, 15*time.Minute)
-	rehearsalClock.offset.Store(int64(16 * time.Minute))
-	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	s.expectLookAgainWithin(t, unscheduled, 15*time.Minute)
+	s.clock.offset.Store(int64(16 * time.Minute))
 	wakeRehearsal(t, unscheduled)
 	expectRehearsed(t, unscheduled, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "within 15m of its creation: "+noNode)
 	expectNoCopy(t, unscheduled)
 }
 
 func TestACopyThatWasReadyIsReadOnWhenItLosesItsReadiness(t *testing.T) {
-	failing := copyServers.inject(t, "copy", "/api/v1/configmaps", http.StatusServiceUnavailable, 3)
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	failing := s.inject("copy", "/api/v1/configmaps", http.StatusServiceUnavailable, 3)
+	cp := s.rehearsing(t)
 	pod := eventuallyCopy(t, cp, get(t, cp).Generation)
 	setCopy(t, pod, readyCopy())
 	testenv.Eventually(t, func() error {
@@ -1382,8 +1509,7 @@ func TestACopyThatWasReadyIsReadOnWhenItLosesItsReadiness(t *testing.T) {
 		}
 		return nil
 	})
-	rehearsalClock.offset.Store(int64(6 * time.Minute))
-	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	s.clock.offset.Store(int64(6 * time.Minute))
 	notReady := readyCopy()
 	notReady.ContainerStatuses[0].Ready = false
 	setCopy(t, pod, notReady)
@@ -1394,6 +1520,7 @@ func TestACopyThatWasReadyIsReadOnWhenItLosesItsReadiness(t *testing.T) {
 }
 
 func TestACopyItsNodeEndsIsCopyFailedWhateverRanBefore(t *testing.T) {
+	t.Parallel()
 	ended := func(state corev1.ContainerState) corev1.PodStatus {
 		return corev1.PodStatus{
 			Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline", PodIP: copyIP,
@@ -1432,7 +1559,8 @@ func TestACopyItsNodeEndsIsCopyFailedWhateverRanBefore(t *testing.T) {
 		}, "its node ended the copy at " + version + " at its memory limit: its etcd exited 137 (OOMKilled)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := rehearsing(t)
+			s := onStage(t)
+			cp := s.rehearsing(t)
 			setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), c.status)
 			expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, c.want)
 			expectNoCopy(t, cp)
@@ -1441,11 +1569,13 @@ func TestACopyItsNodeEndsIsCopyFailedWhateverRanBefore(t *testing.T) {
 }
 
 func TestAnObjectTheCopyCannotReadStopsTheStepAndOneNeitherCanIsReported(t *testing.T) {
+	t.Parallel()
+	s := stageOver(t, copyOfItsOwn(t))
 	ns := namespace(t)
-	corrupt(t, copyServers.etcd, "/registry/podtemplates/"+ns+"/broken")
-	corrupt(t, copyServers.etcd, "/registry/controllerrevisions/"+ns+"/broken")
-	corrupt(t, copyServers.tenant, "/registry/controllerrevisions/"+ns+"/broken")
-	cp := rehearsing(t)
+	corrupt(t, s.copy.etcd, "/registry/podtemplates/"+ns+"/broken")
+	corrupt(t, s.copy.etcd, "/registry/controllerrevisions/"+ns+"/broken")
+	corrupt(t, etcd, "/registry/controllerrevisions/"+ns+"/broken")
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed,
 		"podtemplates of v1 lists through the tenant and not through the copy: ",
@@ -1454,10 +1584,12 @@ func TestAnObjectTheCopyCannotReadStopsTheStepAndOneNeitherCanIsReported(t *test
 }
 
 func TestATenantThatAnswers503OnceDoesNotHideWhatTheCopyCannotRead(t *testing.T) {
+	t.Parallel()
+	s := stageOver(t, copyOfItsOwn(t))
 	ns := namespace(t)
-	corrupt(t, copyServers.etcd, "/registry/podtemplates/"+ns+"/broken")
-	once := copyServers.inject(t, "tenant", "/api/v1/podtemplates", http.StatusServiceUnavailable, 1)
-	cp := rehearsing(t)
+	corrupt(t, s.copy.etcd, "/registry/podtemplates/"+ns+"/broken")
+	once := s.inject("tenant", "/api/v1/podtemplates", http.StatusServiceUnavailable, 1)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed, "podtemplates of v1 lists through the tenant and not through the copy: ")
 	if n := once.served.Load(); n != 1 {
@@ -1466,12 +1598,23 @@ func TestATenantThatAnswers503OnceDoesNotHideWhatTheCopyCannotRead(t *testing.T)
 }
 
 func TestATransientAnswerOfTheCopyIsReadAgain(t *testing.T) {
-	discovery := copyServers.inject(t, "copy", "/api", http.StatusTooManyRequests, 1)
-	list := copyServers.inject(t, "copy", "/api/v1/configmaps", http.StatusServiceUnavailable, 1)
-	cutDiscovery := copyServers.cut(t, "copy", "/apis", 1)
-	cutList := copyServers.cut(t, "copy", "/api/v1/secrets", 1)
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	discovery := s.inject("copy", "/api", http.StatusTooManyRequests, 1)
+	list := s.inject("copy", "/api/v1/configmaps", http.StatusServiceUnavailable, 1)
+	cutDiscovery := s.cut("copy", "/apis", 1)
+	cutList := s.cut("copy", "/api/v1/secrets", 1)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
+	for _, once := range []*fault{discovery, cutDiscovery, list, cutList} {
+		testenv.Eventually(t, func() error {
+			if once.served.Load() == 0 {
+				c, _ := rehearsed(t, cp)
+				return fmt.Errorf("the sweep has not come to the next read that fails: Rehearsed is %+v", c)
+			}
+			return nil
+		})
+	}
 	expectRehearsed(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed)
 	if discovery.served.Load() != 1 || list.served.Load() != 1 || cutDiscovery.served.Load() != 1 || cutList.served.Load() != 1 {
 		t.Errorf("the copy answered 429 %d times, 503 %d times and cut its discovery %d times and its list %d times, want once each",
@@ -1480,10 +1623,12 @@ func TestATransientAnswerOfTheCopyIsReadAgain(t *testing.T) {
 }
 
 func TestATenantsAnswerCutMidBodyDoesNotHideWhatTheCopyCannotRead(t *testing.T) {
+	t.Parallel()
+	s := stageOver(t, copyOfItsOwn(t))
 	ns := namespace(t)
-	corrupt(t, copyServers.etcd, "/registry/podtemplates/"+ns+"/broken")
-	once := copyServers.cut(t, "tenant", "/api/v1/podtemplates", 1)
-	cp := rehearsing(t)
+	corrupt(t, s.copy.etcd, "/registry/podtemplates/"+ns+"/broken")
+	once := s.cut("tenant", "/api/v1/podtemplates", 1)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed, "podtemplates of v1 lists through the tenant and not through the copy: ")
 	if n := once.served.Load(); n != 1 {
@@ -1492,8 +1637,10 @@ func TestATenantsAnswerCutMidBodyDoesNotHideWhatTheCopyCannotRead(t *testing.T) 
 }
 
 func TestAListThatStillFailsThroughTheCopyAtItsDeadlineStopsTheStep(t *testing.T) {
-	always := copyServers.inject(t, "copy", "/api/v1/configmaps", http.StatusServiceUnavailable, -1)
-	cp := rehearsing(t)
+	t.Parallel()
+	s := onStage(t)
+	always := s.inject("copy", "/api/v1/configmaps", http.StatusServiceUnavailable, -1)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
 	testenv.Eventually(t, func() error {
 		if always.served.Load() == 0 {
@@ -1502,30 +1649,31 @@ func TestAListThatStillFailsThroughTheCopyAtItsDeadlineStopsTheStep(t *testing.T
 		return nil
 	})
 	expectRehearsed(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "runs on a fresh snapshot of the etcd; the list of configmaps of v1 fails and is read again: injected")
-	rehearsalClock.offset.Store(int64(16 * time.Minute))
-	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	s.clock.offset.Store(int64(16 * time.Minute))
 	wakeRehearsal(t, cp)
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed, "the list of configmaps of v1 still fails after 15m: injected")
 	expectNoCopy(t, cp)
 }
 
 func TestASweepGoesOnFromItsContinueTokenAfterItsPassBudget(t *testing.T) {
+	t.Parallel()
+	s := onStage(t)
 	ns := namespace(t)
-	if err := copyServers.admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+	if err := s.copy.admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 501 {
-		if err := copyServers.admin.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("page-%03d", i)}}); err != nil {
+		if err := s.copy.admin.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("page-%03d", i)}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {
-		if err := copyServers.admin.DeleteAllOf(context.Background(), &corev1.ConfigMap{}, client.InNamespace(ns)); err != nil {
+		if err := s.copy.admin.DeleteAllOf(context.Background(), &corev1.ConfigMap{}, client.InNamespace(ns)); err != nil {
 			t.Error(err)
 		}
 	})
-	pages := copyServers.slow(t, "/api/v1/configmaps", 20*time.Second, 40*time.Second)
-	cp := rehearsing(t)
+	pages := s.slow("/api/v1/configmaps", 20*time.Second, 40*time.Second)
+	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
 	testenv.EventuallyWithin(t, 2*time.Minute, func() error {
 		if c, _ := rehearsed(t, cp); c == nil || c.Status == metav1.ConditionUnknown {
@@ -1534,7 +1682,7 @@ func TestASweepGoesOnFromItsContinueTokenAfterItsPassBudget(t *testing.T) {
 		return nil
 	})
 	expectRehearsed(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed)
-	queries := copyServers.queries(pages)
+	queries := s.queries(pages)
 	if len(queries) != 3 || strings.Contains(queries[0], "continue=") || !strings.Contains(queries[1], "continue=") || queries[2] != queries[1] {
 		t.Errorf("the copy's lists of configmaps were %q, want a first page, then the second cut by the pass's 45 s and read again with its continue token", queries)
 	}
@@ -1558,6 +1706,7 @@ func corrupt(t *testing.T, endpoint, key string) {
 }
 
 func TestAnAggregatedAPIAndAWebhookConvertedCRDAreReportedNotRead(t *testing.T) {
+	s := onStage(t)
 	service := &apiregistrationv1.APIService{
 		ObjectMeta: metav1.ObjectMeta{Name: "v1beta1.metrics.rehearsal.example"},
 		Spec: apiregistrationv1.APIServiceSpec{
@@ -1580,7 +1729,7 @@ func TestAnAggregatedAPIAndAWebhookConvertedCRDAreReportedNotRead(t *testing.T) 
 			}},
 		},
 	}
-	for _, c := range []client.Client{apis, copyServers.admin} {
+	for _, c := range []client.Client{apis, s.copy.admin} {
 		for _, obj := range []client.Object{service.DeepCopy(), converted.DeepCopy()} {
 			if err := c.Create(t.Context(), obj); err != nil {
 				t.Fatal(err)
@@ -1592,13 +1741,13 @@ func TestAnAggregatedAPIAndAWebhookConvertedCRDAreReportedNotRead(t *testing.T) 
 			})
 		}
 	}
-	cp := rehearsing(t)
-	before := len(copyServers.read())
+	cp := s.rehearsing(t)
+	before := len(s.read())
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), readyCopy())
 	expectRehearsed(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed,
 		"metrics.rehearsal.example/v1beta1 is served by an APIService that names a Service, not read through a copy",
 		"widgets.rehearsal.example is converted by a webhook, not read through a copy")
-	for _, path := range copyServers.read()[before:] {
+	for _, path := range s.read()[before:] {
 		if strings.HasPrefix(path, "/apis/metrics.rehearsal.example/") || strings.HasPrefix(path, "/apis/rehearsal.example/") {
 			t.Errorf("the sweep read %s through the copy", path)
 		}
@@ -1606,7 +1755,9 @@ func TestAnAggregatedAPIAndAWebhookConvertedCRDAreReportedNotRead(t *testing.T) 
 }
 
 func TestTheCopyAcceptsTheIssuersStatusListsInTheirOrder(t *testing.T) {
-	cp := controlPlaneForRehearsal(t)
+	t.Parallel()
+	s := onStage(t)
+	cp := s.controlPlaneForRehearsal(t)
 	listed := []string{"https://z.example.com/dev", defaultIssuer}
 	applyStatus(t, cp, "test/issuers", map[string]any{"serviceAccount": map[string]any{"issuers": []any{
 		map[string]any{"url": listed[0]},

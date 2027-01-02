@@ -41,6 +41,7 @@ func upgrade(t *testing.T, cp *lodiav1alpha1.ControlPlane, to string) {
 }
 
 func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = "v1.37.4" })
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	inputsReady(t, cp)
@@ -67,6 +68,7 @@ func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testin
 }
 
 func TestAnOldPodThatNeverEndsHoldsAnUpgradeForTwoMinutesAndNoLonger(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = "v1.37.4" })
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	inputsReady(t, cp)
@@ -103,6 +105,7 @@ func availableBesideAnOldPod(t *testing.T, cp *lodiav1alpha1.ControlPlane, compo
 }
 
 func TestAnUpgradeToAKonnectivityThatReloadsRollsTheAPIServerOnce(t *testing.T) {
+	t.Parallel()
 	from, _ := versions.Latest("1.36")
 	to, _ := versions.Latest("1.37")
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = from })
@@ -149,6 +152,7 @@ func outsideTheTable(t *testing.T) (cp *lodiav1alpha1.ControlPlane, served int64
 }
 
 func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
+	t.Parallel()
 	cp, served := outsideTheTable(t)
 	before := resourceVersions(t, cp.Namespace, &appsv1.DeploymentList{})
 	budget := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
@@ -198,6 +202,7 @@ func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
 }
 
 func TestARefusalOutranksAReportOutsideTheTable(t *testing.T) {
+	t.Parallel()
 	t.Run("another owner keeps the API server's Deployment", func(t *testing.T) {
 		cp, _ := outsideTheTable(t)
 		held := deployment(t, cp, "kube-apiserver")

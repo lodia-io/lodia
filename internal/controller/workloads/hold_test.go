@@ -48,6 +48,7 @@ func expectAPIServerReady(t *testing.T, cp *lodiav1alpha1.ControlPlane, generati
 }
 
 func TestAHeldControllerManagerWithNoReadyReplicaLeavesAPIServerReadyThroughARollout(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	generation := get(t, cp).Generation
 	setManagerHeld(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent)
@@ -59,6 +60,7 @@ func TestAHeldControllerManagerWithNoReadyReplicaLeavesAPIServerReadyThroughARol
 }
 
 func TestAHeldControllerManagerWithNoReadyReplicaLeavesAPIServerReadyThroughAWaitAtANewGeneration(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	setManagerHeld(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent)
 	stopReplicas(t, cp, "kube-controller-manager")
@@ -82,6 +84,7 @@ func TestAHeldControllerManagerWithNoReadyReplicaLeavesAPIServerReadyThroughAWai
 }
 
 func TestAHeldRestoreUnderAHoldKeepsWhatItsReleaseWaitsFor(t *testing.T) {
+	t.Parallel()
 	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
 	setManagerHeld(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent)
 	reconcileNow(t, cp)

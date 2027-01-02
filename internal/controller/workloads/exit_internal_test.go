@@ -28,6 +28,7 @@ const (
 func oneSpaced(line string) string { return strings.Join(strings.Fields(line), " ") }
 
 func TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	pod := func(name string, created time.Time, ready, deleting bool, message string) corev1.Pod {
 		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(created)}}
@@ -76,6 +77,7 @@ func TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded(t *te
 }
 
 func TestAnExitOfAContainerWhoseLogCarriesATenantsTextPointsToItsLogWithoutAQuote(t *testing.T) {
+	t.Parallel()
 	forged := "Error: a webhook said no\n" + fatal + "\n"
 	pod := func(component string, init ...corev1.ContainerStatus) corev1.Pod {
 		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
@@ -107,6 +109,7 @@ func TestAnExitOfAContainerWhoseLogCarriesATenantsTextPointsToItsLogWithoutAQuot
 }
 
 func TestTheExitNamedIsTheLastOfAPodsContainersAndAGateThatEndedWith0IsNone(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	ended := func(name string, code int32, reason string, finished time.Duration) corev1.ContainerStatus {
 		return corev1.ContainerStatus{Name: name, LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
@@ -147,6 +150,7 @@ func TestTheExitNamedIsTheLastOfAPodsContainersAndAGateThatEndedWith0IsNone(t *t
 }
 
 func TestThePodNamedAsNotStartedIsTheNewestSuch(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
 	const image = `Back-off pulling image "registry.example/kube-scheduler:v1.38.1"`
 	pod := func(name string, after time.Duration, reason string, last *corev1.ContainerStateTerminated) corev1.Pod {
@@ -201,6 +205,7 @@ func deploymentsServing() map[string]*appsv1.Deployment {
 }
 
 func TestAPodThatTheAPIServerRefusesIsQuotedFromItsDeployment(t *testing.T) {
+	t.Parallel()
 	const quota = `pods "dev-1" is forbidden: exceeded quota: small, requested: pods=1, used: pods=4, limited: pods=4`
 	for _, c := range []struct {
 		name, component string
@@ -229,6 +234,7 @@ func TestAPodThatTheAPIServerRefusesIsQuotedFromItsDeployment(t *testing.T) {
 }
 
 func TestTheReasonOfACopyThatDidNotStartIsItsContainersWhereItHasOne(t *testing.T) {
+	t.Parallel()
 	waits := func(name, reason, message string) []corev1.ContainerStatus {
 		return []corev1.ContainerStatus{{Name: name, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}}}}
 	}
@@ -252,6 +258,7 @@ func TestTheReasonOfACopyThatDidNotStartIsItsContainersWhereItHasOne(t *testing.
 }
 
 func TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit(t *testing.T) {
+	t.Parallel()
 	deployments := deploymentsServing()
 	deployments[controllerManager].Status = appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1}
 	exit := "pod b last exited 1 (Error); the reason is in the previous log of its kube-controller-manager container"
@@ -262,6 +269,7 @@ func TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit(t 
 }
 
 func TestTheRehearsalQuotesTheLineAnExitEndedOn(t *testing.T) {
+	t.Parallel()
 	gate := `E1128 07:25:08.365324       1 run.go:72] "command failed" err="unrecognized feature gate: APIServerTracing"`
 	startUp := strings.Repeat("W1128 07:25:08.100000       1 options.go:249] a warning the start-up prints\n", 15)
 	for _, c := range []struct{ name, message, want string }{
@@ -282,6 +290,7 @@ func TestTheRehearsalQuotesTheLineAnExitEndedOn(t *testing.T) {
 }
 
 func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	stuck := func(conditions ...appsv1.DeploymentCondition) *appsv1.Deployment {
 		return &appsv1.Deployment{Status: appsv1.DeploymentStatus{Conditions: conditions}}
@@ -340,6 +349,7 @@ func (r *onePod) List(_ context.Context, list client.ObjectList, _ ...client.Lis
 }
 
 func TestTheLooksAtAComponentStartAnew15sAfterItIsShortOfAnotherNumberOfReplicas(t *testing.T) {
+	t.Parallel()
 	const unscheduled = "pod a is not scheduled: 0/3 nodes are available: 3 Insufficient cpu."
 	start := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	d := &appsv1.Deployment{
@@ -380,6 +390,7 @@ func TestTheLooksAtAComponentStartAnew15sAfterItIsShortOfAnotherNumberOfReplicas
 }
 
 func TestAStartIsNamedAtTheSecondLookAtTheEarliest(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	d := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev-kube-apiserver", UID: "api-server"},
@@ -406,6 +417,7 @@ func TestAStartIsNamedAtTheSecondLookAtTheEarliest(t *testing.T) {
 }
 
 func TestOnlyAContainerWhoseLogCarriesNoTenantsTextLeavesItAsItsTerminationMessage(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{

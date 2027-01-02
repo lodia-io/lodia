@@ -79,7 +79,7 @@ type keyWalker struct {
 
 func newKeyWalker(t *testing.T) *keyWalker {
 	t.Helper()
-	w := &keyWalker{now: time.Now().UTC().Truncate(time.Second), numbers: map[string]int8{}}
+	w := &keyWalker{t: t, now: time.Now().UTC().Truncate(time.Second), numbers: map[string]int8{}, runs: map[keyWalk]*walkedKeys{}}
 	for i := int8(1); i <= walkedPairs; i++ {
 		key, err := newKeyPair()
 		if err != nil {
@@ -420,7 +420,6 @@ func (w *keyWalker) rest(s keyWalk) string {
 
 func TestNoOrderOfEventsHasATokenRefusedOrAnOldKeyTrustedAgain(t *testing.T) {
 	t.Parallel()
-	w := newKeyWalker(t)
 	for _, c := range []struct {
 		name, kinds string
 		public      bool
@@ -434,7 +433,9 @@ func TestNoOrderOfEventsHasATokenRefusedOrAnOldKeyTrustedAgain(t *testing.T) {
 		{"what is lost and comes back, with public documents", "0dscw", true, 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			w.t, w.public, w.runs = t, c.public, map[keyWalk]*walkedKeys{}
+			t.Parallel()
+			w := newKeyWalker(t)
+			w.public = c.public
 			first := walkedVolume{1, 1 << 1}
 			begin := keyWalk{
 				Secret: walkedKeys{Signing: 1, Accepted: 1 << 1}, Documents: 1 << 1, Party: 1 << 1, Volumes: [2]walkedVolume{first, first}, Tokens: [2]int8{1, 1},

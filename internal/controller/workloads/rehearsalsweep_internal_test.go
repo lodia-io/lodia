@@ -186,6 +186,7 @@ func sweptAll(t *testing.T, s *sweep) (again int) {
 }
 
 func TestATransientErrorThroughTheCopyIsReadAgain(t *testing.T) {
+	t.Parallel()
 	for name, once := range transients() {
 		t.Run(name, func(t *testing.T) {
 			copyClient, _ := stub(t, map[string][]answer{configMapsPath: append(once, rows(2, ""))})
@@ -215,6 +216,7 @@ func TestAPageWithNoAnswerInTimeIsReadAgain(t *testing.T) {
 }
 
 func TestATransientErrorThroughEithersDiscoveryIsReadAgain(t *testing.T) {
+	t.Parallel()
 	for name, once := range map[string]answer{
 		"503":          status(http.StatusServiceUnavailable, "ServiceUnavailable", "apiserver is shutting down"),
 		"a body cut":   cutMidBody,
@@ -239,6 +241,7 @@ func TestATransientErrorThroughEithersDiscoveryIsReadAgain(t *testing.T) {
 }
 
 func TestAnErrorThroughTheCopyThatIsNotTransientIsAFinding(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, want string
 		answer     answer
@@ -258,6 +261,7 @@ func TestAnErrorThroughTheCopyThatIsNotTransientIsAFinding(t *testing.T) {
 }
 
 func TestATransientErrorThroughTheTenantIsReadAgainAndTheCopysFailureStops(t *testing.T) {
+	t.Parallel()
 	for name, once := range transients() {
 		t.Run(name, func(t *testing.T) {
 			copyClient, _ := stub(t, map[string][]answer{configMapsPath: {undecodable}})
@@ -271,6 +275,7 @@ func TestATransientErrorThroughTheTenantIsReadAgainAndTheCopysFailureStops(t *te
 }
 
 func TestATenantsExpiredTokenListsItAgainFromItsStart(t *testing.T) {
+	t.Parallel()
 	copyClient, _ := stub(t, map[string][]answer{configMapsPath: {undecodable}})
 	tenant, reads := stub(t, map[string][]answer{configMapsPath: {rows(500, "t1"), status(http.StatusGone, "Expired", "the provided continue parameter is too old"), rows(500, "t2"), rows(1, "")}})
 	s := &sweep{copy: copyClient, tenant: tenant}
@@ -290,6 +295,7 @@ func TestATenantsExpiredTokenListsItAgainFromItsStart(t *testing.T) {
 }
 
 func TestAResourceThatFailsThroughBothIsReportedWithEachSidesError(t *testing.T) {
+	t.Parallel()
 	copyClient, _ := stub(t, map[string][]answer{configMapsPath: {undecodable}})
 	tenant, _ := stub(t, map[string][]answer{configMapsPath: {status(http.StatusInternalServerError, "InternalError", "illegal base64 data at input byte 4")}})
 	s := &sweep{copy: copyClient, tenant: tenant}
@@ -301,6 +307,7 @@ func TestAResourceThatFailsThroughBothIsReportedWithEachSidesError(t *testing.T)
 }
 
 func TestAReadThatStillFailsStopsTheStepOnlyWithAnAnswer(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		copy   map[string][]answer
@@ -338,6 +345,7 @@ func TestAReadThatStillFailsStopsTheStepOnlyWithAnAnswer(t *testing.T) {
 }
 
 func TestASweepGoesOnWhereThePassBudgetEndedIt(t *testing.T) {
+	t.Parallel()
 	pass, end := context.WithCancel(t.Context())
 	endPass := func(w http.ResponseWriter, r *http.Request) {
 		end()
@@ -362,6 +370,7 @@ func TestASweepGoesOnWhereThePassBudgetEndedIt(t *testing.T) {
 }
 
 func TestAPassReadsNoLongerThanWhatIsLeftOfTheCopysMinutes(t *testing.T) {
+	t.Parallel()
 	late := func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-time.After(readTimeout + 5*time.Second):
@@ -382,6 +391,7 @@ func TestAPassReadsNoLongerThanWhatIsLeftOfTheCopysMinutes(t *testing.T) {
 }
 
 func TestAReadThatAnswersAgainNoLongerFailsAtTheDeadline(t *testing.T) {
+	t.Parallel()
 	pass, end := context.WithCancel(t.Context())
 	endPass := func(w http.ResponseWriter, r *http.Request) {
 		end()
@@ -427,6 +437,7 @@ func TestAReadThatAnswersAgainNoLongerFailsAtTheDeadline(t *testing.T) {
 }
 
 func TestTheSweepOfACopyThatIsGoneOrBeingDeletedIsDropped(t *testing.T) {
+	t.Parallel()
 	sc := scheme(t)
 	if err := corev1.AddToScheme(sc); err != nil {
 		t.Fatal(err)
@@ -502,6 +513,7 @@ func serves(versions map[string][]string, stale ...string) answer {
 }
 
 func TestACustomResourceTheTenantServesStopsTheStepOnlyWhenTheCopysOwnCRDServesIt(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name               string
 		crds               []string
@@ -536,6 +548,7 @@ func TestACustomResourceTheTenantServesStopsTheStepOnlyWhenTheCopysOwnCRDServesI
 }
 
 func TestWhatOnlyTheCopyServesOrADiscoveryMarksStaleStopsNoStep(t *testing.T) {
+	t.Parallel()
 	as := map[string][]string{"v1": {"as"}}
 	for _, c := range []struct {
 		name               string
@@ -565,6 +578,7 @@ func TestWhatOnlyTheCopyServesOrADiscoveryMarksStaleStopsNoStep(t *testing.T) {
 }
 
 func TestAnAnswerThatListsMoreThanASweepReadsIsNotTakenForWhole(t *testing.T) {
+	t.Parallel()
 	discovery := func(items string) error {
 		_, err := discoveryOf([]byte(`{"kind":"APIGroupDiscoveryList","items":` + items + `}`))
 		return err
@@ -597,6 +611,7 @@ func TestAnAnswerThatListsMoreThanASweepReadsIsNotTakenForWhole(t *testing.T) {
 }
 
 func TestAVerdictNamesFiveFindingsAndCountsTheRest(t *testing.T) {
+	t.Parallel()
 	all := []string{"a", "b", "c", "d", "e", "f", "g"}
 	if got := findings(all[:5]); got != "a; b; c; d; e" {
 		t.Errorf("five findings read %q", got)
@@ -607,6 +622,7 @@ func TestAVerdictNamesFiveFindingsAndCountsTheRest(t *testing.T) {
 }
 
 func TestAControlPlaneGoneTakesAllThatIsRememberedOfItAlong(t *testing.T) {
+	t.Parallel()
 	const kubeconfig = `{"clusters":[{"name":"tenant","cluster":{"server":"https://tenant.example"}}],"contexts":[{"name":"tenant","context":{"cluster":"tenant"}}],"current-context":"tenant"}`
 	key := types.NamespacedName{Namespace: "team-a", Name: "dev"}
 	for _, deleting := range []bool{false, true} {
@@ -661,6 +677,7 @@ func (s slowLists) List(ctx context.Context, list client.ObjectList, opts ...cli
 }
 
 func TestTwoPlacesAtOnceUnderALimitOfOneCreateOneCopy(t *testing.T) {
+	t.Parallel()
 	s := scheme(t)
 	if err := corev1.AddToScheme(s); err != nil {
 		t.Fatal(err)
@@ -689,6 +706,7 @@ func TestTwoPlacesAtOnceUnderALimitOfOneCreateOneCopy(t *testing.T) {
 }
 
 func TestACopyLeftBesideAPassedVerdictIsDeleted(t *testing.T) {
+	t.Parallel()
 	s := scheme(t)
 	if err := corev1.AddToScheme(s); err != nil {
 		t.Fatal(err)
@@ -720,6 +738,7 @@ func TestACopyLeftBesideAPassedVerdictIsDeleted(t *testing.T) {
 }
 
 func TestAStepGivenUpTakesItsCopyAndItsVerdictAlong(t *testing.T) {
+	t.Parallel()
 	s := scheme(t)
 	if err := corev1.AddToScheme(s); err != nil {
 		t.Fatal(err)
@@ -780,6 +799,7 @@ func TestAStepGivenUpTakesItsCopyAndItsVerdictAlong(t *testing.T) {
 }
 
 func TestPlaceLooksInTheCacheThenAtTheAPIServerWhereTheCacheMayLackACopy(t *testing.T) {
+	t.Parallel()
 	s := scheme(t)
 	if err := corev1.AddToScheme(s); err != nil {
 		t.Fatal(err)

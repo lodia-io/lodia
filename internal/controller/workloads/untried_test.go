@@ -20,6 +20,7 @@ import (
 )
 
 func TestAHeldPassReportsAWriteNoDryRunCanTryAndIsGrantedInASlot(t *testing.T) {
+	t.Parallel()
 	cp := running(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)

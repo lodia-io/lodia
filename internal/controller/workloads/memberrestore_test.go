@@ -83,6 +83,7 @@ func eventuallyComplete(t *testing.T, cp *lodiav1alpha1.ControlPlane) lodiav1alp
 }
 
 func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheSchedulerOnce(t *testing.T) {
+	t.Parallel()
 	cp := running(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.37.2"}}
 	})
@@ -129,6 +130,7 @@ func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheScheduler
 }
 
 func TestAfterARestoreAnOldAPIServerThatNeverEndsHoldsTheOthersForTwoMinutesAndNoLonger(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	at := firstRestore.UTC().Format(time.RFC3339)
 	recordRestore(t, cp, firstRestore)
@@ -141,6 +143,7 @@ func TestAfterARestoreAnOldAPIServerThatNeverEndsHoldsTheOthersForTwoMinutesAndN
 }
 
 func TestARestoredMemberRollsAnAPIServerWhoseFileIsRefused(t *testing.T) {
+	t.Parallel()
 	cp := withARefusedFile(t)
 	at := firstRestore.UTC().Format(time.RFC3339)
 	recordRestore(t, cp, firstRestore)
@@ -156,6 +159,7 @@ func TestARestoredMemberRollsAnAPIServerWhoseFileIsRefused(t *testing.T) {
 }
 
 func TestARestoredMemberRollsAnAPIServerWhoseOwnWriteIsRefused(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	refusing := operatorAt(refusingTheAPIServer(t), revision)
@@ -211,6 +215,7 @@ func refusedUntil(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.Co
 }
 
 func TestAHeldTenantRollsForARestoredMemberByAPatchOfTheAnnotationAlone(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	for _, component := range componentNames {
@@ -243,6 +248,7 @@ func TestAHeldTenantRollsForARestoredMemberByAPatchOfTheAnnotationAlone(t *testi
 }
 
 func TestAHeldTenantWhoseAPIServerReportsAMinorTheRevisionDoesNotRunRollsTheAPIServerAlone(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	const report = "v1.33.2"

@@ -213,6 +213,7 @@ func (c createdWith) Create(ctx context.Context, obj client.Object, opts ...clie
 }
 
 func TestAGenerationThatIsRefusedHalfwayIsTakenBackAndOneThatMayBeWholeIsNot(t *testing.T) {
+	t.Parallel()
 	for i, c := range []struct {
 		name   string
 		client createdWith
@@ -244,7 +245,7 @@ func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt
 			reconcileOnce(t, r, cp)
 			etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
 			reconcileOnce(t, r, cp)
-			clock.SetTime(clock.Now().Add(propagation + 10*time.Second))
+			clock.SetTime(later(clock.Now(), time.Now()).Add(propagation + 2*time.Second))
 			reconcileOnce(t, r, cp)
 			expectGenerations(t, cp, 2, 3)
 			etcdRuns(t, cp, contract.EtcdMembers{Generation: 3})

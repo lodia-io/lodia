@@ -66,6 +66,7 @@ func deletePolicy(t *testing.T, cp *lodiav1alpha1.ControlPlane) *envoygateway.Ba
 }
 
 func TestTheKonnectivityRoutesPolicySendsItsConnectionsToItsServicesClusterIP(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	policy := eventuallyPolicy(t, cp)
 	want := envoygateway.BackendTrafficPolicySpec{
@@ -82,6 +83,7 @@ func TestTheKonnectivityRoutesPolicySendsItsConnectionsToItsServicesClusterIP(t 
 }
 
 func TestADeletedPolicyIsWrittenAgainOnThePassItsDeletionBrings(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	quiet(t, cp)
 	deleted := deletePolicy(t, cp)
@@ -100,6 +102,7 @@ func TestADeletedPolicyIsWrittenAgainOnThePassItsDeletionBrings(t *testing.T) {
 }
 
 func TestWhereThePolicyIsNotServedAPassNeverTouchesIt(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	pause(t, cp)
 	notServed := errors.New("BackendTrafficPolicy is not served")
@@ -136,6 +139,7 @@ func TestWhereThePolicyIsNotServedAPassNeverTouchesIt(t *testing.T) {
 }
 
 func TestAPolicyAnotherOwnerKeepsIsReportedInRoutesReadyAndLeftAlone(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	pause(t, cp)
 	deletePolicy(t, cp)
@@ -158,6 +162,7 @@ func TestAPolicyAnotherOwnerKeepsIsReportedInRoutesReadyAndLeftAlone(t *testing.
 }
 
 func TestARefusedPolicyIsReportedInRoutesReady(t *testing.T) {
+	t.Parallel()
 	policies := schema.GroupResource{Group: envoygateway.GroupVersion.Group, Resource: "backendtrafficpolicies"}
 	refused := refusedAs("BackendTrafficPolicy", "dev-konnectivity", policies.String())
 	t.Run("its creation", func(t *testing.T) {
@@ -188,6 +193,7 @@ func TestARefusedPolicyIsReportedInRoutesReady(t *testing.T) {
 }
 
 func TestAHeldPassTriesAnEditedPolicyByDryRunAndLeavesItAsItIs(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	pause(t, cp)
 	policy := &envoygateway.BackendTrafficPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-konnectivity"}}
@@ -216,6 +222,7 @@ func TestAHeldPassTriesAnEditedPolicyByDryRunAndLeavesItAsItIs(t *testing.T) {
 }
 
 func TestNoPolicyIsWrittenWhileAnotherOwnerKeepsTheKonnectivityRoute(t *testing.T) {
+	t.Parallel()
 	cp := gatewayRunning(t)
 	pause(t, cp)
 	deletePolicy(t, cp)

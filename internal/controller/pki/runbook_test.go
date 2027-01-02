@@ -337,6 +337,7 @@ func TestTheRunbookPutsBackWhatItReadsFromARunningPod(t *testing.T) {
 }
 
 func TestThePageOfTheSignerDeletesEveryJoinTokenAndNoOtherSecret(t *testing.T) {
+	t.Parallel()
 	made := map[corev1.SecretType]*corev1.Secret{}
 	for _, kind := range []corev1.SecretType{corev1.SecretTypeBootstrapToken, corev1.SecretTypeOpaque} {
 		made[kind] = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{GenerateName: "made-", Namespace: metav1.NamespaceSystem}, Type: kind, StringData: map[string]string{"token-id": "abcdef"}}
@@ -446,6 +447,7 @@ func (w *internalWorld) rotatesEverything(run func(script string) string) {
 }
 
 func TestTheManifestForABreakInReplacesEveryCredentialInOneGo(t *testing.T) {
+	t.Parallel()
 	w := newInternalWorld(t, "break-in", 1)
 	enforceRotations(t)
 	before := w.holds()
@@ -579,6 +581,7 @@ func restrictedNamespace(t *testing.T, name string) string {
 }
 
 func TestTheGuideNamesEachNamespaceWithTheOldClusterCA(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "behind-of-the-ca")
 	for namespace, ca := range map[string]string{"kube-system": "old\nnew\n", "behind-shop": "old\n", "behind-blog": "old\nnew\n", "behind-wiki": "old\nnew\nown\n"} {
 		if namespace != "kube-system" {

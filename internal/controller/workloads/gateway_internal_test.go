@@ -55,6 +55,7 @@ func ranked(namespace, name string, created time.Duration, gateway, api, konnect
 }
 
 func TestAHostnameBelongsToTheFirstByAgeNamespaceAndName(t *testing.T) {
+	t.Parallel()
 	cp := ranked("b", "dev", time.Second, "shared", "api.x", "konnectivity.x", "tunnel.x")
 	deleting := ranked("a", "deleting", -time.Hour, "shared", "api.x", "konnectivity.x", "tunnel.x")
 	deleting.DeletionTimestamp, deleting.Finalizers = new(metav1.NewTime(at)), []string{"lodia.io/datastore"}
@@ -94,6 +95,7 @@ func TestAHostnameBelongsToTheFirstByAgeNamespaceAndName(t *testing.T) {
 }
 
 func TestARouteHoldsTheNamesItsListenersIntersectAtThePort(t *testing.T) {
+	t.Parallel()
 	gw := &gatewayv1.Gateway{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "gateways", Name: "shared"},
 		Spec: gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{
@@ -148,6 +150,7 @@ func TestARouteHoldsTheNamesItsListenersIntersectAtThePort(t *testing.T) {
 }
 
 func TestAGatewayEventPassesWhatTheListenerCheckReads(t *testing.T) {
+	t.Parallel()
 	base := &gatewayv1.Gateway{
 		ObjectMeta: metav1.ObjectMeta{Name: "shared", Generation: 1},
 		Status: gatewayv1.GatewayStatus{Listeners: []gatewayv1.ListenerStatus{{
@@ -177,6 +180,7 @@ func TestAGatewayEventPassesWhatTheListenerCheckReads(t *testing.T) {
 }
 
 func TestAWriteWaitsForItsHostnamesFenceUntilThePasssDeadlineAndForNoOther(t *testing.T) {
+	t.Parallel()
 	cp := ranked("t", "dev", 0, "shared", "api.x", "konnectivity.x", "tunnel.x")
 	gw := &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "gateways", Name: "shared"}}
 	var reads atomic.Int32
@@ -215,6 +219,7 @@ func TestAWriteWaitsForItsHostnamesFenceUntilThePasssDeadlineAndForNoOther(t *te
 }
 
 func TestAPartThatCannotReadLeavesItsConditionUnderARefusalOfAnEarlierPass(t *testing.T) {
+	t.Parallel()
 	cp := ranked("t", "dev", 0, "shared", "api.x", "konnectivity.x", "tunnel.x")
 	for _, conditionType := range []string{lodiav1alpha1.ConditionRoutesReady, lodiav1alpha1.ConditionAPIServerReady} {
 		cp.Status.Conditions = append(cp.Status.Conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "it serves; a refusal"})
@@ -279,6 +284,7 @@ func TestAPartThatCannotReadLeavesItsConditionUnderARefusalOfAnEarlierPass(t *te
 }
 
 func TestANewLeaderSaysWhyTheListenerTakesNoRouteOverARefusalOnRecord(t *testing.T) {
+	t.Parallel()
 	cp := ranked("t", "dev", 0, "shared", "api.x", "konnectivity.x", "tunnel.x")
 	cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionRoutesReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses TLSRoute dev-tunnel"}}
 	writes := (objectwrite.Writer{Memory: &objectwrite.Memory{}}).Pass(cp, false)
@@ -293,6 +299,7 @@ func TestANewLeaderSaysWhyTheListenerTakesNoRouteOverARefusalOnRecord(t *testing
 }
 
 func TestTheCacheGivesAWriteTheRoutesThatMayHoldItsHostnameAndNoOther(t *testing.T) {
+	t.Parallel()
 	route := func(name string, hostnames ...gatewayv1.Hostname) *gatewayv1.TLSRoute {
 		return &gatewayv1.TLSRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: name}, Spec: gatewayv1.TLSRouteSpec{Hostnames: hostnames}}
 	}

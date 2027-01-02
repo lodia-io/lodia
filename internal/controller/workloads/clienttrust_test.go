@@ -125,6 +125,7 @@ func countingPatches(patched *[]string) client.WithWatch {
 }
 
 func TestAReductionOfTheClientCABundlesTrustRollsTheAPIServerAlone(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	issued := bundleReduction(t, cp)
 	if got, reported := restartTimesOf(t, cp), reportedReduction(t, cp); got != withTheOthers(t, cp, issued) || reported != issued {
@@ -153,6 +154,7 @@ func TestAReductionOfTheClientCABundlesTrustRollsTheAPIServerAlone(t *testing.T)
 }
 
 func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseFileIsRefused(t *testing.T) {
+	t.Parallel()
 	cp := withARefusedFile(t)
 	stampBundle(t, cp, firstReduction)
 	eventuallyReduces(t, cp, firstReduction)
@@ -164,6 +166,7 @@ func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseFileIsRefused(t
 }
 
 func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseOwnWriteIsRefused(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	issued := bundleReduction(t, cp)
 	pause(t, cp)
@@ -183,6 +186,7 @@ func TestAReductionOfTheClientCABundlesTrustRollsAnAPIServerWhoseOwnWriteIsRefus
 }
 
 func TestTheReportWaitsForTheLastPodOfAnOlderTemplateAndNamesOneThatDoesNotEnd(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	issued := bundleReduction(t, cp)
 	stampBundle(t, cp, firstReduction)
@@ -212,6 +216,7 @@ func TestTheReportWaitsForTheLastPodOfAnOlderTemplateAndNamesOneThatDoesNotEnd(t
 }
 
 func TestABundleStampedEarlierTakesNoRestartTimeBack(t *testing.T) {
+	t.Parallel()
 	cp := reducedOnce(t)
 	stampBundle(t, cp, "2026-12-09T09:00:00Z")
 	reconcileNow(t, cp)
@@ -224,6 +229,7 @@ func TestABundleStampedEarlierTakesNoRestartTimeBack(t *testing.T) {
 }
 
 func TestABundleGoneOrWithoutAStampRollsTheAPIServerPastTheTimeOfAClockAhead(t *testing.T) {
+	t.Parallel()
 	cp := reducedOnce(t)
 	ahead := time.Hour
 	for name, change := range map[string]func(){
@@ -244,6 +250,7 @@ func TestABundleGoneOrWithoutAStampRollsTheAPIServerPastTheTimeOfAClockAhead(t *
 }
 
 func TestDuringARollTheTemplateTakesTheLaterOfItsTimeAndTheBundles(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		change func(*testing.T, *lodiav1alpha1.ControlPlane)
 		want   string
@@ -270,6 +277,7 @@ func TestDuringARollTheTemplateTakesTheLaterOfItsTimeAndTheBundles(t *testing.T)
 }
 
 func TestADeploymentGoneRendersFromTheBundlesTimeAlone(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
 		"a bundle stamped before the last template": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { stampBundle(t, cp, secondReduction) },
 		"a bundle gone": takeBundle,
@@ -292,6 +300,7 @@ func TestADeploymentGoneRendersFromTheBundlesTimeAlone(t *testing.T) {
 }
 
 func TestAHeldTenantWhoseTargetTheRevisionDoesNotRunIsNotPatched(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	setTargetVersion(t, cp, "v1.34.1")
@@ -312,6 +321,7 @@ func TestAHeldTenantWhoseTargetTheRevisionDoesNotRunIsNotPatched(t *testing.T) {
 }
 
 func TestAHeldTenantRestoredOnceRollsForAReduction(t *testing.T) {
+	t.Parallel()
 	cp := running(t)
 	pause(t, cp)
 	for _, component := range componentNames {
@@ -343,6 +353,7 @@ func TestAHeldTenantRestoredOnceRollsForAReduction(t *testing.T) {
 }
 
 func TestAFailedWriteOfTheRollIsMadeByTheNextPass(t *testing.T) {
+	t.Parallel()
 	lost := errors.New("the API server did not answer")
 	for name, c := range map[string]struct {
 		rev   string
