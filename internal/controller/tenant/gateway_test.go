@@ -81,6 +81,7 @@ func gatewayTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane,
 }
 
 func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := gatewayTenant(t, "tenant-gateway-objects")
 	testenv.Eventually(t, func() error {
@@ -225,6 +226,7 @@ func TestABlockingDialCostsThePassItsTimeoutAndThePassReports(t *testing.T) {
 }
 
 func TestAPassThatWaitsForTheAPIServerOrHasNothingToDoDialsNoTenant(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-dials-nothing", gatewayMode)
 	publishGateway(t, cp)
@@ -270,6 +272,7 @@ func inTenant(t *testing.T, admin *tenantClient) map[string]map[string]any {
 }
 
 func TestASecretTenantCannotUseIsReportedAndNothingIsWritten(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-missing-secret")
 	applied(t, cp)
@@ -783,6 +786,7 @@ func (c *countingSecrets) Get(ctx context.Context, key client.ObjectKey, obj cli
 }
 
 func TestACopyOfASecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLive(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-copy-lags", gatewayMode)
 	publishGateway(t, cp)
 	writeCertificates(t, gatewayIssuer(), cp)
@@ -828,6 +832,7 @@ func (c goneControlPlane) Get(ctx context.Context, key client.ObjectKey, obj cli
 }
 
 func TestAControlPlaneThatIsGoneLeavesNoClientAndNoConnectionOfTenant(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-forgotten", gatewayMode)
 	publishGateway(t, cp)
 	writeCertificates(t, gatewayIssuer(), cp)

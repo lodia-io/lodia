@@ -20,6 +20,7 @@ import (
 )
 
 func TestEveryKindOfTheRenderIsInTheTableAtTheVersionItIsRenderedAt(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob(filepath.Join("testdata", "render", "*.yaml"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("the goldens of the render: %v, %v", files, err)
@@ -61,6 +62,7 @@ func TestEveryKindOfTheRenderIsInTheTableAtTheVersionItIsRenderedAt(t *testing.T
 }
 
 func TestAnEntryAtAnotherVersionIsAddressedAtTheTables(t *testing.T) {
+	t.Parallel()
 	api := standingIn(t, http.NotFoundHandler())
 	for _, version := range []string{"v1", "v1beta1", "v1alpha1", "v2"} {
 		request, ok := addressed(api.client.Get(), entry{Group: "rbac.authorization.k8s.io", Version: version, Kind: "ClusterRole", Name: "left-the-render"})

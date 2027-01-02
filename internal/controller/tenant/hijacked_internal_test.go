@@ -70,6 +70,7 @@ var (
 )
 
 func TestAWorkloadAnswerPastTheBoundIsNotReadWhole(t *testing.T) {
+	t.Parallel()
 	var sent atomic.Int64
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -95,6 +96,7 @@ func TestAWorkloadAnswerPastTheBoundIsNotReadWhole(t *testing.T) {
 }
 
 func TestAnObjectWithMoreFieldManagersThanTheMessageKeepsIsAnotherOwnersUnlessLodiaAppliedIt(t *testing.T) {
+	t.Parallel()
 	managers := func(lodiaLast bool) []byte {
 		var entries []string
 		for i := 25; i > 0; i-- {
@@ -123,6 +125,7 @@ func TestAnObjectWithMoreFieldManagersThanTheMessageKeepsIsAnotherOwnersUnlessLo
 }
 
 func TestAManagedFieldsOfAHundredThousandEntriesKeepTenNames(t *testing.T) {
+	t.Parallel()
 	var entries strings.Builder
 	const count = 100000
 	for i := range count {
@@ -189,6 +192,7 @@ func TestWhatAnObjectIsReadIntoIsWhatTenantKeepsAndNothingElse(t *testing.T) {
 }
 
 func TestAnInventoryPastItsBoundIsOneThatCannotBeRead(t *testing.T) {
+	t.Parallel()
 	inventoryOfSize := func(n int) []byte {
 		entries := make([]entry, n)
 		for i := range entries {
@@ -226,6 +230,7 @@ func TestAnInventoryPastItsBoundIsOneThatCannotBeRead(t *testing.T) {
 }
 
 func TestAnInventoryEntryPastTheBoundOfANameCannotBeRead(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{strings.Repeat("n", 254), strings.Repeat("é", 2049)} {
 		text, err := json.Marshal([]entry{{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: name}})
 		if err != nil {
@@ -242,6 +247,7 @@ func TestAnInventoryEntryPastTheBoundOfANameCannotBeRead(t *testing.T) {
 }
 
 func TestAnApplyIsServerSideByPathAsLodiasFieldManagerAndForces(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var seen []*http.Request
 	var bodies [][]byte
@@ -277,6 +283,7 @@ func TestAnApplyIsServerSideByPathAsLodiasFieldManagerAndForces(t *testing.T) {
 }
 
 func TestADeleteIsConditionalOnWhatWasReadAndLeavesTheDependentsToTheBackground(t *testing.T) {
+	t.Parallel()
 	var got *http.Request
 	var body []byte
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -303,6 +310,7 @@ func TestADeleteIsConditionalOnWhatWasReadAndLeavesTheDependentsToTheBackground(
 }
 
 func TestAKindOutsideTheTableIsNeverSentAndAnEntryOfAnotherScopeIsNone(t *testing.T) {
+	t.Parallel()
 	var sent atomic.Int32
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		sent.Add(1)
@@ -341,6 +349,7 @@ func TestAnInventoryOfManySmallEntriesIsCountedAndNotDecodedWhole(t *testing.T) 
 }
 
 func TestAnUpdateUnderLodiasManagerNameIsNotLodiasApply(t *testing.T) {
+	t.Parallel()
 	for operation, want := range map[string]bool{"Apply": true, "Update": false} {
 		o, err := tenantclient.Decode([]byte(`{"metadata":{"uid":"7a3c","managedFields":[{"manager":"`+FieldManager+`","operation":"`+operation+`"}]}}`), nil, objectOf("ConfigMap", nil))
 		if err != nil {
@@ -353,6 +362,7 @@ func TestAnUpdateUnderLodiasManagerNameIsNotLodiasApply(t *testing.T) {
 }
 
 func TestTenantsClientHasOneConnectionAndItsHandshakeEndsWithinTheTimeOfARead(t *testing.T) {
+	t.Parallel()
 	r := &Reconciler{}
 	api, err := r.reach(types.NamespacedName{Namespace: "team-a", Name: "dev"}, kubeconfigFor(t, "https://dev-kube-apiserver.team-a.svc:443"))
 	if err != nil {

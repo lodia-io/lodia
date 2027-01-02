@@ -99,6 +99,7 @@ func settled(t *testing.T, cp *lodiav1alpha1.ControlPlane, admin *tenantClient, 
 }
 
 func TestTheAddonsFollowTheOldestComponentThroughAMinorUpgrade(t *testing.T) {
+	t.Parallel()
 	cp, admin := servedTenant(t, "tenant-oldest")
 	setTargetVersion(t, cp, "v1.37.8")
 	eventuallyAddonsAt(t, cp, admin, "v1.37.8", "v1.14.6")
@@ -140,6 +141,7 @@ func TestTheAddonsFollowTheOldestComponentThroughAMinorUpgrade(t *testing.T) {
 }
 
 func TestAVersionOutsideTheTableWaitsOnBothConditions(t *testing.T) {
+	t.Parallel()
 	cp, admin := servedTenant(t, "tenant-outside")
 	setComponents(t, cp, running("v1.37.8"), running("v1.37.8"), running("v1.37.8"))
 	eventuallyAddonsAt(t, cp, admin, "v1.37.8", "v1.14.6")
@@ -168,6 +170,7 @@ func TestAVersionOutsideTheTableWaitsOnBothConditions(t *testing.T) {
 }
 
 func TestARestoredControlPlaneWithItsControllerManagerAtZeroStillGetsItsAddons(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-restored-zero", func(cp *lodiav1alpha1.ControlPlane) {
 		cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-backup"}}
 	})

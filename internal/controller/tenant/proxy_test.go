@@ -50,6 +50,7 @@ func mountsTheCAAndTheSocketAlone(spec corev1.PodSpec) bool {
 }
 
 func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		namespace string
 		mode      func(*lodiav1alpha1.ControlPlane)
@@ -58,6 +59,7 @@ func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *
 		{"tenant-proxy-no-host", noHostMode},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			cp := controlPlane(t, c.namespace, c.mode)
 			publishNameHost(t, cp)
@@ -126,6 +128,7 @@ func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *
 }
 
 func TestATunnelsProxyLeftInTheTenantBecomesThePlainProxy(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := gatewayTenant(t, "tenant-proxy-leftover")
 	testenv.Eventually(t, func() error {

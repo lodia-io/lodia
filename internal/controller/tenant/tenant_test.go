@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -119,6 +120,9 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	env := testenv.Start(testenv.Options{})
+	if err := flag.Set("test.parallel", "16"); err != nil {
+		env.Fatal("tests at once", err)
+	}
 	k8s, scheme = env.Client, env.Scheme
 	mgr := env.Manager(env.AsController("tenant"), false, operator.DiscoveryConfig{})
 	recorded, err := testenv.Records(mgr, operator.Served{})
@@ -138,7 +142,7 @@ func TestMain(m *testing.M) {
 		Revision:    revision,
 		Dial:        dial,
 	}
-	if err := r.SetupWithManager(mgr, 1); err != nil {
+	if err := r.SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
 	env.StartManager(mgr)
@@ -146,6 +150,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestTheFirstVisitWaitsForTheAPIServer(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-first-visit")
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer); err != nil {
@@ -159,6 +164,7 @@ func TestTheFirstVisitWaitsForTheAPIServer(t *testing.T) {
 }
 
 func TestTheConditionsStayAsTheyWereUntilTheAPIServerTakesUpAChange(t *testing.T) {
+	t.Parallel()
 	cp, admin := servedTenant(t, "tenant-change")
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
@@ -212,6 +218,7 @@ func TestTheConditionsStayAsTheyWereUntilTheAPIServerTakesUpAChange(t *testing.T
 }
 
 func TestOnlyAConditionAtTheGenerationWaits(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-one-waits")
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
@@ -241,6 +248,7 @@ func TestOnlyAConditionAtTheGenerationWaits(t *testing.T) {
 }
 
 func TestAWaitOnAStaleReadWritesNothingUntilTheCopyIsCurrent(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-stale")
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
@@ -293,6 +301,7 @@ func TestAWaitOnAStaleReadWritesNothingUntilTheCopyIsCurrent(t *testing.T) {
 }
 
 func TestAPassCancelledBeforeTheTenantAnswersWritesNothing(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-cancelled")
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
@@ -323,6 +332,7 @@ func TestAPassCancelledBeforeTheTenantAnswersWritesNothing(t *testing.T) {
 }
 
 func TestAnApplyTheTenantForbidsIsRefused(t *testing.T) {
+	t.Parallel()
 	cp, admin := servedTenant(t, "tenant-refused-apply")
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
@@ -352,6 +362,7 @@ func TestAnApplyTheTenantForbidsIsRefused(t *testing.T) {
 }
 
 func TestAnotherOwnersObjectStaysReportedBesideAWorkloadThatCannotBeRead(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-owners-rollout")
 	setCoreDNS(t, cp, false)
@@ -407,6 +418,7 @@ func TestAnotherOwnersObjectStaysReportedBesideAWorkloadThatCannotBeRead(t *test
 }
 
 func TestAnApplyOfTheAddonsWithoutAnAnswerKeepsWhatWasKnownOfThem(t *testing.T) {
+	t.Parallel()
 	for read, namespace := range map[string]string{"lodia-inventory": "tenant-unanswered-causes", "kube-root-ca.crt": "tenant-unanswered-root-ca"} {
 		cp, a, r := answeredTenant(t, namespace)
 		_, stamp := clusterBundle(t, cp)
@@ -436,6 +448,7 @@ func TestAnApplyOfTheAddonsWithoutAnAnswerKeepsWhatWasKnownOfThem(t *testing.T) 
 }
 
 func TestAPassTheTenantAnswersReplacesAStoredCause(t *testing.T) {
+	t.Parallel()
 	cp, admin := servedTenant(t, "tenant-answered-causes")
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
@@ -490,6 +503,7 @@ func (w shaped) Patch(ctx context.Context, obj client.Object, patch client.Patch
 }
 
 func TestTheTenantGetsItsObjects(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-objects")
 	publish(t, cp)
@@ -647,6 +661,7 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 }
 
 func TestAViewerReadsTheTenantAndChangesNothing(t *testing.T) {
+	t.Parallel()
 	cp, admin := servedTenant(t, "tenant-viewer")
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
@@ -704,6 +719,7 @@ func setInventory(t *testing.T, c client.Client, objects string) {
 }
 
 func TestAHeldControllerManagerLeavesTheAddonsToTheRelease(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-restored", func(cp *lodiav1alpha1.ControlPlane) {
 		cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-backup"}}
 	})
@@ -740,6 +756,7 @@ func TestAHeldControllerManagerLeavesTheAddonsToTheRelease(t *testing.T) {
 }
 
 func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-refused")
 	publish(t, cp)
@@ -816,6 +833,7 @@ func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 }
 
 func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-refused-update")
 	testenv.Eventually(t, func() error {
@@ -851,6 +869,7 @@ func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 }
 
 func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
+	t.Parallel()
 	coreDNS := []string{"ConfigMap kube-system/coredns", "Deployment kube-system/coredns", "ServiceAccount kube-system/coredns", "ClusterRole system:coredns"}
 	for _, c := range []struct {
 		name, refused string
@@ -867,6 +886,7 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			cp, admin := servedTenant(t, "tenant-refused-prune-"+strings.ReplaceAll(c.name, " ", "-"))
 			testenv.Eventually(t, func() error {
@@ -912,6 +932,7 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 }
 
 func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		hook    func(*testing.T) testenv.Hook
 		refused string
@@ -920,6 +941,7 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 		"denies with 500":  {func(t *testing.T) testenv.Hook { return testenv.Denying(t, http.StatusInternalServerError) }, webhookDenial},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			cp, admin := servedTenant(t, "tenant-webhook-"+strings.ReplaceAll(name, " ", "-"))
 			testenv.Eventually(t, func() error {
 				return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
@@ -960,6 +982,7 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 }
 
 func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-refused-rollout")
 	testenv.Eventually(t, func() error {
@@ -1015,6 +1038,7 @@ func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 }
 
 func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-unanswered")
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
@@ -1047,6 +1071,7 @@ func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
 }
 
 func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-unanswered-generation")
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
@@ -1077,6 +1102,7 @@ func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing
 }
 
 func TestATenantThatNeverAnsweredWaitsForAccess(t *testing.T) {
+	t.Parallel()
 	r, cp, _ := bindingOf(t, "tenant-never-answered")
 	applyStatus(t, cp, tenant.FieldManager, map[string]any{})
 	r.Dial = unreachable
@@ -1089,6 +1115,7 @@ func TestATenantThatNeverAnsweredWaitsForAccess(t *testing.T) {
 }
 
 func TestASecretAnotherOwnerKeepsIsNotUsed(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-predecessor")
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
@@ -1129,6 +1156,7 @@ func TestASecretAnotherOwnerKeepsIsNotUsed(t *testing.T) {
 }
 
 func TestThePruneDeletesOnlyWhatLodiaApplied(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-prune")
 	testenv.Eventually(t, func() error {
@@ -1187,6 +1215,7 @@ func TestThePruneDeletesOnlyWhatLodiaApplied(t *testing.T) {
 }
 
 func TestAnotherOwnersObjectsAreNeitherAdoptedNorPruned(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-owners-dns")
 	setCoreDNS(t, cp, false)
@@ -1250,6 +1279,7 @@ func TestAnotherOwnersObjectsAreNeitherAdoptedNorPruned(t *testing.T) {
 }
 
 func TestAnInventoryReadTheTenantRefusesIsReported(t *testing.T) {
+	t.Parallel()
 	cp, admin := servedTenant(t, "tenant-refuses-inventory")
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
@@ -1381,7 +1411,7 @@ func startTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) *tenantClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &envtest.Environment{UseExistingCluster: new(false)}
+	env := &envtest.Environment{UseExistingCluster: new(false), ControlPlaneStartTimeout: time.Minute}
 	api := env.ControlPlane.GetAPIServer()
 	api.Authn = &tenantAuthn{api: api, clientCA: clientCA, clusterCA: secrets["dev-ca-bundle"].Data["ca.crt"], bundle: file("dev-client-ca", "ca.crt")}
 	saKey := file("dev-sa-keys", "signing.key")

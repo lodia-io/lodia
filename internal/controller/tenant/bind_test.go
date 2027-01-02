@@ -227,6 +227,7 @@ func TestTheBindThroughTheBootstrapEndsWithinTwentySeconds(t *testing.T) {
 }
 
 func TestTheBindThroughTheBootstrapAppliesAsLodiaTenantForcingAndClosesItsConnection(t *testing.T) {
+	t.Parallel()
 	r, cp, request := bindingOf(t, "tenant-bind-bootstrap")
 	before, err := certs.NewCA("client-ca@1", time.Now().Add(-time.Hour), 24*time.Hour)
 	if err != nil {
