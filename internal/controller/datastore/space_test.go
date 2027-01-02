@@ -240,7 +240,7 @@ func TestAFullEtcdIsFreedWithoutAMemberThatIsDownAndAgainOnceItIsBack(t *testing
 		}
 	}
 	f.deleteAll(t)
-	down.Restart(testetcd.Config{QuotaBackendBytes: spaceQuota})
+	whileTheTenantWrites(t, f.client, func() { down.Restart(testetcd.Config{QuotaBackendBytes: spaceQuota}) })
 	alarm(t, etcdClient(t, down.ClientURL))
 	var small int64
 	testenv.Eventually(t, func() error {
@@ -253,6 +253,23 @@ func TestAFullEtcdIsFreedWithoutAMemberThatIsDownAndAgainOnceItIsBack(t *testing
 	if size := dbSize(t, f.client, cluster.Members[0].ClientURL); size < small {
 		t.Errorf("a member far from its quota went from %d to %d bytes, want no second defragmentation", small, size)
 	}
+}
+
+func whileTheTenantWrites(t *testing.T, c *clientv3.Client, do func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var writes sync.WaitGroup
+	writes.Go(func() {
+		for ctx.Err() == nil {
+			if _, err := c.Put(ctx, "/registry/leases/one", "held"); err != nil && ctx.Err() == nil {
+				t.Error(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	defer writes.Wait()
+	defer cancel()
+	do()
 }
 
 type listed struct {
