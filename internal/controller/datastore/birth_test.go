@@ -22,7 +22,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -127,6 +129,29 @@ func TestAFirstPassThatBreaksOffAtAWriteIsFinishedByTheNextWithTheSameBirth(t *t
 				}
 			})
 		}
+	}
+}
+
+func TestATenantWhoseEtcdAndClaimAPersonDeletesUnderAPauseBeginsEmptyAgain(t *testing.T) {
+	t.Parallel()
+	ns, r := unborn(t)
+	mustPass(t, r, ns, "dev")
+	serve(t, ns, "dev")
+	mustPass(t, r, ns, "dev")
+	before, claim := getEtcd(t, ns, "dev"), contract.EtcdClaimName("dev", 0)
+	setPaused(t, ns, "dev", true)
+	if err := errors.Join(k8s.Delete(t.Context(), before), k8s.Delete(t.Context(), getClaim(t, ns, claim))); err != nil {
+		t.Fatal(err)
+	}
+	mustPass(t, r, ns, "dev")
+	if err := etcdtest.Collect(t.Context(), k8s, ns, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	removeClaim(t, ns, claim)
+	setPaused(t, ns, "dev", false)
+	mustPass(t, r, ns, "dev")
+	if etcd := bornEmpty(t, ns); etcd.UID == before.UID {
+		t.Errorf("the StatefulSet has the UID %s of the one that was deleted", etcd.UID)
 	}
 }
 

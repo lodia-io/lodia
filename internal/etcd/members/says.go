@@ -163,7 +163,7 @@ func waits(r *reading, records etcd.Records) string {
 	case records.Born != nil:
 		return lost(claim, *records.Born)
 	default:
-		return fmt.Sprintf("%s holds no data, and %s was created while the claim was there, so no etcd cluster begins: a person has to put the data back", claim, set)
+		return fmt.Sprintf("%s holds no data, and %s was created while the claim was there, so no etcd cluster begins: put the data back, or, to begin empty, pause the ControlPlane, delete the StatefulSet and its claims, and end the pause once the claims are gone", claim, set)
 	}
 }
 

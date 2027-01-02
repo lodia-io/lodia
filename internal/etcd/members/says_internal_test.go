@@ -110,7 +110,7 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"a state of a newer helper", member(formed, page("Mended", "")), `Pod dev-etcd-0 says "Mended", which this version of the operator does not know: its helper is newer, and a newer operator is awaited`},
 		{"a birth", member(start("", first), page(etcdpage.StateNoData, "")), "Pod dev-etcd-0 begins a new etcd cluster"},
 		{"the data of the cluster on record is gone", member(formed, page(etcdpage.StateNoData, "")), "PersistentVolumeClaim data-dev-etcd-0 holds no data of the etcd cluster 00000000000000a5, and Lodia begins no empty one in its place: a person has to put the data back"},
-		{"the data of a tenant without a birth is gone", member(noBirth, page(etcdpage.StateNoData, "")), "PersistentVolumeClaim data-dev-etcd-0 holds no data, and StatefulSet dev-etcd was created while the claim was there, so no etcd cluster begins: a person has to put the data back"},
+		{"the data of a tenant without a birth is gone", member(noBirth, page(etcdpage.StateNoData, "")), "PersistentVolumeClaim data-dev-etcd-0 holds no data, and StatefulSet dev-etcd was created while the claim was there, so no etcd cluster begins: put the data back, or, to begin empty, pause the ControlPlane, delete the StatefulSet and its claims, and end the pause once the claims are gone"},
 	} {
 		if got := waits(c.read, c.read.records); got != c.want {
 			t.Errorf("%s: it waits for %q, want %q", c.name, got, c.want)
