@@ -30,8 +30,9 @@ const (
 // nowhere is a size that no object has.
 const nowhere = -1
 
-// saves lists what the agent knows of a cluster's directory: a save whose Put failed is none to it, whatever the store holds under its name.
-// It forgets such a name once the store lists none, or the whole of a save whose last answer alone was lost.
+// saves lists a cluster's directory without the saves whose Put failed.
+// One whose last answer alone was lost counts once the store lists all of it.
+// Its name is then forgotten, and so is each that the store does not list.
 func (a *Agent) saves(ctx context.Context, b *bucket, cluster etcdpage.ID) ([]objectstore.Save, map[string]int64, error) {
 	saves, sizes, err := b.saves(ctx, cluster)
 	if err != nil {

@@ -156,8 +156,8 @@ func steady(err error, key string) error {
 }
 
 // newest is the revision of the cluster's newest save, and whether etcd's differs from it.
-// The directory is read again where etcd is behind it, since a person may have taken the newer saves away, and after a save that failed.
-// So a store that lists nothing is asked for no other save, and the names of those that failed stay few.
+// The directory is read again where etcd is behind it, since a person may have taken the newer saves away, and after a save whose Put failed.
+// Until a store then lists, it gets no other save: none would count, uploads that nobody sees would fill it, and their names pile up in unmade.
 func (a *Agent) newest(ctx context.Context, b *bucket, v view, at stand) (revision int64, moved bool, err error) {
 	known := func() (int64, bool) {
 		a.mu.Lock()
