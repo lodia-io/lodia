@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,7 +26,8 @@ func Run(m *testing.M) int {
 	}
 	defer func() { _ = os.RemoveAll(home) }()
 	for _, env := range os.Environ() {
-		if name, _, _ := strings.Cut(env, "="); strings.HasPrefix(name, "AWS_") {
+		name, _, _ := strings.Cut(env, "=")
+		if slices.ContainsFunc([]string{"AWS_", "GOOGLE_", "GCE_", "STORAGE_EMULATOR_HOST"}, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			if err := os.Unsetenv(name); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 1
@@ -43,6 +45,7 @@ func Run(m *testing.M) int {
 		"AWS_CONFIG_FILE":                   filepath.Join(home, "no-config"),
 		"AWS_SHARED_CREDENTIALS_FILE":       filepath.Join(home, "no-credentials"),
 		"AWS_EC2_METADATA_SERVICE_ENDPOINT": metadata.URL,
+		"GCE_METADATA_HOST":                 strings.TrimPrefix(metadata.URL, "http://"),
 	} {
 		if err := os.Setenv(name, value); err != nil {
 			fmt.Fprintln(os.Stderr, err)

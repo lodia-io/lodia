@@ -12,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -46,17 +45,23 @@ const (
 
 type clock struct {
 	gone, skew atomic.Int64
+	stands     atomic.Pointer[time.Time]
 }
 
 func (c *clock) now() time.Time { return time.Now().Add(time.Duration(c.gone.Load())) }
 
 func (c *clock) wall() time.Time {
+	if at := c.stands.Load(); at != nil {
+		return *at
+	}
 	return time.Now().UTC().Round(0).Add(time.Duration(c.gone.Load() + c.skew.Load()))
 }
 
 func (c *clock) pass(d time.Duration) { c.gone.Add(int64(d)) }
 
 func (c *clock) put(ahead time.Duration) { c.skew.Store(int64(ahead)) }
+
+func (c *clock) standAt(at time.Time) { c.stands.Store(&at) }
 
 type logged struct {
 	mu   sync.Mutex
@@ -122,27 +127,13 @@ func configFor(t *testing.T, store *storetest.S3, member string, files *testetcd
 	volume := t.TempDir()
 	mount(t, volume, s3Files())
 	return Config{
-		Member: member, Files: Files{CA: files.CACert, Cert: files.Cert, Key: files.Key}, Page: "127.0.0.1:" + freePort(t), Pod: "pod-1",
+		Member: member, Files: Files{CA: files.CACert, Cert: files.Cert, Key: files.Key}, Page: "127.0.0.1:" + testetcd.Port(t, "127.0.0.1"), Pod: "pod-1",
 		Store: Store{
 			Class:     objectstore.Location{Provider: "S3", Endpoint: store.URL, Bucket: "saves", Prefix: "class"},
 			Namespace: namespaceUID, ControlPlane: controlPlaneUID, Credentials: volume,
 		},
 		Schedule: never, Keep: 2,
 	}
-}
-
-func freePort(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return port
 }
 
 func prepare(t *testing.T, cfg Config, store *storetest.S3, files *testetcd.TLS) *world {

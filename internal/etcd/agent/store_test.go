@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -70,13 +71,15 @@ func TestCredentialsThatAreNotThereAreNamedSo(t *testing.T) {
 }
 
 func TestAFailureOfTheStoreIsOneLineWithoutTheCredentials(t *testing.T) {
-	b, err := configFor(t, storetest.New(t, "saves"), "", &testetcd.TLS{}).Store.open()
+	store := storetest.New(t, "saves")
+	b, err := configFor(t, store, "", &testetcd.TLS{}).Store.open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := b.says(errors.New("the key " + accessKey + " does not\n\tsign with " + secretKey)).Error()
-	if want := "the key … does not sign with …"; got != want {
-		t.Errorf("the words are %q, want %q", got, want)
+	store.Next("ListObjectsV2", storetest.Fault{Status: http.StatusForbidden, Code: "SignatureDoesNotMatch", Says: "the key " + accessKey + " does not\n\tsign with " + secretKey})
+	_, _, err = b.saves(t.Context(), fakeCluster)
+	if want := "SignatureDoesNotMatch: the key … does not sign with …"; err == nil || err.Error() != want {
+		t.Errorf("the words are %v, want %q", err, want)
 	}
 }
 

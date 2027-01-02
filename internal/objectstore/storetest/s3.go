@@ -1,15 +1,14 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package storetest is an S3 store in memory, for the tests of internal/objectstore and of what calls it.
+// Package storetest has stores in memory, for the tests of internal/objectstore and of what calls it.
 // It imports no SDK, so that depguard lets every test have it.
 package storetest
 
 import (
 	"bufio"
 	"bytes"
-	"context"
-	"crypto/tls"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
@@ -18,14 +17,11 @@ import (
 	"hash/crc32"
 	"io"
 	"maps"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,7 +30,7 @@ import (
 // S3 is a store of one bucket.
 // A test sets its fields before the calls that they are for.
 type S3 struct {
-	*httptest.Server
+	front
 	Bucket     string
 	Versioning string
 	// Page is how many entries a page of a listing has.
@@ -63,13 +59,9 @@ type S3 struct {
 	// Block holds every GetBucketVersioning.
 	Block chan struct{}
 
-	mu       sync.Mutex
-	entries  []*Entry
-	uploads  []*Upload
-	nextID   int
-	faults   map[string][]Fault
-	requests []Request
-	closed   chan struct{}
+	entries []*Entry
+	uploads []*Upload
+	nextID  int
 }
 
 // Entry is one version of an object, or a delete marker.
@@ -105,32 +97,6 @@ type Canned struct {
 	Body   string
 }
 
-// Request is a call that reached the store, whatever became of it.
-type Request struct {
-	Operation, Method, Query, Key string
-	Header                        http.Header
-}
-
-// Fault is what befalls one call, and the zero Fault is nothing.
-type Fault struct {
-	// Answer has the fault befall the answer, after the store did what was asked, and not the request, before it does.
-	Answer bool
-	// Bytes of the request's body pass first, or of the answer's.
-	Bytes int
-	// Hold keeps the call until it is closed, or the store is, also when the client has gone: then the store goes on with what it was asked.
-	Hold <-chan struct{}
-	// Held is closed as the hold begins.
-	Held chan<- struct{}
-	// Delay is how long the call waits.
-	Delay time.Duration
-	// Cut closes the connection, and Status and Code are an answer in place of the store's.
-	Cut    bool
-	Status int
-	Code   string
-	// Rate is how many bytes of the two bodies pass in a second.
-	Rate int
-}
-
 const (
 	Namespace = "http://s3.amazonaws.com/doc/2006-03-01/"
 	// DeleteRequestID and DeleteHostID are the IDs of every answer to a DeleteObjects.
@@ -139,8 +105,6 @@ const (
 
 	// smallestPart is S3's own, for every part but the last.
 	smallestPart = 5 << 20
-	// pieces is how many in a second carry a body at a Rate, at the least.
-	pieces = 20
 )
 
 // New starts a store that closes with the test, and lets go of every call that it holds then.
@@ -156,24 +120,8 @@ func On(t testing.TB, bucket string, p *Pipes) *S3 {
 		Bucket: bucket, Page: 1000, Now: time.Now,
 		Failing: map[string]Failure{}, Canned: map[string]Canned{}, Replace: map[string]func(string) string{}, Declared: map[string]int{},
 		KeyErrors: map[string]string{}, Sticky: map[string]bool{},
-		faults: map[string][]Fault{}, closed: make(chan struct{}),
 	}
-	f.Server = Unstarted(f, p)
-	f.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
-		if secured, ok := c.(*tls.Conn); ok {
-			c = secured.NetConn()
-		}
-		if tcp, ok := c.(*net.TCPConn); ok {
-			// Else the system takes megabytes of a part in the store's place, and a slow store looks fast and then dead.
-			_ = tcp.SetReadBuffer(256 << 10)
-		}
-		return ctx
-	}
-	f.Start()
-	t.Cleanup(func() {
-		close(f.closed)
-		f.Close()
-	})
+	f.open(t, p, f, func(w http.ResponseWriter, _ string, status int, code, says string) { refuse(w, status, code, says) })
 	return f
 }
 
@@ -260,49 +208,6 @@ func (f *S3) latest(key string) *Entry {
 	return nil
 }
 
-// Next has the next calls of an operation meet a fault each, in turn.
-func (f *S3) Next(operation string, faults ...Fault) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.faults[operation] = append(f.faults[operation], faults...)
-}
-
-func (f *S3) Requests() []Request {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.requests)
-}
-
-// Operations are the names of the calls that reached the store, in their order.
-func (f *S3) Operations() []string {
-	var names []string
-	for _, request := range f.Requests() {
-		names = append(names, request.Operation)
-	}
-	return names
-}
-
-// Await returns once so many calls of an operation have reached the store.
-func (f *S3) Await(t testing.TB, operation string, calls int) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		reached := 0
-		for _, name := range f.Operations() {
-			if name == operation {
-				reached++
-			}
-		}
-		if reached >= calls {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d calls of %s reached the store in 10 s, want %d", reached, operation, calls)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
 // Calls are the method and the query of each request.
 func (f *S3) Calls() []string {
 	var calls []string
@@ -353,11 +258,6 @@ func (f *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.operation = operation(r.Method, key, c.query)
 
 	f.mu.Lock()
-	f.requests = append(f.requests, Request{Operation: c.operation, Method: r.Method, Query: r.URL.RawQuery, Key: key, Header: r.Header.Clone()})
-	var fault Fault
-	if queued := f.faults[c.operation]; len(queued) > 0 {
-		fault, f.faults[c.operation] = queued[0], queued[1:]
-	}
 	block := f.Block
 	for _, u := range f.uploads {
 		if u.Key == key && u.ID == c.query.Get("uploadId") {
@@ -365,101 +265,15 @@ func (f *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.mu.Unlock()
-	if c.operation == "GetBucketVersioning" && block != nil {
-		<-block
-	}
-
-	in := io.Reader(r.Body)
-	if fault.Rate > 0 {
-		in = &slow{Reader: in, rate: fault.Rate}
-	}
-	var body bytes.Buffer
-	var cut error
-	if !fault.Answer {
-		// A body that broke off says so once, and to who reads on it ends like a whole one
-		// (https://github.com/golang/go/blob/go1.27.5/src/net/http/transfer.go#L860-L887).
-		if _, cut = io.CopyN(&body, in, int64(fault.Bytes)); errors.Is(cut, io.EOF) {
-			cut = nil
+	f.serve(w, r, c.operation, key, func(answer http.ResponseWriter, body []byte) {
+		if c.operation == "GetBucketVersioning" && block != nil {
+			<-block
 		}
-		if f.befall(w, fault) {
-			return
-		}
-	}
-	if _, err := io.Copy(&body, in); err != nil || cut != nil {
-		Error(w, http.StatusBadRequest, "IncompleteBody")
-		return
-	}
-	c.body = body.Bytes()
-
-	answer := httptest.NewRecorder()
-	f.mu.Lock()
-	f.answer(answer, bucket, c)
-	f.mu.Unlock()
-
-	out := answer.Body.Bytes()
-	begin := func() {
-		maps.Copy(w.Header(), answer.Header())
-		w.WriteHeader(answer.Code)
-	}
-	if fault.Answer {
-		if first := min(fault.Bytes, len(out)); first > 0 {
-			begin()
-			begin = func() {}
-			send(w, out[:first], fault.Rate)
-			_ = http.NewResponseController(w).Flush()
-			out = out[first:]
-		}
-		if f.befall(w, fault) {
-			return
-		}
-	}
-	begin()
-	send(w, out, fault.Rate)
-}
-
-// befall says whether the fault took the place of what is left of the call.
-func (f *S3) befall(w http.ResponseWriter, fault Fault) bool {
-	if fault.Hold != nil {
-		if fault.Held != nil {
-			close(fault.Held)
-		}
-		select {
-		case <-fault.Hold:
-		case <-f.closed:
-			return true
-		}
-	}
-	time.Sleep(fault.Delay)
-	if fault.Cut {
-		panic(http.ErrAbortHandler)
-	}
-	if fault.Status != 0 {
-		Error(w, fault.Status, fault.Code)
-	}
-	return fault.Status != 0
-}
-
-type slow struct {
-	io.Reader
-	rate int
-}
-
-func (s *slow) Read(p []byte) (int, error) {
-	n, err := s.Reader.Read(p[:min(len(p), max(1, s.rate/pieces))])
-	time.Sleep(time.Duration(n) * time.Second / time.Duration(s.rate))
-	return n, err
-}
-
-func send(w http.ResponseWriter, body []byte, rate int) {
-	if rate <= 0 {
-		_, _ = w.Write(body)
-		return
-	}
-	for piece := range slices.Chunk(body, max(1, rate/pieces)) {
-		time.Sleep(time.Second / pieces)
-		_, _ = w.Write(piece)
-		_ = http.NewResponseController(w).Flush()
-	}
+		c.body = body
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.answer(answer, bucket, c)
+	})
 }
 
 func (f *S3) answer(w http.ResponseWriter, bucket string, c *call) {
@@ -566,11 +380,13 @@ func (f *S3) replyList(w http.ResponseWriter, operation, body string) {
 var answers atomic.Int64
 
 // Error answers as S3 does.
-func Error(w http.ResponseWriter, status int, code string) {
+func Error(w http.ResponseWriter, status int, code string) { refuse(w, status, code, "") }
+
+func refuse(w http.ResponseWriter, status int, code, says string) {
 	Identify(w)
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>the fake store answers %s</Message></Error>`, code, code)
+	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message></Error>`, Escaped(code), Escaped(cmp.Or(says, "the fake store answers "+code)))
 }
 
 // Identify gives an answer IDs of its own.

@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"maps"
 	"path"
 	"slices"
 	"time"
@@ -26,12 +27,33 @@ const (
 	gone = time.Minute
 )
 
+// nowhere is a size that no object has.
+const nowhere = -1
+
+// saves lists a cluster's directory without the saves whose Put failed.
+// One whose last answer alone was lost counts once the store lists all of it.
+// Its name is then forgotten, and so is each that the store does not list.
+func (a *Agent) saves(ctx context.Context, b *bucket, cluster etcdpage.ID) ([]objectstore.Save, map[string]int64, error) {
+	saves, sizes, err := b.saves(ctx, cluster)
+	if err != nil {
+		return nil, nil, err
+	}
+	maps.DeleteFunc(a.unmade, func(key string, whole int64) bool {
+		held, listed := sizes[key]
+		return !listed || held == whole
+	})
+	return slices.DeleteFunc(saves, func(s objectstore.Save) bool {
+		_, failed := a.unmade[s.Key()]
+		return failed
+	}), sizes, nil
+}
+
 func (a *Agent) list(ctx context.Context, v view) error {
 	b, err := a.cfg.Store.open()
 	if err != nil {
 		return err
 	}
-	saves, _, err := b.saves(ctx, v.cluster)
+	saves, _, err := a.saves(ctx, b, v.cluster)
 	if err != nil {
 		return err
 	}
@@ -81,7 +103,7 @@ func (a *Agent) retain(ctx context.Context, v view) error {
 	if err != nil {
 		return err
 	}
-	saves, _, err := b.saves(ctx, v.cluster)
+	saves, _, err := a.saves(ctx, b, v.cluster)
 	if err != nil {
 		return err
 	}
@@ -97,7 +119,7 @@ func (a *Agent) retain(ctx context.Context, v view) error {
 		if err := b.DeleteSave(ctx, saves[i]); err != nil {
 			left = append(left, saves[i])
 			if refused == nil || !answered(err) {
-				refused = &worded{words: "the save " + saves[i].Key() + " was not deleted: " + b.says(err).Error(), cause: err}
+				refused = &worded{words: "the save " + saves[i].Key() + " was not deleted: " + storeSays(err).Error(), cause: err}
 			}
 			continue
 		}
@@ -156,7 +178,7 @@ func (a *Agent) sweep(ctx context.Context) error {
 		}
 		unfinished, err := b.Unfinished(ctx, directory)
 		if err != nil {
-			return b.says(err)
+			return storeSays(err)
 		}
 		uploads, listed = append(uploads, unfinished...), append(listed, directory)
 	}
@@ -190,7 +212,7 @@ func (a *Agent) endAbandoned(ctx context.Context, cluster etcdpage.ID) error {
 	}
 	uploads, err := b.Unfinished(ctx, saveDirectory(cluster))
 	if err != nil {
-		return b.says(err)
+		return storeSays(err)
 	}
 	now := a.wall()
 	for _, upload := range uploads {
@@ -206,7 +228,7 @@ func (a *Agent) endAbandoned(ctx context.Context, cluster etcdpage.ID) error {
 
 func (a *Agent) endUpload(ctx context.Context, b *bucket, upload objectstore.Upload) error {
 	if err := b.End(ctx, upload); err != nil {
-		return says("an upload that broke off was not ended: " + b.says(err).Error())
+		return says("an upload that broke off was not ended: " + storeSays(err).Error())
 	}
 	a.log.InfoContext(ctx, "ended an upload that broke off", "object", upload.Key)
 	return nil

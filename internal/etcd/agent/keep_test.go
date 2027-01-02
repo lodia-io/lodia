@@ -280,3 +280,94 @@ func TestAnObjectThatArrivedLateIsASaveByTheListing(t *testing.T) {
 		t.Errorf("the store has %s", got)
 	}
 }
+
+func TestASaveWhosePutFailedCountsOnlyWhereTheStoreHasAllThatWasSent(t *testing.T) {
+	const bytesThere = 1
+	now := time.Now()
+	good, failed := key(fakeCluster, 7, now, objectstore.CauseFirst), key(fakeCluster, 8, now, objectstore.CausePeriod)
+	for _, c := range []struct {
+		name   string
+		whole  int64
+		there  bool
+		want   []string
+		forget bool
+	}{
+		{"all that was sent", bytesThere, true, []string{good, failed}, true},
+		{"another size than was sent", bytesThere + 1, true, []string{good}, false},
+		{"an object after a failure without a doubt", nowhere, true, []string{good}, false},
+		{"nothing", bytesThere, false, []string{good}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, _ := beside(t, nil)
+			w.put(good)
+			if c.there {
+				w.put(failed)
+			}
+			w.unmade[failed] = c.whole
+			b, err := w.cfg.Store.open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			saves, _, err := w.saves(t.Context(), b, fakeCluster)
+			var got []string
+			for _, save := range saves {
+				got = append(got, save.Key())
+			}
+			if err != nil || !slices.Equal(got, c.want) {
+				t.Errorf("the saves are %q, %v; want %q", got, err, c.want)
+			}
+			if _, kept := w.unmade[failed]; kept == c.forget {
+				t.Errorf("the name of the failed one is kept: %t, want %t", kept, !c.forget)
+			}
+		})
+	}
+}
+
+func TestTheRetentionDeletesASaveThoughTheNextOneOfItsSecondFailed(t *testing.T) {
+	w, _ := beside(t, nil)
+	second := time.Now().UTC().Truncate(time.Second)
+	w.clock.standAt(second)
+	w.start()
+	w.asked("save-0")
+	w.store.Next("UploadPart", storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
+	w.ask("save-1")
+	time.Sleep(200 * time.Millisecond)
+	w.clock.standAt(second.Add(time.Second))
+	w.await("the next save failed", func(p etcdpage.Saves) bool { return p.Asked["save-1"].Failed != nil })
+	w.clock.pass(time.Minute)
+	next := w.await("the next save is done", func(p etcdpage.Saves) bool { return p.Asked["save-1"].Done != nil }).Asked["save-1"].Done.Object
+	var want []string
+	for i := range 3 {
+		w.clock.standAt(second.Add(time.Duration(i+2) * time.Second))
+		id := fmt.Sprintf("save-%d", i+2)
+		want = append(want, w.asked(id).Asked[id].Done.Object)
+	}
+	w.await("the retention went through", func(etcdpage.Saves) bool { return !slices.Contains(w.objects(), next) })
+	w.stop()
+	if got := w.objects(); !slices.Equal(got, want) {
+		t.Errorf("the store keeps %q, want the three newest, %q", got, want)
+	}
+}
+
+func TestTheNamesOfFailedSavesStayFewHoweverLongEachSaveFails(t *testing.T) {
+	refuse := storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}
+	for name, lists := range map[string]bool{"while the store lists its saves": true, "while the store lists nothing": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := beside(t, nil)
+			w.store.Failing["CreateMultipartUpload"] = storetest.Failure{Status: refuse.Status, Code: refuse.Code}
+			if !lists {
+				w.store.Next("ListObjectsV2", append(make([]storetest.Fault, 2), slices.Repeat([]storetest.Fault{refuse}, 100)...)...)
+			}
+			w.start()
+			for tries := range 6 {
+				w.await("the save failed once more", func(p etcdpage.Saves) bool { return p.Failed.Save != nil && p.Failed.Save.Count > tries })
+				w.clock.pass(time.Minute)
+			}
+			w.stop()
+			if n := len(w.unmade); n > 1 {
+				t.Errorf("after six saves that failed the agent holds %d names, want one at the most", n)
+			}
+		})
+	}
+}

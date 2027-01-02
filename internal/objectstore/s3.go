@@ -33,8 +33,8 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
-// S3Credentials are read as etcd-backup-restore v0.46.0 reads them (pkg/snapstore/s3_snapstore.go#L50-L65, #L106-L139, #L273-L366, pkg/snapstore/utils.go#L221-L235).
-type S3Credentials struct {
+// s3Credentials are read as etcd-backup-restore v0.46.0 reads them (pkg/snapstore/s3_snapstore.go#L50-L65, #L106-L139, #L273-L366, pkg/snapstore/utils.go#L221-L235).
+type s3Credentials struct {
 	AccessKeyID                string  `json:"accessKeyID"`
 	SecretAccessKey            string  `json:"secretAccessKey"`
 	Region                     *string `json:"region"`
@@ -49,10 +49,10 @@ type S3Credentials struct {
 // hostLabel is what a region has to be, since the SDK puts it into a host name.
 var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
-// ReadJSON reads the file under key into fields.
+// readJSON reads the file under key into fields.
 // The decoder's own error quotes the file, so this one names only a field whose type is wrong.
 // No value can stand there, since the decoder passes over every name that fields lacks.
-func ReadJSON(credentials Credentials, key string, fields any) error {
+func readJSON(credentials Credentials, key string, fields any) error {
 	err := json.Unmarshal(credentials[key], fields)
 	if err == nil {
 		return nil
@@ -63,13 +63,13 @@ func ReadJSON(credentials Credentials, key string, fields any) error {
 	return fmt.Errorf("the key %s cannot be read as a JSON object", key)
 }
 
-// ParseS3 says in its error which key it cannot read, and nothing of what the key holds.
-func ParseS3(credentials Credentials) (S3Credentials, error) {
-	var parsed S3Credentials
+// parseS3 says in its error which key it cannot read, and nothing of what the key holds.
+func parseS3(credentials Credentials) (s3Credentials, error) {
+	var parsed s3Credentials
 	for _, key := range slices.Sorted(maps.Keys(credentials)) {
 		if path.Ext(key) == ".json" {
-			if err := ReadJSON(credentials, key, &parsed); err != nil {
-				return S3Credentials{}, err
+			if err := readJSON(credentials, key, &parsed); err != nil {
+				return s3Credentials{}, err
 			}
 			return parsed, nil
 		}
@@ -93,10 +93,10 @@ func ParseS3(credentials Credentials) (S3Credentials, error) {
 	}
 	var err error
 	if parsed.S3ForcePathStyle, err = flag("s3ForcePathStyle"); err != nil {
-		return S3Credentials{}, err
+		return s3Credentials{}, err
 	}
 	if parsed.InsecureSkipVerify, err = flag("insecureSkipVerify"); err != nil {
-		return S3Credentials{}, err
+		return s3Credentials{}, err
 	}
 	parsed.AccessKeyID, parsed.SecretAccessKey = string(credentials["accessKeyID"]), string(credentials["secretAccessKey"])
 	parsed.Region, parsed.Endpoint, parsed.TrustedCaCert = text("region"), text("endpoint"), text("trustedCaCert")
@@ -104,14 +104,33 @@ func ParseS3(credentials Credentials) (S3Credentials, error) {
 	return parsed, nil
 }
 
+// s3Store is a bucket of S3 or of a store that speaks its API.
+type s3Store struct {
+	client *s3.Client
+	bucket string
+	// checksum is the algorithm of an upload's parts, and empty unless the credentials ask for one.
+	checksum s3types.ChecksumAlgorithm
+}
+
+func openS3(location Location, credentials Credentials, watched bool) (backend, []string, error) {
+	parsed, err := parseS3(credentials)
+	if err != nil {
+		return nil, nil, &Refused{Code: "CredentialsUnreadable", Message: err.Error()}
+	}
+	client, err := s3Client(location, parsed, watched)
+	if err != nil {
+		return nil, nil, err
+	}
+	s := &s3Store{client: client, bucket: location.Bucket}
+	if client.Options().RequestChecksumCalculation == aws.RequestChecksumCalculationWhenSupported {
+		s.checksum = s3types.ChecksumAlgorithmCrc32
+	}
+	return s, []string{parsed.SecretAccessKey, parsed.AccessKeyID}, nil
+}
+
 // s3Client never takes the SDK's default chain of credentials, which would reach the operator's own identity.
 // Without accessKeyID the sidecar takes the credentials as a web identity (s3_snapstore.go#L206-L210).
-// A watched client gives up a request that moves no byte, as a Handle's does.
-func s3Client(location Location, credentials Credentials, watched bool) (*s3.Client, error) {
-	parsed, err := ParseS3(credentials)
-	if err != nil {
-		return nil, &Refused{Code: "CredentialsUnreadable", Message: err.Error()}
-	}
+func s3Client(location Location, parsed s3Credentials, watched bool) (*s3.Client, error) {
 	switch {
 	case parsed.AccessKeyID == "":
 		return nil, &Refused{Code: "CredentialsUnusable", Message: "the credentials have no accessKeyID: the sidecar takes them as a web identity, whose token file the operator does not have"}
@@ -132,6 +151,7 @@ func s3Client(location Location, credentials Credentials, watched bool) (*s3.Cli
 		// Over the Secret's, as in the sidecar (s3_snapstore.go#L86-L97).
 		options.BaseEndpoint = new(location.Endpoint)
 	}
+	var err error
 	if options.RequestChecksumCalculation, err = checksum("requestChecksumCalculation", parsed.RequestChecksumCalculation, aws.RequestChecksumCalculationWhenSupported, aws.RequestChecksumCalculationWhenRequired); err != nil {
 		return nil, &Refused{Code: "CredentialsUnusable", Message: err.Error()}
 	}
@@ -175,148 +195,179 @@ func checksum[T ~int](key string, value *string, whenSupported, whenRequired T) 
 	return 0, fmt.Errorf("the key %s is neither when_supported nor when_required", key)
 }
 
-func deleteS3(ctx context.Context, location Location, credentials Credentials) (Progress, error) {
-	client, err := s3Client(location, credentials, false)
+func (s *s3Store) put(ctx context.Context, key string, r *source) error {
+	u := &s3Upload{s3Store: s, r: r, key: key, buffer: make([]byte, partSize)}
+	if err := u.fill(); err != nil {
+		return err
+	}
+	if err := r.begun(); err != nil {
+		return err
+	}
+	// Also for a few bytes: only an upload in parts can be listed and ended.
+	begun, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: &s.bucket, Key: &key, ChecksumAlgorithm: s.checksum})
 	if err != nil {
-		return Progress{}, err
+		return refused(err)
 	}
-	bucket, prefix := location.Bucket, location.Prefix+"/"
-	versioned, err := keepsVersions(ctx, client, bucket)
+	u.id = aws.ToString(begun.UploadId)
+	if u.id == "" {
+		// The SDK would send a part without an ID as an object of its own.
+		return fmt.Errorf("put %s: the store began an upload without an ID", r.key)
+	}
+	err = u.send(ctx)
+	if err == nil {
+		err = u.complete(ctx)
+	}
+	if err == nil {
+		return nil
+	}
+	r.letGo()
+	bounded, cancel := takingBack(ctx)
+	defer cancel()
+	if left := s.abort(bounded, key, &u.id); left != nil {
+		return &unended{error: err, what: fmt.Sprintf("the upload %s of %s was not ended", u.id, r.key), plain: "its upload was not ended", why: left}
+	}
+	return err
+}
+
+// s3Upload is a put on its way.
+type s3Upload struct {
+	*s3Store
+	r       *source
+	key, id string
+	// buffer holds the next part, and filled says how far.
+	buffer []byte
+	filled int
+	parts  []s3types.CompletedPart
+}
+
+func (u *s3Upload) fill() error {
+	u.filled = 0
+	for u.filled < len(u.buffer) && !u.r.ended {
+		n, _ := u.r.Read(u.buffer[u.filled:])
+		u.filled += n
+		if u.r.failed != nil {
+			return u.r.failed
+		}
+	}
+	return nil
+}
+
+func (u *s3Upload) send(ctx context.Context) error {
+	for u.filled > 0 {
+		number := new(int32(len(u.parts) + 1))
+		sent, err := u.client.UploadPart(ctx, &s3.UploadPartInput{
+			Bucket: &u.bucket, Key: &u.key, UploadId: &u.id, PartNumber: number,
+			Body: bytes.NewReader(u.buffer[:u.filled]), ChecksumAlgorithm: u.checksum,
+		})
+		if err != nil {
+			return refused(err)
+		}
+		u.parts = append(u.parts, s3types.CompletedPart{PartNumber: number, ETag: sent.ETag, ChecksumCRC32: sent.ChecksumCRC32})
+		if err := u.fill(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// complete leaves no doubt only where every try was answered with a refusal: a store that answers nothing, or a 5xx, may still make the object.
+func (u *s3Upload) complete(ctx context.Context) error {
+	doubt := false
+	done, err := u.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: &u.bucket, Key: &u.key, UploadId: &u.id, MultipartUpload: &s3types.CompletedMultipartUpload{Parts: u.parts},
+	}, func(options *s3.Options) {
+		options.APIOptions = append(options.APIOptions, func(stack *middleware.Stack) error {
+			return stack.Deserialize.Add(middleware.DeserializeMiddlewareFunc("LeavesDoubt", func(ctx context.Context, in middleware.DeserializeInput, next middleware.DeserializeHandler) (middleware.DeserializeOutput, middleware.Metadata, error) {
+				out, metadata, err := next.HandleDeserialize(ctx, in)
+				response, ok := out.RawResponse.(*smithyhttp.Response)
+				doubt = doubt || err != nil || !ok || response.StatusCode < 300 || response.StatusCode >= 500
+				return out, metadata, err
+			}), middleware.After)
+		})
+	})
+	if err == nil && done.ETag == nil && done.Key == nil {
+		// The SDK takes an answer of 200 with any body, or none, for a success.
+		err = errors.New("the store answered CompleteMultipartUpload with no object")
+	}
+	if err != nil && doubt {
+		return fmt.Errorf("%w: %w", ErrOutcomeUnknown, refused(err))
+	}
+	return refused(err)
+}
+
+func (s *s3Store) get(ctx context.Context, key string) (io.ReadCloser, int64, error) {
+	object, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &key})
 	if err != nil {
-		return done(ctx, Progress{}, err)
+		return nil, 0, refused(err)
 	}
-	var progress Progress
-	for {
-		objects, err := listObjects(ctx, client, bucket, prefix, versioned)
-		if err != nil {
-			return done(ctx, progress, err)
-		}
-		deleted, err := deleteObjects(ctx, client, bucket, objects)
-		progress.Deleted += deleted
-		if err != nil {
-			return done(ctx, progress, err)
-		}
-		aborted, err := abortUploads(ctx, client, bucket, prefix)
-		progress.Deleted += aborted
-		if err != nil {
-			return done(ctx, progress, err)
-		}
-		if len(objects) == 0 && aborted == 0 {
-			progress.Empty = true
-			return progress, nil
-		}
-		select {
-		case <-ctx.Done():
-			return progress, nil
-		default:
-		}
+	if object.ContentLength == nil {
+		return object.Body, -1, nil
 	}
+	return object.Body, *object.ContentLength, nil
 }
 
 // keepsVersions is true of a bucket with versions, and with them suspended: it keeps what is deleted without its version id.
 // The root of this answer is not checked as the listings' are: SeaweedFS 3.59 answers with a listing of objects, and is right when read as a bucket without versions.
-func keepsVersions(ctx context.Context, client *s3.Client, bucket string) (bool, error) {
-	versioning, err := client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &bucket})
+func (s *s3Store) keepsVersions(ctx context.Context) (bool, error) {
+	versioning, err := s.client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &s.bucket})
 	if err != nil {
-		return false, err
+		return false, refused(err)
 	}
 	return versioning.Status == s3types.BucketVersioningStatusEnabled || versioning.Status == s3types.BucketVersioningStatusSuspended, nil
 }
 
-// listObjects returns the first page alone: the next round lists from the start again, so that a call deletes what it has time for.
-func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, versioned bool) ([]s3types.ObjectIdentifier, error) {
-	if versioned {
-		objects, _, err := versionsPage(ctx, client, bucket, prefix, marker{})
-		return objects, err
-	}
-	page, _, err := objectsPage(ctx, client, bucket, prefix, marker{})
-	var objects []s3types.ObjectIdentifier
-	for _, object := range page {
-		objects = append(objects, s3types.ObjectIdentifier{Key: object.Key})
-	}
-	return objects, err
-}
-
-// marker is where a page of a listing begins: a token, or a key with the ID of a version or an upload.
-type marker struct{ key, id string }
-
-func (m marker) sent() (key, id *string) {
-	if m.key != "" {
-		key = &m.key
-	}
-	if m.id != "" {
-		id = &m.id
-	}
-	return key, id
-}
-
-// position says whether more pages follow, and from where.
-type position struct {
-	more bool
-	next marker
-}
-
-// toItsEnd reads a listing page by page.
-// The SDK's paginators (service/s3 v1.119.2) end without an error where a store says that more follow and not from where.
-func toItsEnd(prefix string, page func(from marker) (position, error)) error {
-	var from marker
-	for {
-		at, err := page(from)
-		if err != nil || !at.more {
-			return err
-		}
-		if at.next == (marker{}) || at.next == from {
-			return incomplete(prefix, "says that more follow and not from where")
-		}
-		from = at.next
-	}
-}
-
-func objectsPage(ctx context.Context, client *s3.Client, bucket, prefix string, from marker) ([]s3types.Object, position, error) {
+func (s *s3Store) objects(ctx context.Context, prefix string, from marker) ([]Object, position, error) {
 	token, _ := from.sent()
-	page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix, ContinuationToken: token}, answersWith("ListBucketResult", prefix))
+	page, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: &prefix, ContinuationToken: token}, answersWith("ListBucketResult", prefix))
 	if err != nil {
-		return nil, position{}, err
+		return nil, position{}, refused(err)
 	}
-	keys := make([]*string, 0, len(page.Contents))
+	objects, keys := make([]Object, 0, len(page.Contents)), make([]string, 0, len(page.Contents))
 	for _, object := range page.Contents {
-		keys = append(keys, object.Key)
+		size := int64(-1)
+		if object.Size != nil {
+			size = *object.Size
+		}
+		objects, keys = append(objects, Object{Key: aws.ToString(object.Key), Size: size, Modified: aws.ToTime(object.LastModified)}), append(keys, aws.ToString(object.Key))
 	}
 	at := position{more: aws.ToBool(page.IsTruncated), next: marker{key: aws.ToString(page.NextContinuationToken)}}
-	return page.Contents, at, checked(prefix, keys, at)
+	return objects, at, checked(prefix, keys, at)
 }
 
-// versionsPage returns delete markers, too.
-func versionsPage(ctx context.Context, client *s3.Client, bucket, prefix string, from marker) ([]s3types.ObjectIdentifier, position, error) {
+// versions returns delete markers, too.
+func (s *s3Store) versions(ctx context.Context, prefix string, from marker) ([]version, position, error) {
 	key, id := from.sent()
-	page, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &prefix, KeyMarker: key, VersionIdMarker: id}, answersWith("ListVersionsResult", prefix))
+	page, err := s.client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &s.bucket, Prefix: &prefix, KeyMarker: key, VersionIdMarker: id}, answersWith("ListVersionsResult", prefix))
 	if err != nil {
-		return nil, position{}, err
+		return nil, position{}, refused(err)
 	}
-	var objects []s3types.ObjectIdentifier
-	var keys []*string
-	for _, version := range page.Versions {
-		objects, keys = append(objects, s3types.ObjectIdentifier{Key: version.Key, VersionId: version.VersionId}), append(keys, version.Key)
+	var objects []version
+	var keys []string
+	for _, v := range page.Versions {
+		objects, keys = append(objects, version{key: aws.ToString(v.Key), id: v.VersionId}), append(keys, aws.ToString(v.Key))
 	}
 	for _, deleted := range page.DeleteMarkers {
-		objects, keys = append(objects, s3types.ObjectIdentifier{Key: deleted.Key, VersionId: deleted.VersionId}), append(keys, deleted.Key)
+		objects, keys = append(objects, version{key: aws.ToString(deleted.Key), id: deleted.VersionId}), append(keys, aws.ToString(deleted.Key))
 	}
 	at := position{more: aws.ToBool(page.IsTruncated), next: marker{key: aws.ToString(page.NextKeyMarker), id: aws.ToString(page.NextVersionIdMarker)}}
 	return objects, at, checked(prefix, keys, at)
 }
 
-func uploadsPage(ctx context.Context, client *s3.Client, bucket, prefix string, from marker) ([]s3types.MultipartUpload, position, error) {
+func (s *s3Store) uploads(ctx context.Context, prefix string, from marker) ([]Upload, position, error) {
 	key, id := from.sent()
-	page, err := client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &prefix, KeyMarker: key, UploadIdMarker: id}, answersWith("ListMultipartUploadsResult", prefix))
+	page, err := s.client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &s.bucket, Prefix: &prefix, KeyMarker: key, UploadIdMarker: id}, answersWith("ListMultipartUploadsResult", prefix))
 	if err != nil {
-		return nil, position{}, err
+		return nil, position{}, refused(err)
 	}
-	keys := make([]*string, 0, len(page.Uploads))
+	uploads, keys := make([]Upload, 0, len(page.Uploads)), make([]string, 0, len(page.Uploads))
 	for _, upload := range page.Uploads {
-		keys = append(keys, upload.Key)
+		if aws.ToString(upload.UploadId) == "" {
+			return nil, position{}, incomplete(prefix, fmt.Sprintf("names no ID of an upload of %q", aws.ToString(upload.Key)))
+		}
+		uploads, keys = append(uploads, Upload{Key: aws.ToString(upload.Key), ID: aws.ToString(upload.UploadId), Started: aws.ToTime(upload.Initiated)}), append(keys, aws.ToString(upload.Key))
 	}
 	at := position{more: aws.ToBool(page.IsTruncated), next: marker{key: aws.ToString(page.NextKeyMarker), id: aws.ToString(page.NextUploadIdMarker)}}
-	return page.Uploads, at, checked(prefix, keys, at)
+	return uploads, at, checked(prefix, keys, at)
 }
 
 // answersWith has a listing refused whose answer of 2xx is not the listing asked for.
@@ -371,32 +422,18 @@ type notListing string
 
 func (n notListing) Error() string { return string(n) }
 
-// checked is for a store or a gateway that ignores the prefix of a listing, and for one that answers with an empty page and says that more follow
-// (https://github.com/gaul/s3proxy/issues/329).
-func checked(prefix string, keys []*string, at position) error {
-	if len(keys) == 0 && at.more {
-		return incomplete(prefix, "was answered with an empty page that says that more follow")
-	}
-	for _, key := range keys {
-		if !strings.HasPrefix(aws.ToString(key), prefix) {
-			return &Refused{Code: "KeyOutsideThePrefix", Message: fmt.Sprintf("a listing under %q returned the key %q", prefix, aws.ToString(key))}
-		}
-	}
-	return nil
-}
-
-func incomplete(prefix, how string) error {
-	return &Refused{Code: "ListingIncomplete", Message: fmt.Sprintf("a listing under %q %s", prefix, how)}
-}
-
-// deleteObjects reads the errors of an answer, which is 200 whatever became of each key
+// remove reads the errors of an answer, which is 200 whatever became of each key
 // (https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html).
-func deleteObjects(ctx context.Context, client *s3.Client, bucket string, objects []s3types.ObjectIdentifier) (int, error) {
+func (s *s3Store) remove(ctx context.Context, objects []version) (int, error) {
 	deleted := 0
-	for batch := range slices.Chunk(objects, 1000) {
-		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &bucket, Delete: &s3types.Delete{Objects: batch, Quiet: new(true)}})
+	for page := range slices.Chunk(objects, 1000) {
+		batch := make([]s3types.ObjectIdentifier, 0, len(page))
+		for _, v := range page {
+			batch = append(batch, s3types.ObjectIdentifier{Key: &v.key, VersionId: v.id})
+		}
+		out, err := s.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &s.bucket, Delete: &s3types.Delete{Objects: batch, Quiet: new(true)}})
 		if err != nil {
-			return deleted, err
+			return deleted, refused(err)
 		}
 		deleted += len(batch) - len(out.Errors)
 		if len(out.Errors) > 0 {
@@ -433,60 +470,19 @@ func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
 		}
 	}
 	first := errs[0]
-	return &keyFailure{code: aws.ToString(first.Code), message: aws.ToString(first.Message), text: fmt.Sprintf("%d of the keys were not deleted, the first %s: %s (%s)", len(errs), aws.ToString(first.Code), describe(first), ids)}
+	return &answered{code: aws.ToString(first.Code), message: aws.ToString(first.Message), text: fmt.Sprintf("%d of the keys were not deleted, the first %s: %s (%s)", len(errs), aws.ToString(first.Code), describe(first), ids)}
 }
 
-// keyFailure is an error of a single key that Quote reads as it does the SDK's.
-type keyFailure struct {
-	code, message, text string
+func (s *s3Store) end(ctx context.Context, key, id string) error {
+	return refused(s.abort(ctx, key, &id))
 }
 
-func (k *keyFailure) Error() string        { return k.text }
-func (k *keyFailure) ErrorCode() string    { return k.code }
-func (k *keyFailure) ErrorMessage() string { return k.message }
-
-func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string) (int, error) {
-	uploads, _, err := uploadsPage(ctx, client, bucket, prefix, marker{})
-	if err != nil {
-		return 0, err
-	}
-	aborted := 0
-	for _, upload := range uploads {
-		if err := endUpload(ctx, client, bucket, upload.Key, upload.UploadId); err != nil {
-			return aborted, err
-		}
-		aborted++
-	}
-	return aborted, nil
-}
-
-// endUpload takes an upload that the store does not know for one that has ended.
-func endUpload(ctx context.Context, client *s3.Client, bucket string, key, id *string) error {
-	_, err := client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: &bucket, Key: key, UploadId: id})
+func (s *s3Store) abort(ctx context.Context, key string, id *string) error {
+	_, err := s.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: &s.bucket, Key: &key, UploadId: id})
 	if api, ok := errors.AsType[smithy.APIError](err); ok && api.ErrorCode() == "NoSuchUpload" {
 		return nil
 	}
 	return err
-}
-
-// done is what a deletion returns once a request failed.
-func done(ctx context.Context, progress Progress, err error) (Progress, error) {
-	select {
-	case <-ctx.Done():
-		if errors.Is(err, context.DeadlineExceeded) {
-			// A store that never answers would read as a deletion in progress.
-			if progress.Deleted == 0 {
-				return progress, &stalled{said: "the store deleted nothing within " + budget.String(), cause: err}
-			}
-			return progress, nil
-		}
-	default:
-	}
-	// As Gardener's providers take it (gardener-extension-provider-aws@v1.76.2 pkg/aws/client/client.go#L354-L366).
-	if api, ok := errors.AsType[smithy.APIError](err); ok && api.ErrorCode() == noSuchBucket {
-		return Progress{Empty: true, Deleted: progress.Deleted}, nil
-	}
-	return progress, refused(err)
 }
 
 const noSuchBucket = "NoSuchBucket"
@@ -508,7 +504,7 @@ func refused(err error) error {
 	}
 	if api, ok := errors.AsType[smithy.APIError](err); ok {
 		if lasting || refusal(api.ErrorCode(), status) || api.ErrorCode() == noSuchBucket {
-			return &Refused{Code: api.ErrorCode(), Message: api.ErrorMessage(), Err: err}
+			return &Refused{Code: api.ErrorCode(), Message: api.ErrorMessage(), Err: err, gone: api.ErrorCode() == noSuchBucket}
 		}
 	}
 	if lasting {

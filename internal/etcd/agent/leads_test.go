@@ -198,7 +198,7 @@ func TestEachRefusalOfTheStoreIsOnThePageAndNoNewestSave(t *testing.T) {
 		{"no answer", "dial tcp: connect: connection refused", func(w *world) { w.store.Close() }},
 		{"no credentials", "the Secret with the store's credentials is not in the pod", func(w *world) { mount(w.t, w.cfg.Store.Credentials, nil) }},
 		{"credentials without a key", "", func(w *world) { mount(w.t, w.cfg.Store.Credentials, map[string]string{"accessKeyID": accessKey}) }},
-		{"another provider", "ProviderUnsupported: Lodia saves on S3 and S3-compatible stores, not on GCS", func(w *world) { w.cfg.Store.Class.Provider = "GCS" }},
+		{"another provider", `ProviderUnsupported: Lodia saves on S3, on stores that speak its API and on Google Cloud Storage, not on "Tape"`, func(w *world) { w.cfg.Store.Class.Provider = "Tape" }},
 		{"a prefix in another spelling", "", func(w *world) { w.cfg.Store.Class.Prefix = "class/" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
