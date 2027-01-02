@@ -1,0 +1,62 @@
+name: lab-split-tests-cancel
+
+on:
+  push:
+    branches: [lab/split-tests-cancel]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  good:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo good
+
+  going:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: sleep 300
+
+  not-begun:
+    needs: [going]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo never
+
+  word-going:
+    needs: [good, going]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  word-not-begun:
+    needs: [good, not-begun]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  word-good:
+    needs: [good]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
