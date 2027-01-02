@@ -74,6 +74,10 @@ func (r *reading) unserved(i int, m memory, now time.Time) string {
 		return "its etcd reads nothing through the quorum that the others have: delete the pod"
 	case read.answer != nil:
 		return "its etcd reads nothing through the quorum: " + why(read.answer.NotRead)
+	case read.node == nodeUnready:
+		return fmt.Sprintf("its Node %s is not Ready", read.pod.Spec.NodeName)
+	case read.node == nodeAbsent:
+		return fmt.Sprintf("its Node %s is gone", read.pod.Spec.NodeName)
 	case r.says(i, etcdpage.StateRuns):
 		return "its etcd does not answer: " + why(read.unasked)
 	case read.page != nil && read.page.Failed != "":
@@ -181,17 +185,50 @@ func (r *reading) leaving(i int, why reason) string {
 	switch {
 	case why == claimEnding && len(others) == 0:
 		return r.goesWithPod(i)
+	case why != "" && len(others) == 0:
+		return r.onlyOne(i, why)
 	case why != "":
 		return fmt.Sprintf("%s is to be made anew, since %s, and leaves the etcd cluster once the others serve", r.pod(i), why)
 	}
 	return r.pod(i) + " is not wanted, and leaves the etcd cluster once the others serve"
 }
 
+// onlyOne is of the last voter, which is never made anew.
+func (r *reading) onlyOne(i int, why reason) string {
+	return fmt.Sprintf("%s runs the only member of the etcd cluster, and %s: a person has to look at it", r.pod(i), why)
+}
+
+// stranded is a member that lost its node or its volume and that no other node takes, and empty for any other.
+func (r *reading) stranded(i int, m memory, now time.Time) string {
+	why := r.bereft(i, m, now)
+	switch {
+	case why == "" || r.taken(i):
+		return ""
+	case r.votes(i) && len(r.which(r.votes)) == 1:
+		return r.onlyOne(i, why)
+	}
+	return fmt.Sprintf("%s is to be made anew, since %s, and waits for a Node that takes it with a new volume", r.pod(i), why)
+}
+
+// rolling is empty where nobody answers, since what the quorum misses is to be told there.
 func (r *reading) rolling(i int) string {
-	if len(r.which(r.votes)) > 1 {
+	switch {
+	case r.quorum == nil:
+		return ""
+	case r.full() && !r.grows(i):
+		return r.pod(i) + " is of an older template, and is not evicted while the etcd database has no space left"
+	case len(r.which(r.votes)) > 1:
 		return r.pod(i) + " is of an older template, and is evicted once the others have served and been connected for 45s"
 	}
 	return r.pod(i) + " is of an older template, and its eviction is refused"
+}
+
+// refused is empty before the eviction has been refused for a while.
+func (r *reading) refused(i int, m memory, now time.Time) string {
+	if !lasts(m.members[i].denied, denied, now) {
+		return ""
+	}
+	return fmt.Sprintf("%s is of an older template, and its eviction has been refused for 10m: %s", r.pod(i), m.members[i].denial)
 }
 
 func (r *reading) stillThere(i int) string {

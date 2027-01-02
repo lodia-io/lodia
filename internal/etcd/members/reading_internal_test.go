@@ -12,6 +12,7 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -300,4 +301,89 @@ func carries(i int, w etcdpage.Word) state {
 		}
 		r.members[i].pod.Annotations = map[string]string{"lodia.io/etcd-start": string(raw)}
 	}
+}
+
+func nextPod(i int) state { return func(r *reading) { r.members[i].pod.UID = "pod-9" } }
+
+func on(i int, node nodeState) state { return func(r *reading) { r.members[i].node = node } }
+
+func isUp(i int) state {
+	return func(r *reading) {
+		r.members[i].pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "agent"}, {Name: "etcd", Ready: true}}
+		r.members[i].node = nodeReady
+	}
+}
+
+func isDown(i int) state {
+	return func(r *reading) {
+		r.members[i].pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "agent", Ready: true}, {Name: "etcd"}}
+		r.members[i].node = nodeReady
+	}
+}
+
+func shutOut(r *reading) {
+	for i := range r.members {
+		all(silent(i), isUp(i))(r)
+	}
+}
+
+func unplaced(i int, ago time.Duration) state {
+	return all(silent(i), func(r *reading) {
+		r.members[i].pod.Spec.NodeName, r.members[i].pod.CreationTimestamp = "", metav1.NewTime(now.Add(-ago))
+	})
+}
+
+func boundTo(i int, key string, values ...string) state {
+	return func(r *reading) {
+		r.members[i].volume = &corev1.PersistentVolume{Spec: corev1.PersistentVolumeSpec{NodeAffinity: &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{}}}}
+		orTo(i, key, values...)(r)
+	}
+}
+
+func orTo(i int, key string, values ...string) state {
+	return func(r *reading) {
+		to := r.members[i].volume.Spec.NodeAffinity.Required
+		to.NodeSelectorTerms = append(to.NodeSelectorTerms, corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: key, Operator: corev1.NodeSelectorOpIn, Values: values}}})
+	}
+}
+
+func volumeIsGone(i int) state {
+	return all(silent(i), func(r *reading) { r.members[i].volume, r.members[i].volumeGone = nil, true })
+}
+
+func spare(i int) state {
+	return func(r *reading) {
+		r.nodes = []node{{name: "node-d", open: true, labels: map[string]string{"kubernetes.io/hostname": "node-d"}}}
+		r.members[i].class = &storagev1.StorageClass{Provisioner: "disk.example.com"}
+	}
+}
+
+func expires(i int, in time.Duration) state {
+	return func(r *reading) { r.members[i].expires = now.Add(in) }
+}
+
+func toEnd(i int) state {
+	return func(r *reading) {
+		formed := *r.records.Formed
+		formed.Ends = &etcd.Ending{Name: r.podName(i), Pod: podOf(i).UID}
+		r.records.Formed = &formed
+	}
+}
+
+func quotas(template, pods string) state {
+	etcd := func(quota string) corev1.PodSpec {
+		return corev1.PodSpec{Containers: []corev1.Container{{Name: "etcd", Command: []string{"lodia-etcd", "--quota-backend-bytes=" + quota}}}}
+	}
+	return func(r *reading) {
+		r.set.Spec.Template.Spec = etcd(template)
+		for i := range r.members {
+			on := r.members[i].pod.Spec.NodeName
+			r.members[i].pod.Spec = etcd(pods)
+			r.members[i].pod.Spec.NodeName = on
+		}
+	}
+}
+
+func spaceExceeded(r *reading) {
+	r.cp.Status.Conditions = []metav1.Condition{{Type: "DatastoreReady", Reason: "SpaceExceeded"}}
 }

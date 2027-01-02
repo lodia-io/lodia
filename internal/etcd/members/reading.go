@@ -9,8 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
@@ -37,6 +40,18 @@ const (
 	longest = time.Hour
 	// A volume may be unwritable for a moment after it was made.
 	unwritten = 10 * time.Minute
+	// One answer can be late, and an election takes the readiness from every pod for a second.
+	unserving = 10 * time.Second
+	// expiring is how long before its certificates end a pod goes, whoever serves.
+	expiring = 10 * time.Minute
+	// unreachable is how long a Node is not Ready before its member is made anew, as long as Kubernetes leaves a pod there.
+	unreachable = 5 * time.Minute
+	// vanished is how long a volume is gone, or a pod has had no node, before its member is made anew.
+	vanished = time.Minute
+	// listing is how old the list of the Nodes may be.
+	listing = time.Minute
+	// denied is how long an eviction is refused before a person is told.
+	denied = 10 * time.Minute
 
 	holdsData = "true"
 )
@@ -54,6 +69,8 @@ type reading struct {
 	// quorum is nil where no cluster answers, and torn says that two do of which neither is on record.
 	quorum *quorum
 	torn   bool
+	// nodes are the cluster's, and nil where no row asks for them or nobody gave them.
+	nodes []node
 }
 
 // member is what there is of one ordinal.
@@ -69,6 +86,15 @@ type member struct {
 	unasked error
 	// held is the revision that a learner gave by itself after the quorum's was read, and 0 where it gave none.
 	held int64
+
+	node nodeState
+	// volume and class are the claim's, and each is nil where no row asks for it or nobody gave it.
+	volume *corev1.PersistentVolume
+	class  *storagev1.StorageClass
+	// volumeGone says that the API server has no such volume as the claim names.
+	volumeGone bool
+	// expires is when the first certificate ends of a pod of an older template, and zero where that is not known.
+	expires time.Time
 }
 
 // quorum is a cluster as a voter that serves it lists it.
@@ -276,6 +302,51 @@ func (r *reading) heldData(i int) bool {
 	return claim != nil && claim.Annotations[lodiav1alpha1.EtcdDataAnnotation] == holdsData
 }
 
+// ready says that the container of etcd is, as the API server has it, which stays so on a Node that is silent.
+func (r *reading) ready(i int) bool {
+	pod := r.members[i].pod
+	return pod != nil && slices.ContainsFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name == etcd.ContainerName && c.Ready })
+}
+
+// counts says that the member votes, by the record where nobody answers.
+func (r *reading) counts(i int) bool {
+	if r.quorum != nil {
+		return r.votes(i)
+	}
+	return r.onRecord(i) && r.joins(i) == nil
+}
+
+// up says that the member serves, by its pod's state where nobody answers.
+func (r *reading) up(i int) bool {
+	if r.quorum != nil {
+		return r.serves(i)
+	}
+	return r.counts(i) && r.ready(i) && r.members[i].node == nodeReady
+}
+
+// idle is a member that serves nobody, by its etcd and by its pod's state.
+func (r *reading) idle(i int) bool {
+	return !r.serves(i) && (!r.ready(i) || r.unready(i))
+}
+
+// mute is a pod that neither answers nor is ready.
+func (r *reading) mute(i int) bool {
+	return r.live(i) && r.members[i].page == nil && r.members[i].answer == nil && !r.ready(i)
+}
+
+// full says that the cluster takes no write, by the ControlPlane or by its own list of the alarms.
+func (r *reading) full() bool {
+	ready := meta.FindStatusCondition(r.cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	return ready != nil && ready.Reason == lodiav1alpha1.ReasonSpaceExceeded ||
+		r.quorum != nil && slices.ContainsFunc(r.quorum.alarms, func(a etcd.Alarm) bool { return a.Type == etcdserverpb.AlarmType_NOSPACE.String() })
+}
+
+// grows says that the newest template gives the pod's etcd a larger quota.
+func (r *reading) grows(i int) bool {
+	next, now := etcd.Quota(r.set), etcd.QuotaOf(r.members[i].pod.Spec)
+	return next != nil && now != nil && next.Cmp(*now) > 0
+}
+
 // observed says that the StatefulSet controller has seen the newest template, so that its status names that one's revision.
 func (r *reading) observed() bool {
 	return r.set.Status.ObservedGeneration == r.set.Generation
@@ -357,6 +428,13 @@ type remembered struct {
 	pod types.UID
 	// seen is of the pod, unshown of the word that it carries, served of a voter, and alone of one that answers only itself.
 	seen, unshown, served, alone time.Time
+	// idle is of one that serves nobody, mute of a pod that neither answers nor is ready, and unready of its Node.
+	idle, mute, unready time.Time
+	// volumeGone is of the PersistentVolume that its claim names.
+	volumeGone time.Time
+	// denied is the first refusal of its eviction, and denial the last one's words.
+	denied time.Time
+	denial string
 	// word is the text that unshown is of.
 	word string
 	// fed is the last pass in which the leader was sending the learner a whole database, or the first that saw a learner.
@@ -394,8 +472,15 @@ func (m memory) after(r *reading, now time.Time) memory {
 			}
 		}
 		of.unshown = since(of.unshown, read.word != nil && read.page != nil && !r.shown(i))
-		of.served = since(of.served, r.serves(i))
+		of.served = since(of.served, r.up(i))
 		of.alone = since(of.alone, r.votes(i) && r.answers(i) && !r.serves(i))
+		of.idle = since(of.idle, r.idle(i))
+		of.mute = since(of.mute, r.mute(i))
+		of.unready = since(of.unready, r.unready(i))
+		of.volumeGone = since(of.volumeGone, read.volumeGone)
+		if !r.replaceable(i) {
+			of.denied, of.denial = time.Time{}, ""
+		}
 		switch {
 		case !r.learns(i):
 			of.fed = time.Time{}
@@ -436,7 +521,41 @@ func (r *reading) follows(formed etcd.Formed, m memory, now time.Time) etcd.Form
 			formed.Joins = append(formed.Joins, etcd.Join{Name: r.podName(i)})
 		}
 	}
+	if r.ends(m, now) < 0 {
+		formed.Ends = nil
+	}
 	return formed
+}
+
+// ends is the member whose pod the record has as the one that goes without the budget, and -1 where no row asks for that pod any more.
+func (r *reading) ends(m memory, now time.Time) int {
+	if r.records.Formed == nil || r.records.Formed.Ends == nil {
+		return -1
+	}
+	for i := range r.members {
+		if r.unbudgeted(i, m, now) && r.members[i].pod.UID == r.records.Formed.Ends.Pod {
+			return i
+		}
+	}
+	return -1
+}
+
+// unbudgeted is a voter's pod of an older template that goes without the budget, since the newer one may be what mends it.
+// The voter serves nobody beside others that do, or its certificates are about to end.
+// Where nobody answers, a pod that is mute waits for no other.
+func (r *reading) unbudgeted(i int, m memory, now time.Time) bool {
+	voters := r.which(r.counts)
+	switch {
+	case !r.replaceable(i) || !r.counts(i):
+		return false
+	case r.quorum == nil && r.mute(i) && lasts(m.members[i].mute, silence, now):
+		return true
+	case r.ending() || r.quorum == nil && !lasts(m.unanswered, silence, now):
+		return false
+	}
+	others := r.which(func(j int) bool { return r.up(j) && j != i })
+	return r.idle(i) && lasts(m.members[i].idle, unserving, now) && 2*len(others) > len(voters) ||
+		!r.members[i].expires.IsZero() && r.members[i].expires.Sub(now) <= expiring
 }
 
 // least is how many pods the StatefulSet has at least, beside this record, which names each listed member.
@@ -455,6 +574,9 @@ const (
 	unwritable  reason = "its volume cannot be written"
 	dataLost    reason = "its data is lost"
 	behind      reason = "its etcd does not catch up"
+	nodeLost    reason = "its Node has not been Ready for 5m"
+	nodeGone    reason = "its volume is bound to a Node that is gone"
+	volumeLost  reason = "its PersistentVolume is gone"
 )
 
 func (r *reading) anew(i int, m memory, now time.Time) reason {
@@ -464,6 +586,8 @@ func (r *reading) anew(i int, m memory, now time.Time) reason {
 		return claimEnding
 	case r.unwritable(i, now):
 		return unwritable
+	case r.bereft(i, m, now) != "" && r.taken(i):
+		return r.bereft(i, m, now)
 	case r.listed(i) != nil && r.says(i, etcdpage.StateDataLost):
 		return dataLost
 	case r.learns(i) && !r.holds(i) && joins != nil && joins.ID == r.listed(i).ID &&
@@ -474,8 +598,7 @@ func (r *reading) anew(i int, m memory, now time.Time) reason {
 }
 
 func (r *reading) claimGoes(i int, m memory, now time.Time) bool {
-	why := r.anew(i, m, now)
-	return why == claimEnding || why == unwritable
+	return slices.Contains([]reason{claimEnding, unwritable, nodeLost, nodeGone, volumeLost}, r.anew(i, m, now))
 }
 
 // unwritable is a volume that shows nothing and that its helper cannot write.
@@ -485,12 +608,12 @@ func (r *reading) unwritable(i int, now time.Time) bool {
 
 // reclaims says that the claim goes, since etcd's list and the record have both lost its member.
 // Where nobody answers or no cluster is on record, it goes only for a volume that shows nothing and is not known to have held data.
-func (r *reading) reclaims(i int, now time.Time) bool {
+func (r *reading) reclaims(i int, m memory, now time.Time) bool {
 	switch {
 	case !r.claimStays(i) || r.listed(i) != nil || r.onRecord(i):
 		return false
 	case r.answered():
-		return i >= r.replicas() || r.isWanted(i) && r.unwritable(i, now)
+		return i >= r.replicas() || r.claimGoes(i, m, now)
 	default:
 		return r.unheld() && r.isWanted(i) && !r.heldData(i) && r.unwritable(i, now)
 	}
@@ -502,10 +625,11 @@ func (r *reading) unheld() bool {
 }
 
 // outlived is a pod whose claim is marked for deletion and whose member etcd's list and the record have both lost.
+// One that is ending already goes by force where nobody is left to end it.
 // Where nobody answers it is so only for a claim that reclaims could have marked.
-func (r *reading) outlived(i int) bool {
+func (r *reading) outlived(i int, m memory, now time.Time) bool {
 	switch {
-	case !r.live(i) || !r.claimEnds(i) || r.listed(i) != nil || r.onRecord(i):
+	case r.members[i].pod == nil || !r.live(i) && !r.cutOff(i, m, now) || !r.claimEnds(i) || r.listed(i) != nil || r.onRecord(i):
 		return false
 	case r.answered():
 		return true

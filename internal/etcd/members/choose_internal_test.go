@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	corev1 "k8s.io/api/core/v1"
 
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
@@ -77,7 +78,7 @@ func since(ago time.Duration) memory {
 	at := now.Add(-ago)
 	m := memory{unanswered: at, refused: at}
 	for i := range m.members {
-		m.members[i] = remembered{seen: at, unshown: at, served: at, alone: at, fed: at}
+		m.members[i] = remembered{seen: at, unshown: at, served: at, alone: at, fed: at, idle: at, mute: at, unready: at, volumeGone: at, denied: at, denial: "the budget"}
 		for j := range m.apart[i] {
 			m.apart[i][j] = at
 		}
@@ -247,6 +248,26 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"the leader alone has a pod of an older template", three(older(0)), since(45 * time.Second), evict0, none},
 		{"nothing differs", three(), memory{}, none, none},
 
+		{"an older follower has served nobody for ten seconds", three(older(1), silent(1)), since(10 * time.Second), records(3, toEnd(1)), step{do: replacePod, of: 1}},
+		{"an older voter is up on a Node that is not Ready", three(older(1), silent(1), isUp(1), on(1, nodeUnready)), since(10 * time.Second), records(3, toEnd(1)), step{do: replacePod, of: 1}},
+		{"the certificates of an older leader end in ten minutes beside one that does not serve", three(older(0), expires(0, 10*time.Minute), silent(2)), memory{}, records(3, toEnd(0)), replace},
+		{"the certificates of an only voter of an older template have ended", one(formed, answers(other), older(0), expires(0, -time.Hour)), memory{}, step{do: writeRecords, replicas: 1, records: one(formed, toEnd(0)).records}, replace},
+		{"the pod that is to end is ending", three(older(1), silent(1), toEnd(1), ends(1)), since(time.Minute), records(3), none},
+		{"the pod that is to end is another by now", three(toEnd(1), nextPod(1)), since(time.Minute), records(3), none},
+		{"the pod that is to end is another by now, which serves nobody either", three(older(1), silent(1), toEnd(1), nextPod(1)), since(time.Minute), records(3), records(3, func(r *reading) {
+			r.records.Formed.Ends = &etcd.Ending{Name: "dev-etcd-1", Pod: "pod-9"}
+		})},
+		{"the pod that is to end serves again", three(older(1), toEnd(1)), memory{}, records(3), none},
+		{"the database is full, and an older pod gets a larger quota", three(older(1), spaceExceeded, quotas("2000", "1000")), since(time.Minute), step{do: evictPod, of: 1}, none},
+
+		{"nobody has answered for a minute, and three older pods are up", three(shutOut, older(0), older(1), older(2)), since(time.Minute), step{do: evictPod, of: 2}, none},
+		{"nobody has answered for a minute, and one of two older pods is not up", three(shutOut, older(0), older(2), isDown(0), page(0, etcdpage.StateRuns)), since(time.Minute), records(3, toEnd(0)), replace},
+		{"nobody has answered for a minute, and an older pod is on a Node that is gone", three(shutOut, older(2), on(2, nodeAbsent)), since(time.Minute), records(3, toEnd(2)), step{do: replacePod, of: 2}},
+		{"nobody has answered for a minute, and the certificates of an older pod end", three(shutOut, older(0), isDown(2), expires(0, time.Minute)), since(time.Minute), records(3, toEnd(0)), replace},
+		{"two older pods have been mute for a minute", three(shutOut, older(0), older(1), isDown(0), isDown(1)), since(time.Minute), records(3, toEnd(1)), step{do: replacePod, of: 1}},
+		{"an older pod has been mute for a minute while another ends", three(shutOut, older(0), older(1), isDown(0), isDown(1), ends(1), toEnd(1)), since(time.Minute), records(3), records(3, toEnd(0))},
+		{"the pod that is to end is up again while nobody answers", three(shutOut, older(1), toEnd(1)), memory{}, records(3), none},
+
 		{"the cluster on record answers, and the pod carries a word", one(formed, answers(other), word(goes)), memory{}, off(0), none},
 		{"the cluster on record answers", one(formed, answers(other)), memory{}, none, none},
 
@@ -303,15 +324,22 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"its claim ends", claimGoing(2), memory{}, claimGoing(2), lacks(2), step{do: deletePod, of: 2}},
 		{"its volume cannot be written", stopped(2, etcdpage.StateUnwritable), memory{}, stopped(2, etcdpage.StateUnwritable), lacks(2), step{do: deleteClaim, of: 2}},
 		{"its etcd has not caught up for ten minutes", all(learning(2, 0), addedAgo(10*time.Minute)), since(10 * time.Minute), page(2, etcdpage.StateNotListed), joining(2), step{do: join, joining: []int{2}}},
+		{"its Node has not been Ready for five minutes", all(silent(2), on(2, nodeUnready), spare(2)), since(5 * time.Minute), all(silent(2), on(2, nodeUnready), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
+		{"its Node has been gone for five minutes", all(silent(2), on(2, nodeAbsent), spare(2)), since(5 * time.Minute), all(silent(2), on(2, nodeAbsent), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
+		{"its volume is bound to a Node that is gone", all(unplaced(2, time.Minute), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(2)), memory{}, all(unplaced(2, time.Minute), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
+		{"its volume has been gone for a minute", all(volumeIsGone(2), spare(2)), since(time.Minute), all(volumeIsGone(2), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
 		{"its etcd has not caught up for an hour", all(learning(2, 0), addedAgo(time.Hour), sends(2)), since(time.Hour), page(2, etcdpage.StateNotListed), joining(2), step{do: join, joining: []int{2}}},
 	} {
 		rows = append(rows,
 			row{made.why + ", and the member is listed", three(made.is), made.after, step{do: remove, of: 2, ask: []int{0, 1}}, records(3, made.left)},
-			row{made.why + ", and the member is off the list", three(without(2), silent(2), made.reason), memory{}, records(3, lacks(2)), made.claim},
-			row{made.why + ", and the member is off the record", three(lacks(2), marked(2), made.reason), memory{}, made.claim, map[action]step{join: {do: addLearner, of: 2, ask: []int{0, 1}}, deleteClaim: {do: deletePod, of: 2}}[made.claim.do]},
+			row{made.why + ", and the member is off the list", three(without(2), silent(2), made.reason), made.after, records(3, lacks(2)), made.claim},
+			row{made.why + ", and the member is off the record", three(lacks(2), marked(2), made.reason), made.after, made.claim, map[action]step{join: {do: addLearner, of: 2, ask: []int{0, 1}}, deleteClaim: {do: deletePod, of: 2}}[made.claim.do]},
 		)
 	}
 	rows = append(rows,
+		row{"a pod ends on a Node that has not been Ready for five minutes, and so does its claim", three(lacks(2), silent(2), claimGoing(2), ends(2), on(2, nodeUnready)), since(5 * time.Minute), step{do: deletePod, of: 2}, step{do: deletePod, of: 2}},
+		row{"a pod ends on a Node that is gone, and so does its claim", three(lacks(2), silent(2), claimGoing(2), ends(2), on(2, nodeAbsent)), memory{}, step{do: deletePod, of: 2}, step{do: deletePod, of: 2}},
+		row{"a member off the record answers on a Node that is not Ready", three(lacks(2), page(2, etcdpage.StateNotListed), on(2, nodeUnready)), memory{}, step{do: join, joining: []int{2}}, mended(2)},
 		row{"a member that is made anew has a new pod on a new claim", three(lacks(2)), memory{}, step{do: join, joining: []int{2}}, mended(2)},
 	)
 	for _, c := range rows {
@@ -359,6 +387,16 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 
 		{"a cluster goes on record before the claim of a member that it lists is looked at", three(unwritten), []step{found}},
 		{"a cluster goes on record before the pod of a member that it lists is looked at", three(unwritten, claimGoing(2)), []step{found}},
+
+		{"a pod that serves nobody goes before one that serves", three(older(0), older(2), silent(0), leads(1)), []step{records(3, toEnd(0))}},
+		{"a pod that serves nobody goes before one whose certificates end", three(older(0), older(2), silent(0), leads(1), expires(2, time.Minute)), []step{records(3, toEnd(0))}},
+		{"a pod whose certificates end goes before one that serves nobody beside no others", three(older(0), older(2), silent(1), silent(2), expires(0, time.Minute)), []step{records(3, toEnd(0))}},
+		{"of two whose certificates end the higher goes first", three(older(0), older(2), expires(0, time.Minute), expires(2, time.Hour/6)), []step{records(3, toEnd(2))}},
+		{"the pod on record goes before a higher one", three(older(0), older(2), silent(0), leads(1), toEnd(0), expires(2, time.Minute)), []step{{do: replacePod}}},
+		{"a pod that serves nobody goes once its member is on its way out", three(older(2), silent(2), on(2, nodeUnready), spare(2)), []step{{do: remove, of: 2, ask: []int{0, 1}}, records(3, toEnd(2))}},
+		{"a claim goes before the pod on record", three(lacks(1), claimIs(1, time.Hour), page(1, etcdpage.StateUnwritable), older(2), expires(2, 0), toEnd(2)), []step{{do: deleteClaim, of: 1}}},
+		{"a pod is told to end no more before another ends while nobody answers", three(shutOut, older(0), older(1), isDown(0), toEnd(1)), []step{records(3)}},
+		{"the word of a start comes off before a pod ends while nobody answers", three(shutOut, older(1), isDown(1), carries(0, etcdpage.Word{ID: word1})), []step{off(0)}},
 
 		{"a word comes off before its pod is replaced", one(formed, answers(other), older(0), stray), []step{off(0)}},
 		{"a start is recorded before an unanswered pod is replaced", one(older(0)), []step{seeds("", fresh)}},
@@ -466,7 +504,51 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a follower is older, and its template is not observed", three(older(1), unobserved), time.Hour},
 		{"a learner is older", three(learning(2, 0), marked(2), older(2)), time.Minute},
 
-		{"three do not answer, and one is older", three(silent(0), silent(1), silent(2), older(1)), time.Hour},
+		{"the Node of a voter is not Ready for less than five minutes", three(silent(2), on(2, nodeUnready), spare(2)), 5*time.Minute - 1},
+		{"the Node of a voter is not Ready, and no other Node is known", three(silent(2), on(2, nodeUnready)), time.Hour},
+		{"the Node of a member off the record is not Ready for less than five minutes", three(lacks(2), silent(2), on(2, nodeUnready), spare(2)), 5*time.Minute - 1},
+		{"the Node of a member off the record is not Ready, and no other Node is known", three(lacks(2), silent(2), on(2, nodeUnready)), time.Hour},
+		{"the volume of a member off the record is gone for less than a minute", three(lacks(2), volumeIsGone(2), spare(2)), time.Minute - 1},
+		{"the volume of a member off the record is gone, and no other Node is known", three(lacks(2), volumeIsGone(2)), time.Hour},
+		{"the volume of a member off the record is bound to a Node that is gone, and none takes the pod", three(lacks(2), unplaced(2, time.Hour), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(1)), time.Hour},
+		{"the Node of a voter is not Ready, and another voter does not serve", three(silent(2), on(2, nodeUnready), spare(2), silent(1)), time.Hour},
+		{"the Node of a voter cannot be read", three(silent(2), spare(2)), time.Hour},
+		{"the Node of an only voter that serves is not Ready", one(formed, answers(other), on(0, nodeUnready), spare(0)), time.Hour},
+		{"the Nodes of three are not Ready, and nobody answers", three(silent(0), silent(1), silent(2), on(0, nodeUnready), on(1, nodeUnready), on(2, nodeUnready), spare(0), spare(1), spare(2)), time.Hour},
+		{"a pod has had no Node for less than a minute", three(unplaced(2, time.Minute-1), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(2)), time.Hour},
+		{"a pod has no Node, and its volume is bound to one that is there", three(unplaced(2, time.Hour), boundTo(2, "kubernetes.io/hostname", "node-x", "node-d"), spare(2)), time.Hour},
+		{"a pod has no Node, and its volume is bound to a zone", three(unplaced(2, time.Hour), boundTo(2, "topology.kubernetes.io/zone", "zone-a"), spare(2)), time.Hour},
+		{"a pod has no Node, and its volume is bound to one that is gone or to a zone", three(unplaced(1, time.Hour), boundTo(1, "kubernetes.io/hostname", "node-x"), orTo(1, "topology.kubernetes.io/zone", "zone-a"), spare(1)), time.Hour},
+		{"a pod has no Node, and its volume cannot be read", three(unplaced(2, time.Hour), spare(2)), time.Hour},
+		{"a pod has no Node, and the Nodes cannot be listed", three(unplaced(2, time.Hour), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(2), func(r *reading) { r.nodes = nil }), time.Hour},
+		{"a volume is gone for less than a minute", three(volumeIsGone(2), spare(2)), time.Minute - 1},
+		{"a volume is gone, and no other Node is known", three(volumeIsGone(2)), time.Hour},
+		{"a pod ends on a Node that is not Ready for less than five minutes", three(lacks(2), silent(2), claimGoing(2), ends(2), on(2, nodeUnready)), 5*time.Minute - 1},
+		{"a pod ends on a Node that cannot be read", three(lacks(2), silent(2), claimGoing(2), ends(2)), time.Hour},
+
+		{"an older voter has served nobody for less than ten seconds", three(older(1), silent(1)), 10*time.Second - 1},
+		{"an older voter does not answer, and its pod is up", three(older(1), silent(1), isUp(1)), time.Hour},
+		{"an older voter does not answer, its pod is up, and its Node cannot be read", three(older(1), silent(1), isUp(1), on(1, nodeUnknown)), time.Hour},
+		{"an older voter serves nobody beside one of three", three(older(1), silent(1), silent(2)), time.Hour},
+		{"an older voter serves nobody, and another pod ends", three(older(1), silent(1), ends(2)), time.Hour},
+		{"a voter of the newest template serves nobody", three(silent(1)), time.Hour},
+		{"the certificates of an older voter end in more than ten minutes", three(older(1), expires(1, 10*time.Minute+1), silent(2)), time.Hour},
+		{"the certificates of an older learner end", three(learning(2, 0), marked(2), older(2), expires(2, 0)), time.Minute},
+		{"the certificates of an older voter end, and another pod ends", three(older(1), expires(1, 0), ends(2)), time.Hour},
+		{"the database is full, and an older voter serves", three(older(1), spaceExceeded), time.Hour},
+		{"the database is full, and an older pod keeps its quota", three(older(1), spaceExceeded, quotas("1000", "1000")), time.Hour},
+		{"the list of the alarms has a full database", three(older(1), armed(voter(0))), time.Hour},
+
+		{"three are up, one is older, and nobody has answered for less than a minute", three(shutOut, older(1)), time.Minute - 1},
+		{"nobody answers, one is older, and another is not up", three(shutOut, older(1), isDown(2)), time.Hour},
+		{"nobody answers, one is older, and another's Node is not Ready", three(shutOut, older(1), on(2, nodeUnready)), time.Hour},
+		{"nobody answers, one is older, and another's Node cannot be read", three(shutOut, older(1), on(2, nodeUnknown)), time.Hour},
+		{"nobody answers, one is older, and a member has not joined yet", three(shutOut, older(1), onTheRecord(2, etcd.Join{})), time.Hour},
+		{"nobody answers, one is older, and the database is full", three(shutOut, older(1), spaceExceeded), time.Hour},
+		{"an older pod is mute for less than a minute", three(shutOut, older(1), isDown(1)), time.Minute - 1},
+		{"nobody answers, one of two voters is older, and its etcd is not ready", three(shutOut, older(1), isDown(1), page(1, etcdpage.StateRuns), onTheRecord(2, etcd.Join{})), time.Hour},
+		{"an older pod that has not joined yet is mute", three(shutOut, older(2), isDown(2), onTheRecord(2, etcd.Join{})), time.Hour},
+		{"three do not answer, and one is older", three(silent(0), silent(1), silent(2), isUp(1), older(1)), time.Hour},
 		{"the word of a learner stays while nobody answers", three(added(2, 0), joined(2), silent(0), silent(1)), time.Hour},
 		{"a claim that ends lies beyond the last pod, and there is no record", three(noRecord, silent(0), silent(1), silent(2), replicas(1), noPod(1), claimGoing(1), noPod(2), noClaim(2)), time.Hour},
 		{"claims lie beyond the last pod, and nobody has answered for less than a minute", three(noRecord, silent(0), silent(1), silent(2), replicas(1), noPod(1), noPod(2)), time.Minute - 1},
@@ -534,35 +616,124 @@ func TestATimeIsCountedFromTheFirstPassOfOnePodThatSawIt(t *testing.T) {
 	unshown := one(start("", word1), shows(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: word1}))
 	unanswered := one(formed, older(0))
 	serving := one(formed, answers(other))
-	nextPod := func(r *reading) { r.members[0].pod.UID = "pod-9" }
-	type counted struct{ unanswered, unshown, seen, served, alone time.Time }
+	type counted struct{ unanswered, unshown, seen, served, alone, idle, mute, unready, volumeGone, denied time.Time }
 	for _, c := range []struct {
 		name   string
 		before *reading
 		read   *reading
 		want   counted
 	}{
-		{"it goes on", unanswered, unanswered, counted{unanswered: ago, seen: ago}},
-		{"a page is no answer of the cluster", unanswered, one(older(0), shows(etcdpage.StateNoData, "")), counted{unanswered: ago, seen: ago}},
-		{"a status is no answer of the cluster", unanswered, one(older(0), answers(other), answersAlone(0)), counted{unanswered: ago, seen: ago}},
+		{"it goes on", unanswered, unanswered, counted{unanswered: ago, seen: ago, idle: ago, mute: ago}},
+		{"a page is no answer of the cluster", unanswered, one(older(0), shows(etcdpage.StateNoData, "")), counted{unanswered: ago, seen: ago, idle: ago}},
+		{"a status is no answer of the cluster", unanswered, one(older(0), answers(other), answersAlone(0)), counted{unanswered: ago, seen: ago, idle: ago}},
 		{"the cluster answers", unanswered, one(older(0), answers(other)), counted{seen: ago, served: now}},
 		{"the cluster of the start answers, and the page names it", unanswered, one(start("", word1), answers(makes(word1))), counted{seen: ago, served: now}},
 		{"the cluster of the start answers, and the page does not name it", unanswered, one(start("", word1), answers(makes(word1)), unnamed), counted{unanswered: ago, seen: ago, served: now}},
 		{"a cluster that the start does not make answers, and the page does not name it", unanswered, one(start("", word1), answers(other), unnamed), counted{seen: ago, served: now}},
-		{"another pod begins anew", unanswered, one(older(0), nextPod), counted{unanswered: ago, seen: now}},
+		{"another pod begins anew", unanswered, one(older(0), nextPod(0)), counted{unanswered: ago, seen: now, idle: now, mute: now}},
 		{"a voter goes on serving", serving, serving, counted{seen: ago, served: ago}},
-		{"a voter on another pod begins anew", serving, one(formed, answers(other), nextPod), counted{seen: now, served: now}},
-		{"a voter that does not serve begins anew", serving, unanswered, counted{unanswered: now, seen: ago}},
-		{"a voter answers only itself", three(), three(answersAlone(0)), counted{seen: ago, alone: now}},
-		{"a word goes on being unshown", unshown, unshown, counted{unanswered: ago, unshown: ago, seen: ago}},
-		{"a word written again begins anew", unshown, one(shows(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: word1, Again: 1})), counted{unanswered: ago, unshown: now, seen: ago}},
-		{"a word is shown", unshown, one(shows(etcdpage.StateTried, word1), word(etcdpage.Word{ID: word1})), counted{unanswered: ago, seen: ago}},
-		{"a page that does not answer shows nothing and misses nothing", unshown, one(word(etcdpage.Word{ID: word1})), counted{unanswered: ago, seen: ago}},
+		{"a voter on another pod begins anew", serving, one(formed, answers(other), nextPod(0)), counted{seen: now, served: now}},
+		{"a voter that does not serve begins anew", serving, unanswered, counted{unanswered: now, seen: ago, idle: now, mute: now}},
+		{"a voter answers only itself", three(), three(answersAlone(0)), counted{seen: ago, alone: now, idle: now}},
+		{"a word goes on being unshown", unshown, unshown, counted{unanswered: ago, unshown: ago, seen: ago, idle: ago}},
+		{"a word written again begins anew", unshown, one(shows(etcdpage.StateNoData, ""), word(etcdpage.Word{ID: word1, Again: 1})), counted{unanswered: ago, unshown: now, seen: ago, idle: ago}},
+		{"a word is shown", unshown, one(shows(etcdpage.StateTried, word1), word(etcdpage.Word{ID: word1})), counted{unanswered: ago, seen: ago, idle: ago}},
+		{"a page that does not answer shows nothing and misses nothing", unshown, one(word(etcdpage.Word{ID: word1})), counted{unanswered: ago, seen: ago, idle: ago, mute: now}},
+
+		{"a voter goes on being up while nobody answers", three(shutOut), three(shutOut), counted{unanswered: ago, seen: ago, served: ago}},
+		{"a voter is not up once its Node cannot be read", three(shutOut), three(shutOut, on(0, nodeUnknown)), counted{unanswered: ago, seen: ago}},
+		{"a voter is not up once its Node is not Ready", three(shutOut), three(shutOut, on(0, nodeUnready)), counted{unanswered: ago, seen: ago, idle: now, unready: now}},
+		{"a voter is up again", three(silent(0)), three(silent(0), isUp(0)), counted{seen: ago}},
+		{"a Node that is not Ready is gone", three(silent(0), on(0, nodeUnready)), three(silent(0), on(0, nodeAbsent)), counted{seen: ago, idle: ago, unready: ago, mute: ago}},
+		{"a Node that was not Ready cannot be read", three(silent(0), on(0, nodeUnready)), three(silent(0)), counted{seen: ago, idle: ago, mute: ago}},
+		{"a volume stays gone", three(volumeIsGone(0)), three(volumeIsGone(0)), counted{seen: ago, idle: ago, volumeGone: ago, mute: ago}},
+		{"a volume is back", three(volumeIsGone(0)), three(silent(0)), counted{seen: ago, idle: ago, mute: ago}},
 	} {
 		m := memory{}.after(c.before, ago).after(c.read, now)
 		of := m.members[0]
-		if got := (counted{m.unanswered, of.unshown, of.seen, of.served, of.alone}); got != c.want {
+		if got := (counted{m.unanswered, of.unshown, of.seen, of.served, of.alone, of.idle, of.mute, of.unready, of.volumeGone, of.denied}); got != c.want {
 			t.Errorf("%s: it remembers %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestARefusalIsForgottenOnceItsPodIsNotToBeReplaced(t *testing.T) {
+	ago := now.Add(-time.Hour)
+	before := memory{}.after(three(older(1)), ago)
+	before.members[1].denied, before.members[1].denial = ago, "the budget"
+	for _, c := range []struct {
+		name string
+		read *reading
+		want bool
+	}{
+		{"its pod is of an older template", three(older(1)), true},
+		{"its pod is another", three(older(1), func(r *reading) { r.members[1].pod.UID = "pod-9" }), false},
+		{"its pod is of the newest template", three(), false},
+	} {
+		if of := before.after(c.read, now).members[1]; (of.denied.Equal(ago) && of.denial == "the budget") != c.want {
+			t.Errorf("%s: it remembers %q since %s", c.name, of.denial, of.denied)
+		}
+	}
+}
+
+func TestANodeTakesThePodOnlyWhereItsSchedulerAndItsClassWould(t *testing.T) {
+	spread := func(keys ...string) state {
+		return func(r *reading) {
+			for _, key := range keys {
+				r.set.Spec.Template.Spec.TopologySpreadConstraints = append(r.set.Spec.Template.Spec.TopologySpreadConstraints, corev1.TopologySpreadConstraint{TopologyKey: key})
+			}
+		}
+	}
+	tainted := func(taint corev1.Taint, tolerations ...corev1.Toleration) state {
+		return func(r *reading) {
+			r.nodes[0].taints, r.set.Spec.Template.Spec.Tolerations = []corev1.Taint{taint}, tolerations
+		}
+	}
+	zones := func(own string, others ...string) state {
+		return func(r *reading) {
+			r.nodes[0].labels["zone"] = own
+			for i, zone := range others {
+				r.nodes = append(r.nodes, node{name: []string{"node-a", "node-b", "node-c"}[i], labels: map[string]string{"zone": zone, "kubernetes.io/hostname": []string{"node-a", "node-b", "node-c"}[i]}})
+			}
+		}
+	}
+	within := func(values ...string) state {
+		return func(r *reading) {
+			r.members[2].class.AllowedTopologies = []corev1.TopologySelectorTerm{{MatchLabelExpressions: []corev1.TopologySelectorLabelRequirement{{Key: "zone", Values: values}}}}
+		}
+	}
+	taint := corev1.Taint{Key: "etcd", Value: "only", Effect: corev1.TaintEffectNoSchedule}
+	for _, c := range []struct {
+		name string
+		is   state
+		want bool
+	}{
+		{"nothing speaks against it", all(), true},
+		{"the Nodes are not known", func(r *reading) { r.nodes = nil }, false},
+		{"it is not open", func(r *reading) { r.nodes[0].open = false }, false},
+		{"its taint forbids scheduling", tainted(taint), false},
+		{"its taint forbids running", tainted(corev1.Taint{Key: "etcd", Effect: corev1.TaintEffectNoExecute}), false},
+		{"its taint prefers no scheduling", tainted(corev1.Taint{Key: "etcd", Effect: corev1.TaintEffectPreferNoSchedule}), true},
+		{"its taint is tolerated", tainted(taint, corev1.Toleration{Key: "etcd", Operator: corev1.TolerationOpEqual, Value: "only"}), true},
+		{"another taint is tolerated", tainted(taint, corev1.Toleration{Key: "etcd", Operator: corev1.TolerationOpEqual, Value: "other"}), false},
+		{"it lacks a label of the selector", func(r *reading) { r.set.Spec.Template.Spec.NodeSelector = map[string]string{"disk": "fast"} }, false},
+		{"it has the label of the selector", func(r *reading) {
+			r.set.Spec.Template.Spec.NodeSelector, r.nodes[0].labels["disk"] = map[string]string{"disk": "fast"}, "fast"
+		}, true},
+		{"another member lies on it", all(spread("kubernetes.io/hostname"), func(r *reading) { r.members[1].pod.Spec.NodeName = "node-d" }), false},
+		{"the member itself lies on it", all(spread("kubernetes.io/hostname"), func(r *reading) { r.members[2].pod.Spec.NodeName = "node-d" }), true},
+		{"another member lies in its zone", all(spread("kubernetes.io/hostname", "zone"), zones("a", "a", "b")), false},
+		{"the others lie in other zones", all(spread("kubernetes.io/hostname", "zone"), zones("c", "a", "b")), true},
+		{"it is in no zone", all(spread("zone"), func(r *reading) {}), false},
+		{"another member lies in its zone, and nothing spreads the pods", zones("a", "a", "b"), true},
+		{"the class is not known", func(r *reading) { r.members[2].class = nil }, false},
+		{"the class has no provisioner", func(r *reading) { r.members[2].class.Provisioner = "" }, false},
+		{"the class makes no volumes", func(r *reading) { r.members[2].class.Provisioner = "kubernetes.io/no-provisioner" }, false},
+		{"the class makes volumes in its zone", all(zones("a"), within("b", "a")), true},
+		{"the class makes volumes in another zone", all(zones("a"), within("b")), false},
+	} {
+		if got := three(silent(2), spare(2), c.is).taken(2); got != c.want {
+			t.Errorf("%s: that it takes the pod is %t", c.name, got)
 		}
 	}
 }
@@ -603,6 +774,11 @@ func TestTheNextPassComesWhenSomethingCanHappen(t *testing.T) {
 		{"with a member that joins", three(joining(2)), false, 0, time.Second},
 		{"with a word on a pod", three(carries(2, etcdpage.Word{ID: word1})), false, 0, time.Second},
 		{"with a pod that ends", three(ends(2)), false, 0, time.Second},
+		{"with a pod on record that is to end", three(older(1), toEnd(1)), false, 0, time.Second},
+		{"when an older voter has served nobody for ten seconds", three(older(1), silent(1)), false, 3 * time.Second, 7 * time.Second},
+		{"when a Node has not been Ready for five minutes", three(silent(1), on(1, nodeUnready)), false, 290 * time.Second, 10 * time.Second},
+		{"when a volume has been gone for a minute", three(volumeIsGone(1)), false, 20 * time.Second, 40 * time.Second},
+		{"when a pod has had no Node for a minute", three(unplaced(1, 20*time.Second)), false, time.Hour, 40 * time.Second},
 		{"when an unanswered pod of an older template has had its minute", one(formed, older(0)), false, 20 * time.Second, 40 * time.Second},
 		{"with an unanswered pod of the newest template", one(formed), false, 20 * time.Second, time.Minute},
 		{"when the voters beside an older one have served long enough", three(older(1)), false, 20 * time.Second, 25 * time.Second},

@@ -6,6 +6,7 @@ package members
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"time"
@@ -20,6 +21,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
@@ -41,6 +43,9 @@ func (r *Reconciler) change(ctx context.Context, read *reading, m memory, now ti
 			return true, err
 		}
 		logf.FromContext(ctx).V(1).Info("a change of the etcd cluster is refused", "pod", read.podName(s.of), "error", refused.Error())
+		if s.do == evictPod {
+			r.keepRefusal(read, s.of, refused, now)
+		}
 		waits = cmp.Or(waits, s.waits)
 	}
 	return false, r.record(ctx, read, read.records, read.replicas(), waits, m, now)
@@ -78,26 +83,48 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 		return nil, r.annotate(ctx, of.claim, lodiav1alpha1.EtcdDataAnnotation, holdsData)
 	case deleteClaim:
 		live, err := r.readLive(ctx, read, s.of)
-		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion || !live.reclaims(s.of, now) {
+		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion {
 			return nil, err
+		}
+		r.survey(ctx, live, s.of)
+		r.seek(ctx, live, m, now, true)
+		if !live.reclaims(s.of, m, now) {
+			return nil, nil
 		}
 		claim := live.members[s.of].claim
 		log.Info("the etcd member's claim is deleted", "claim", claim.Name, "uid", claim.UID)
 		return nil, gone(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID, ResourceVersion: &claim.ResourceVersion}))
 	case deletePod:
 		live, err := r.readLive(ctx, read, s.of)
-		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion || !live.outlived(s.of) {
+		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion {
 			return nil, err
 		}
-		log.Info("the etcd member's pod is deleted after its claim", "uid", of.pod.UID)
-		return nil, gone(r.Delete(ctx, of.pod, client.Preconditions{UID: &of.pod.UID}))
-	case replacePod, evictPod:
+		r.survey(ctx, live, s.of)
+		if !live.outlived(s.of, m, now) {
+			return nil, nil
+		}
+		options := []client.DeleteOption{client.Preconditions{UID: &of.pod.UID}}
+		// Nobody on such a Node tells that the pod has ended.
+		// Its etcd may run on, and can elect nobody, since its member left the list first.
+		force := live.cutOff(s.of, m, now)
+		if force {
+			options = append(options, client.GracePeriodSeconds(0))
+		}
+		log.Info("the etcd member's pod is deleted after its claim", "uid", of.pod.UID, "node", of.pod.Spec.NodeName, "force", force)
+		return nil, gone(r.Delete(ctx, of.pod, options...))
+	case evictPod:
 		live, err := r.readLive(ctx, read, s.of)
 		if err != nil || live == nil || !live.replaceable(s.of) {
 			return nil, err
 		}
-		if s.do == evictPod {
-			return r.evict(ctx, of.pod)
+		return r.evict(ctx, of.pod)
+	case replacePod:
+		live, err := r.readLive(ctx, read, s.of)
+		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion || !live.replaceable(s.of) {
+			return nil, err
+		}
+		if live.ends(m, now) != read.ends(m, now) {
+			return nil, nil
 		}
 		log.Info("the etcd member's pod of an older template is deleted", "uid", of.pod.UID)
 		return nil, gone(r.Delete(ctx, of.pod, client.Preconditions{UID: &of.pod.UID}))
@@ -121,12 +148,16 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 	return nil, nil
 }
 
-// readLive is the reading with the StatefulSet and the member's claim as the API server has them now, and nil where one is gone or another.
+// readLive is the reading with the StatefulSet, the member's claim and its pod as the API server has them now, and nil where one is gone or another.
 // The cache may not know yet that the claim is marked for deletion, and then the data goes with the pod.
 func (r *Reconciler) readLive(ctx context.Context, read *reading, i int) (*reading, error) {
-	live, claim := *read, &corev1.PersistentVolumeClaim{}
+	live, claim, pod := *read, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}
 	live.set = &appsv1.StatefulSet{}
-	for _, each := range []struct{ cached, live client.Object }{{read.set, live.set}, {read.members[i].claim, claim}} {
+	of := []struct{ cached, live client.Object }{{read.set, live.set}, {read.members[i].claim, claim}}
+	if read.members[i].pod != nil {
+		of, live.members[i].pod = append(of, struct{ cached, live client.Object }{read.members[i].pod, pod}), pod
+	}
+	for _, each := range of {
 		if stands, err := r.stands(ctx, each.cached, each.live); err != nil || !stands {
 			return nil, err
 		}
@@ -232,10 +263,34 @@ func (r *Reconciler) evict(ctx context.Context, pod *corev1.Pod) (refused, err e
 		ObjectMeta:    metav1.ObjectMeta{Namespace: pod.Namespace, Name: pod.Name},
 		DeleteOptions: &metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(pod.UID))},
 	})
-	if apierrors.IsTooManyRequests(err) || err != nil && call.Err() != nil && ctx.Err() == nil {
+	if apierrors.IsTooManyRequests(err) || apierrors.IsForbidden(err) || twoBudgets(err) || err != nil && call.Err() != nil && ctx.Err() == nil {
 		return err, nil
 	}
 	return nil, gone(err)
+}
+
+// twoBudgets is of an answer without a reason, which the API server gives for a pod under more than one budget
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/registry/core/pod/storage/eviction.go#L230-L237).
+func twoBudgets(err error) bool {
+	_, answered := errors.AsType[*apierrors.StatusError](err)
+	return answered && apierrors.ReasonForError(err) == metav1.StatusReasonUnknown
+}
+
+// keepRefusal has the budget's own account where the API server gives one.
+func (r *Reconciler) keepRefusal(read *reading, i int, refused error, now time.Time) {
+	why := apistatus.Why(refused)
+	if cause, ok := apierrors.StatusCause(refused, policyv1.DisruptionBudgetCause); ok {
+		why = apistatus.Line(cause.Message)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.remembered[client.ObjectKeyFromObject(read.cp)]
+	of := &m.members[i]
+	if of.denied.IsZero() {
+		of.denied = now
+	}
+	of.denial = why
+	r.remembered[client.ObjectKeyFromObject(read.cp)] = m
 }
 
 // gone takes an object that is not there any more, or has changed since, for what the next pass finds.

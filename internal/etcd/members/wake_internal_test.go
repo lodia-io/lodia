@@ -11,5 +11,5 @@ import (
 )
 
 func TestAChangeOfTheControlPlaneWakesThePassOnlyWhereItChangesIt(t *testing.T) {
-	waketest.Wakes(t, wake.On(wake.Copy, wakes), "metadata.uid", "metadata.deletionTimestamp", "spec.paused")
+	waketest.Wakes(t, wake.On(reads, wakes), "metadata.uid", "metadata.deletionTimestamp", "spec.paused", "status.conditions[DatastoreReady].reason")
 }

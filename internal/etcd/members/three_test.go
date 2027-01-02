@@ -46,7 +46,7 @@ func (n *tenant) wants(members int32) {
 }
 
 func (n *tenant) ask(i int, call func(context.Context, *clientv3.Client) error) error {
-	etcd, err := n.members.Etcd.Connect(n.t.Context(), "dev", n.set(), n.podOf(i))
+	etcd, err := n.etcd.Connect(n.t.Context(), "dev", n.set(), n.podOf(i))
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,15 @@ func asACluster(set *appsv1.StatefulSet) {
 
 func newTenantOfThree(t *testing.T) *tenant {
 	t.Helper()
-	n := newTenantWith(t, asACluster)
+	return newTenantOfThreeWith(t, func(*appsv1.StatefulSet) {})
+}
+
+func newTenantOfThreeWith(t *testing.T, change func(*appsv1.StatefulSet)) *tenant {
+	t.Helper()
+	n := newTenantWith(t, func(set *appsv1.StatefulSet) {
+		asACluster(set)
+		change(set)
+	})
 	testenv.EventuallyWithin(t, time.Minute, func() error {
 		n.run()
 		answer, err := n.members.Etcd.Ask(t.Context(), "dev", n.set(), n.pod())
@@ -117,7 +125,7 @@ func newTenantOfThree(t *testing.T) *tenant {
 		}
 		return err
 	})
-	n.change = func(*appsv1.StatefulSet) {}
+	n.change = change
 	n.in.Members = etcd.MostMembers
 	n.losesTheStatefulSet()
 	n.passes(1)
@@ -191,7 +199,7 @@ func (n *tenant) writes() *writer {
 					if pod.Status.PodIP == "" {
 						continue
 					}
-					etcds[i], _ = n.members.Etcd.Connect(n.t.Context(), "dev", n.set(), pod)
+					etcds[i], _ = n.etcd.Connect(n.t.Context(), "dev", n.set(), pod)
 				}
 				call, done := context.WithTimeout(ctx, time.Second)
 				name := fmt.Sprintf("/written/%06d", key)
@@ -978,9 +986,7 @@ func TestMembersComeAndGoTheSameUnderAControllerThatEndsAfterEachWrite(t *testin
 	n.livesThrough()
 }
 
-func TestMembersComeAndGoTheSameWhenEachRequestFirstFails(t *testing.T) {
-	t.Parallel()
-	n := newTenantOfThree(t)
+func (n *tenant) failsEachRequestFirst() {
 	failed := map[string]bool{}
 	n.sent.Answer = func(request string) error {
 		if failed[request] {
@@ -994,6 +1000,12 @@ func TestMembersComeAndGoTheSameWhenEachRequestFirstFails(t *testing.T) {
 		return apierrors.NewInternalError(errors.New("the API server is away"))
 	}
 	n.fails = func(err error) bool { return strings.Contains(err.Error(), "the API server is away") }
+}
+
+func TestMembersComeAndGoTheSameWhenEachRequestFirstFails(t *testing.T) {
+	t.Parallel()
+	n := newTenantOfThree(t)
+	n.failsEachRequestFirst()
 	n.livesThrough()
 }
 
@@ -1024,10 +1036,8 @@ func (l *lagging) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 	return nil
 }
 
-func TestTwoControllersTakeOneLearnerAtATimeAndNoClaimOfAVoter(t *testing.T) {
-	t.Parallel()
-	n := newTenant(t)
-	n.bears()
+func (n *tenant) besideAnother() (ends func()) {
+	t := n.t
 	second := &members.Reconciler{
 		Client: &lagging{Client: env.Client, last: map[string]client.Object{}}, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd,
 	}
@@ -1070,13 +1080,23 @@ func TestTwoControllersTakeOneLearnerAtATimeAndNoClaimOfAVoter(t *testing.T) {
 		t.Logf("a pass of the first controller ends with %v", err)
 		return true
 	}
+	return func() {
+		cancel()
+		ended.Wait()
+	}
+}
+
+func TestTwoControllersTakeOneLearnerAtATimeAndNoClaimOfAVoter(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	ends := n.besideAnother()
 	w := n.writes()
 	n.wants(3)
 	n.until("the three vote", func() bool { return n.vote(3) })
 	n.wants(1)
 	n.until("one votes", func() bool { return n.vote(1) })
-	cancel()
-	ended.Wait()
+	ends()
 	w.ends()
 	if err := w.lostBy(0); err != nil {
 		t.Error(err)

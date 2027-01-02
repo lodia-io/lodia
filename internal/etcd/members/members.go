@@ -47,7 +47,7 @@ const (
 // Reconciler reads from the cache of its Client, so that a tenant at rest costs the API server nothing.
 type Reconciler struct {
 	client.Client
-	// Reader is live, and is asked right before what cannot be taken back and nowhere else.
+	// Reader is live, and is asked right before what cannot be taken back, and for the Nodes and the volumes of members that do not serve.
 	Reader client.Reader
 	Record *consistency.Record
 	Etcd   *etcd.Client
@@ -55,7 +55,10 @@ type Reconciler struct {
 
 	mu         sync.Mutex
 	remembered map[types.NamespacedName]memory
-	logs       faillog.Logs
+	// listed are the cluster's Nodes as they were at listedAt, for every tenant.
+	listed   []node
+	listedAt time.Time
+	logs     faillog.Logs
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -65,10 +68,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: passTime, RateLimiter: consistency.BackOff()}).
-		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(wake.On(wake.Copy, wakes))).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(wake.On(reads, wakes))).
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(wake.Labelled)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(wake.Labelled), builder.WithPredicates(ofEtcd)).
 		Complete(r)
+}
+
+func reads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Reason})
+	return c
 }
 
 func wakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
@@ -83,7 +92,10 @@ func wakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
@@ -103,7 +115,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	cp := wake.Copy(stored)
+	cp := reads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		// What held before a pause may not have held in it.
 		r.forget(key)
@@ -114,7 +126,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		return ctrl.Result{}, err
 	}
 	now := r.Clock.Now()
+	for i := range read.members {
+		r.survey(ctx, read, i)
+	}
 	m := r.remember(key, read, now)
+	r.seek(ctx, read, m, now, false)
 	changed, err := r.change(ctx, read, m, now)
 	if err != nil {
 		return ctrl.Result{}, err

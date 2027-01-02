@@ -22,9 +22,11 @@ import (
 	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -75,11 +77,14 @@ type tenant struct {
 	in      etcd.Inputs
 	change  func(*appsv1.StatefulSet)
 	kubelet *etcdtest.StandIn
+	etcd    *etcd.Client
 	members *members.Reconciler
 	clock   *clocktesting.FakePassiveClock
 	sent    *testenv.Requests
 	says    func(line string)
 	ends    bool
+	shutOut bool
+	reads   func(runtime.Object) error
 	fails   func(error) bool
 	born    string
 	formed  string
@@ -130,15 +135,53 @@ func newTenantWith(t *testing.T, change func(*appsv1.StatefulSet)) *tenant {
 		},
 	}
 	n.kubelet = etcdtest.New(t, env.Client, ns.Name, helper)
+	n.etcd = &etcd.Client{Secrets: env.Client, Dial: n.kubelet.Dial}
 	n.restart()
 	n.build()
 	return n
 }
 
+func (n *tenant) live() client.Client {
+	return interceptor.NewClient(env.Client, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if n.reads != nil {
+				obj.SetName(key.Name)
+				if err := n.reads(obj); err != nil {
+					return err
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if n.reads != nil {
+				if err := n.reads(list); err != nil {
+					return err
+				}
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+}
+
+func cached() client.WithWatch {
+	return interceptor.NewClient(env.Client, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		switch obj.(type) {
+		case *corev1.Node, *corev1.PersistentVolume, *storagev1.StorageClass:
+			return fmt.Errorf("%T %s is read from the cache", obj, key.Name)
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+}
+
 func (n *tenant) restart() {
 	n.members = &members.Reconciler{
-		Client: n.sent.Writes(env.Client), Reader: env.Client, Clock: n.clock,
-		Etcd: &etcd.Client{Secrets: env.Client, Dial: n.kubelet.Dial},
+		Client: n.sent.Writes(cached()), Reader: n.live(), Clock: n.clock,
+		Etcd: &etcd.Client{Secrets: env.Client, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if n.shutOut {
+				return nil, errors.New("the operator is shut out")
+			}
+			return n.kubelet.Dial(ctx, network, address)
+		}},
 	}
 }
 
@@ -915,7 +958,7 @@ func TestACacheThatStillShowsThePodBeforeDoesNotEndTheNext(t *testing.T) {
 	n.members.Client = &stale{Client: n.members.Client, shows: before}
 	n.pass()
 	n.after(time.Minute)
-	if _, sent := n.pass(); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
+	if _, sent := n.pass(); len(sent) != 0 {
 		t.Errorf("the pass sends %q", sent)
 	}
 	if pod := n.pod(); pod.UID != next || !pod.DeletionTimestamp.IsZero() {

@@ -4,6 +4,7 @@
 package members_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +12,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -94,18 +97,52 @@ func allows(disruptions int32) func(*policyv1.PodDisruptionBudget) {
 	}
 }
 
+func TestAPodMadeAnewUnderTheOldNameIsNotDeleted(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.bears()
+	before := n.pod()
+	n.shutOut = true
+	n.buildsANewerTemplate()
+	var anew types.UID
+	n.sent.Answer = func(request string) error {
+		if anew == "" && request == "delete Pod dev-etcd-0" {
+			if err := env.Client.Delete(t.Context(), before); err != nil {
+				return err
+			}
+			for anew == "" || anew == before.UID {
+				n.run()
+				anew = n.pod().UID
+			}
+		}
+		return nil
+	}
+	n.passes(1)
+	n.after(time.Minute)
+	n.until("the pod is made anew", func() bool { return anew != "" })
+	if pod := n.pod(); pod.UID != anew || !pod.DeletionTimestamp.IsZero() {
+		t.Errorf("the pod %s, made anew as %s, ends at %v", pod.UID, anew, pod.DeletionTimestamp)
+	}
+}
+
 func TestAnEvictionGoesByTheBudgetAndByThePodsUID(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
 	n.bears()
-	if err := env.Client.Create(t.Context(), &policyv1.PodDisruptionBudget{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: n.in.ControlPlane.Namespace},
-		Spec: policyv1.PodDisruptionBudgetSpec{
-			MaxUnavailable: new(intstr.FromInt32(1)), Selector: &metav1.LabelSelector{MatchLabels: etcd.PodLabels("dev")},
-		},
-	}); err != nil {
-		t.Fatal(err)
+	over := func(name string) *policyv1.PodDisruptionBudget {
+		t.Helper()
+		budget := &policyv1.PodDisruptionBudget{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: n.in.ControlPlane.Namespace},
+			Spec: policyv1.PodDisruptionBudgetSpec{
+				MaxUnavailable: new(intstr.FromInt32(1)), Selector: &metav1.LabelSelector{MatchLabels: etcd.PodLabels("dev")},
+			},
+		}
+		if err := env.Client.Create(t.Context(), budget); err != nil {
+			t.Fatal(err)
+		}
+		return budget
 	}
+	over("dev-etcd")
 	const evicts = "create eviction of Pod dev-etcd-0"
 	n.budget(allows(0))
 	first := n.pod().UID
@@ -116,6 +153,31 @@ func TestAnEvictionGoesByTheBudgetAndByThePodsUID(t *testing.T) {
 	if waits := n.waits(); waits != "Pod dev-etcd-0 is of an older template, and its eviction is refused" {
 		t.Errorf("it waits for %q", waits)
 	}
+
+	tells := func(why string) {
+		t.Helper()
+		if sent := n.passes(2); !slices.Contains(sent, evicts) || n.pod().UID != first {
+			t.Errorf("it sends %q", sent)
+		}
+		if waits, want := n.waits(), "Pod dev-etcd-0 is of an older template, and its eviction has been refused for 10m: "+why; waits != want {
+			t.Errorf("it waits for %q, want %q", waits, want)
+		}
+	}
+	n.after(10 * time.Minute)
+	tells("The disruption budget dev-etcd needs 1 healthy pods and has 1 currently")
+	second := over("another")
+	tells("This pod has more than one PodDisruptionBudget, which the eviction subresource does not support.")
+	if err := env.Client.Delete(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	n.sent.Answer = func(request string) error {
+		if request == evicts {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "dev-etcd-0", errors.New("the count of disrupted pods is too large"))
+		}
+		return nil
+	}
+	tells(`pods "dev-etcd-0" is forbidden: the count of disrupted pods is too large`)
+	n.sent.Answer = nil
 
 	budget := &policyv1.PodDisruptionBudget{}
 	n.get(budget, "dev-etcd")
@@ -141,7 +203,7 @@ func TestAnEvictionGoesByTheBudgetAndByThePodsUID(t *testing.T) {
 		}
 		return nil
 	}
-	if _, sent := n.pass(); !slices.Equal(sent, []string{evicts}) {
+	if _, sent := n.pass(); !slices.Contains(sent, evicts) {
 		t.Fatalf("the pass sends %q", sent)
 	}
 	if pod := n.pod(); pod.UID != next || next == first || !pod.DeletionTimestamp.IsZero() {
