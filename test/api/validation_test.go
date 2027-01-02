@@ -39,6 +39,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/versions"
 )
 
 var (
@@ -2719,6 +2721,9 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a store provider of its own", "Azure", []string{"spec", "backup", "store", "provider"}, `spec.backup.store.provider: Unsupported value: "Azure"`},
 		{"the store provider ABS", "ABS", []string{"spec", "backup", "store", "provider"}, `spec.backup.store.provider: Unsupported value: "ABS"`},
 		{"the store provider Swift", "Swift", []string{"spec", "backup", "store", "provider"}, `spec.backup.store.provider: Unsupported value: "Swift"`},
+		{"a storage class of a subdomain", "ssd.example.com", []string{"spec", "storage", "storageClassName"}, ""},
+		{"a storage class of 253 characters", longPrefix(253), []string{"spec", "storage", "storageClassName"}, ""},
+		{"a storage class of capitals and an underscore", "Fast_SSD", []string{"spec", "storage", "storageClassName"}, subdomain},
 		{"a reclaim policy of its own", "Recycle", []string{"spec", "storage", "reclaimPolicy"}, `spec.storage.reclaimPolicy: Unsupported value: "Recycle"`},
 	}
 	for _, c := range cases {
@@ -2726,7 +2731,30 @@ func TestDatastoreClassValidation(t *testing.T) {
 			obj := example(t, "datastoreclass.yaml", "validation")
 			set(t, obj, c.value, c.path...)
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+			if c.want == "" {
+				expectItsStatefulSet(t, obj)
+			}
 		})
+	}
+}
+
+func expectItsStatefulSet(t *testing.T, admitted *unstructured.Unstructured) {
+	t.Helper()
+	ensureNamespaces(t, "team-a")
+	class := &lodiav1alpha1.DatastoreClass{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(admitted.Object, class); err != nil {
+		t.Fatal(err)
+	}
+	set, err := etcd.StatefulSet(etcd.Inputs{
+		ControlPlane: &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "4b3b2f0e-6f0a-4f0e-9d55-0d1f3a6c7e21"}},
+		Class:        class, Generation: 1, Members: 1, HelperImage: "registry.example/lodia-etcd:test", EtcdImage: versions.EtcdImage, Revision: "v0.0.0-test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.ResourceVersion = ""
+	if err := k8s.Create(context.Background(), set, client.DryRunAll); err != nil {
+		t.Errorf("the class is taken, and the StatefulSet of its etcd is not: %v", err)
 	}
 }
 
@@ -2777,6 +2805,9 @@ func TestStorageHoldsThreeTimesTheQuotaAndTheLogOfEtcd(t *testing.T) {
 				set(t, obj, c.etcd, "spec", "etcd")
 			}
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+			if c.want == "" {
+				expectItsStatefulSet(t, obj)
+			}
 		})
 	}
 }

@@ -970,7 +970,7 @@ EtcdStorage is the members' persistent volumes.
 
 | Field | Type | |
 | --- | --- | --- |
-| `storageClassName` | string | The StorageClass; absent means the cluster's default. A change reaches only an etcd created after it. |
+| `storageClassName` | string | The StorageClass, a lowercase DNS subdomain; absent means the cluster's default. A change reaches only an etcd created after it. |
 | `size` **required** | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | size of each member's volume. A change reaches only an etcd created after it: the volumes of a running one never grow. |
 | `reclaimPolicy` | string | What happens to the volumes and the continuous snapshots of a deleted ControlPlane: Delete deletes both, the snapshots on S3-compatible stores alone; Retain keeps both, and so does a class that is gone. Default: `Retain`. One of Delete, Retain. |
 

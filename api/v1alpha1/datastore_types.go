@@ -87,11 +87,12 @@ type CronSchedule string
 
 // EtcdStorage is the members' persistent volumes.
 type EtcdStorage struct {
-	// storageClassName is the StorageClass; absent means the cluster's default.
+	// storageClassName is the StorageClass, a lowercase DNS subdomain; absent means the cluster's default.
 	// A change reaches only an etcd created after it.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')",message="must be a lowercase DNS subdomain"
 	StorageClassName string `json:"storageClassName,omitempty"`
 
 	// size of each member's volume. A change reaches only an etcd created after it: the volumes of a running one never grow.

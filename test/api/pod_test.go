@@ -156,6 +156,9 @@ func TestPlacementAndResourcesTakeTheRulesOfPodValidation(t *testing.T) {
 				obj := example(t, p.file, "placement")
 				set(t, obj, c.placement, strings.Split(p.name, ".")...)
 				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+				if c.want == "" && p.file == "datastoreclass.yaml" {
+					expectItsStatefulSet(t, obj)
+				}
 			})
 		}
 	}
@@ -165,6 +168,9 @@ func TestPlacementAndResourcesTakeTheRulesOfPodValidation(t *testing.T) {
 				obj := example(t, p.file, "resources")
 				set(t, obj, c.resources, strings.Split(p.name, ".")...)
 				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+				if c.want == "" && p.file == "datastoreclass.yaml" {
+					expectItsStatefulSet(t, obj)
+				}
 			})
 		}
 	}

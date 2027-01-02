@@ -429,11 +429,14 @@ spec:
                     x-kubernetes-int-or-string: true
                   storageClassName:
                     description: |-
-                      storageClassName is the StorageClass; absent means the cluster's default.
+                      storageClassName is the StorageClass, a lowercase DNS subdomain; absent means the cluster's default.
                       A change reaches only an etcd created after it.
                     maxLength: 253
                     minLength: 1
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be a lowercase DNS subdomain
+                      rule: self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')
                 required:
                 - size
                 type: object
