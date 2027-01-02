@@ -241,7 +241,7 @@ func TestTheHelperEndsAsItsEtcdDid(t *testing.T) {
 
 func TestRevisionPrintsOneObjectOrEndsWithOneLine(t *testing.T) {
 	t.Parallel()
-	f := flagsFor(t, testetcd.EngineBinary(t))
+	f := flagsFor(t, testetcd.Binary(t))
 	p := lodiaEtcd(t, f.line()...)
 	p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := p.Start(); err != nil {

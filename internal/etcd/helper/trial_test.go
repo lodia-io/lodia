@@ -322,8 +322,8 @@ func TestASaveIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 	t.Parallel()
 	s := aSave(t)
 	m := newMember(t)
-	m.stands("etcd", alone+runs, testetcd.EngineBinary(t))
-	m.stands("etcdutl", waits+restores, testetcd.EngineBinary(t))
+	m.stands("etcd", alone+runs, testetcd.Binary(t))
+	m.stands("etcdutl", waits+restores, testetcd.Binary(t))
 	m.cfg.Etcd = append(m.cfg.Etcd, "--quota-backend-bytes=67108864")
 	m.say(written(s.word(wordA, false)))
 	m.start()
@@ -387,7 +387,7 @@ func TestATrialsEtcdHasTheHelpersOwnFlagsAndNoVariableOfEtcds(t *testing.T) {
 		_ = l.Close()
 	}
 	m := newMember(t)
-	m.stands("etcd", alone+runs, testetcd.EngineBinary(t))
+	m.stands("etcd", alone+runs, testetcd.Binary(t))
 	m.cfg.Etcd = append(m.cfg.Etcd, "--quota-backend-bytes", "67108864")
 	m.fetch(wordA, s.raw)
 	m.say(written(s.word(wordA, false)))
@@ -429,8 +429,8 @@ func TestASaveReplacesTheDataThatItsWordGivesUp(t *testing.T) {
 	t.Parallel()
 	s := aSave(t)
 	m := newMember(t)
-	m.stands("etcd", alone+runs, testetcd.EngineBinary(t))
-	m.stands("etcdutl", waits+restores, testetcd.EngineBinary(t))
+	m.stands("etcd", alone+runs, testetcd.Binary(t))
+	m.stands("etcdutl", waits+restores, testetcd.Binary(t))
 	m.times.serve = 10 * time.Second
 	m.write("etcd.aside/member/snap/db", "older")
 	m.born()
@@ -495,7 +495,7 @@ func TestAWordWhoseGoCameWithItIsTriedFirst(t *testing.T) {
 func TestEmptyReplacesTheDataThatItGivesUp(t *testing.T) {
 	t.Parallel()
 	m := newMember(t)
-	m.stands("etcd", alone+runs, testetcd.EngineBinary(t))
+	m.stands("etcd", alone+runs, testetcd.Binary(t))
 	m.born()
 	m.put()
 	word := etcdpage.Word{ID: wordB, From: etcdpage.FromEmpty, GiveUp: new(m.cluster(wordA))}
@@ -664,10 +664,10 @@ exit 2`, says: []string{"etcd on what was restored: panic: failed to recover, an
 			m := newMember(t)
 			m.log(oneEntry)
 			if c.etcd != "" {
-				m.stands("etcd", c.etcd, testetcd.EngineBinary(t))
+				m.stands("etcd", c.etcd, testetcd.Binary(t))
 			}
 			if c.etcdutl != "" {
-				m.stands("etcdutl", c.etcdutl, testetcd.EngineBinary(t))
+				m.stands("etcdutl", c.etcdutl, testetcd.Binary(t))
 			}
 			if c.with != nil {
 				c.with(m)
@@ -739,8 +739,8 @@ func TestATrialThatHangsIsEndedAtItsBound(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			m := newMember(t)
-			m.stands("etcd", c.etcd, testetcd.EngineBinary(t))
-			m.stands("etcdutl", c.etcdutl, testetcd.EngineBinary(t))
+			m.stands("etcd", c.etcd, testetcd.Binary(t))
+			m.stands("etcdutl", c.etcdutl, testetcd.Binary(t))
 			c.with(m)
 			m.log(oneEntry)
 			m.times.trial, m.times.keys = 4*time.Second, 500*time.Millisecond
@@ -761,7 +761,7 @@ func TestTheNextWordIsTriedAfterOneThatHung(t *testing.T) {
 	s := aSave(t)
 	m := newMember(t)
 	m.stands("etcdutl", `case "$*" in *`+wordA+`*) `+sleeps+`;; esac
-`+restores, testetcd.EngineBinary(t))
+`+restores, testetcd.Binary(t))
 	m.times.trial = 20 * time.Second
 	m.fetch(wordA, s.raw)
 	m.fetch(wordB, s.raw)
@@ -804,8 +804,8 @@ func TestAWordThatIsTakenOffEndsItsTrialAndTheMemberRunsOn(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				m := newMember(t)
-				m.stands("etcd", alone+c.etcd, testetcd.EngineBinary(t))
-				m.stands("etcdutl", c.etcdutl, testetcd.EngineBinary(t))
+				m.stands("etcd", alone+c.etcd, testetcd.Binary(t))
+				m.stands("etcdutl", c.etcdutl, testetcd.Binary(t))
 				m.born()
 				m.put()
 				word := s.word(wordB, false)
@@ -850,7 +850,7 @@ func TestAWordThatCannotBeReadForAMomentEndsNoTrial(t *testing.T) {
 	t.Parallel()
 	s := aSave(t)
 	m := newMember(t)
-	m.stands("etcdutl", paused+"\n"+waits+restores, testetcd.EngineBinary(t))
+	m.stands("etcdutl", paused+"\n"+waits+restores, testetcd.Binary(t))
 	m.fetch(wordA, s.raw)
 	m.say(written(s.word(wordA, false)))
 	m.start()
@@ -869,7 +869,7 @@ func TestAHelperThatIsToldToEndDuringATrialCutsItAndDeletesNothing(t *testing.T)
 	t.Parallel()
 	s := aSave(t)
 	m := newMember(t)
-	m.stands("etcdutl", "trap '' TERM\n"+strings.Replace(pauses, sleeps, "while :; do sleep 0.1; done", 1), testetcd.EngineBinary(t))
+	m.stands("etcdutl", "trap '' TERM\n"+strings.Replace(pauses, sleeps, "while :; do sleep 0.1; done", 1), testetcd.Binary(t))
 	m.fetch(wordA, s.raw)
 	m.say(written(s.word(wordA, true)))
 	p := m.spawn(&m.trial)
@@ -893,7 +893,7 @@ func TestAHelperThatIsToldToEndDuringATrialCutsItAndDeletesNothing(t *testing.T)
 		t.Errorf("the termination message is %s, %v, want the page of that moment and the end", raw, err)
 	}
 
-	m.stands("etcdutl", restores, testetcd.EngineBinary(t))
+	m.stands("etcdutl", restores, testetcd.Binary(t))
 	m.start()
 	m.serves(wordA, s, 0)
 }
@@ -947,7 +947,7 @@ while :; do sleep 0.05; done`, false, 5, "the end of the trial's etcd: failed to
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			m := memberOn(t, "127.0.0.1", paused+"\n"+c.etcd, testetcd.EngineBinary(t))
+			m := memberOn(t, "127.0.0.1", paused+"\n"+c.etcd, testetcd.Binary(t))
 			cluster := m.cluster(wordA)
 			if c.other {
 				cluster = inLog

@@ -409,7 +409,7 @@ func TestAHelperThatIsKilledDuringATrialEndsInOneCluster(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			m := newMember(t)
-			m.stands("etcd", alone+runs, testetcd.EngineBinary(t))
+			m.stands("etcd", alone+runs, testetcd.Binary(t))
 			m.born()
 			m.put()
 			m.stop()
@@ -418,11 +418,11 @@ func TestAHelperThatIsKilledDuringATrialEndsInOneCluster(t *testing.T) {
 			word.GiveUp = new(m.cluster(wordA))
 			m.say(written(word))
 			m.fetch(wordB, s.raw)
-			m.stands("etcdutl", c.etcdutl, testetcd.EngineBinary(t))
+			m.stands("etcdutl", c.etcdutl, testetcd.Binary(t))
 			p := m.spawn(&m.trial)
 			c.until(m)
 			p.kill()
-			m.stands("etcdutl", restores, testetcd.EngineBinary(t))
+			m.stands("etcdutl", restores, testetcd.Binary(t))
 			kept := m.claim + ".kept"
 			copied(t, m.claim, kept)
 
