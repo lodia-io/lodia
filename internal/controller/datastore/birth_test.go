@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
@@ -212,6 +213,85 @@ func TestNoBirthIsDecidedWhereTheCacheAloneShowsNoStatefulSet(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNoEtcdIsMadeForAControlPlaneThatOnlyTheCacheStillShows(t *testing.T) {
+	t.Parallel()
+	unanswered := errors.New("injected: the API server does not answer")
+	goes := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+		t.Helper()
+		held := client.MergeFrom(cp.DeepCopy())
+		cp.Finalizers = nil
+		if err := errors.Join(k8s.Patch(t.Context(), cp, held), k8s.Delete(t.Context(), cp)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*testing.T, *lodiav1alpha1.ControlPlane)
+		live   client.Reader
+		fails  error
+	}{
+		{"it is being deleted", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			if err := k8s.Delete(t.Context(), cp); err != nil {
+				t.Fatal(err)
+			}
+		}, k8s, nil},
+		{"it is gone", goes, k8s, nil},
+		{"another has its name", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			goes(t, cp)
+			create(t, controlPlane(cp.Namespace, cp.Name, cp.Namespace))
+		}, k8s, nil},
+		{"the live read gets no answer", func(*testing.T, *lodiav1alpha1.ControlPlane) {}, interceptor.NewClient(k8s, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+					return unanswered
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}), unanswered},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ns := namespace(t)
+			createClass(t, newClass(ns, "Retain"))
+			decidedTenant(t, ns, "dev", ns, func(cp *lodiav1alpha1.ControlPlane) {
+				controllerutil.AddFinalizer(cp, lodiav1alpha1.DatastoreFinalizer)
+			})
+			shown := getControlPlane(t, ns, "dev")
+			c.change(t, shown.DeepCopy())
+			var requests testenv.Requests
+			result, err := passOf(t, builder(requests.Writes(caching(shown)), c.live, revision), ns, "dev")
+			if sent := slices.DeleteFunc(requests.Take(), func(request string) bool { return !slices.Contains(etcdWrites, request) }); len(sent) > 0 {
+				t.Errorf("the pass sent %q, want nothing of an etcd", sent)
+			}
+			if c.fails == nil {
+				wantConflict(t, result, err)
+			} else if !errors.Is(err, c.fails) {
+				t.Errorf("the pass returned %v, want the live read's error", err)
+			}
+		})
+	}
+}
+
+func TestTheControlPlaneIsReadLiveOnceInTheLifeOfItsEtcd(t *testing.T) {
+	t.Parallel()
+	ns, _ := unborn(t)
+	var requests testenv.Requests
+	passes := func(r *controlplane.Reconciler, which string, want int) {
+		t.Helper()
+		mustPass(t, r, ns, "dev")
+		read := slices.DeleteFunc(requests.Take(), func(request string) bool { return request != "get ControlPlane dev" })
+		if len(read) != want {
+			t.Errorf("the pass %s read the ControlPlane live %d times, want %d", which, len(read), want)
+		}
+	}
+	r := builder(k8s, requests.Server(k8s), revision)
+	passes(r, "that makes the etcd", 1)
+	passes(r, "after that", 0)
+	serve(t, ns, "dev")
+	passes(r, "that finds the etcd serving", 0)
+	passes(builder(k8s, requests.Server(k8s), revision), "of the next process", 0)
 }
 
 func TestARecordThatNobodyCanReadEndsThePassBeforeItDecidesAnything(t *testing.T) {

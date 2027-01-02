@@ -6,6 +6,8 @@ Decided 2026-10-24.
 
 - **A new `ControlPlane` never starts on what another of its name left behind.**
   While volumes or a StatefulSet of another UID stand under its name, it waits with `VolumesExist` until a person deletes them.
+- **The builder reads a `ControlPlane` live before it makes its StatefulSet,** and makes none for one that is being deleted or gone.
+  The claim of such an etcd would stay, and hold up the next `ControlPlane` of the name.
 - **Volumes carry the UID as a label,** from the StatefulSet's claim template, and a deletion takes only those that carry it.
 - **In the volume a note beside etcd's data names the UID and the member,** and [no etcd starts](lodia-runs-etcd-itself.md) on another's.
 - **Below the class's prefix, snapshots lie under UIDs alone:** `<namespace UID>/controlplanes/<UID>`, and the copy of a `Backup` under `<namespace UID>/backups/<UID>`.
@@ -31,6 +33,7 @@ Decided 2026-10-24.
 ## Code
 
 - `internal/controller/datastore/datastore.go` — `foreignClaims`, held by `TestVolumesExist` and `TestForeignEtcd`.
+  `confirm` is the live read, held by `TestNoEtcdIsMadeForAControlPlaneThatOnlyTheCacheStillShows`.
 - `internal/etcd/statefulset.go` — `claimTemplate`, held by `TestTheClaimTakesItsSizeItsStorageClassAndItsRecordFromTheClass`.
 - `internal/etcd/helper/start.go` — `volume`, which reads the note, held by `TestAVolumeOfAnotherIsForeign`.
 - `internal/objectstore` — `OwnPrefix`, held by `TestOnlyAnObjectsOwnPrefixIsDeleted`.
