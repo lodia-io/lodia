@@ -65,6 +65,7 @@ func podOf(i int) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{UID: types.UID([]string{"pod-0", "pod-1", "pod-2"}[i]), Labels: map[string]string{"controller-revision-hash": "new"}},
 		Spec:       corev1.PodSpec{NodeName: []string{"node-a", "node-b", "node-c"}[i]},
+		Status:     corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
 	}
 }
 
@@ -80,7 +81,7 @@ func with(r *reading, states []state) *reading {
 
 func one(states ...state) *reading {
 	r := empty()
-	r.members[0].pod = podOf(0)
+	r.members[0].pod, r.members[0].node = podOf(0), nodeReady
 	return with(r, states)
 }
 
@@ -95,7 +96,7 @@ func three(states ...state) *reading {
 	}
 	r.records.Born, r.records.Formed = new(other), formed
 	for i := range r.members {
-		r.members[i].pod, r.members[i].claim = podOf(i), claimOf(i)
+		r.members[i].pod, r.members[i].node, r.members[i].claim = podOf(i), nodeReady, claimOf(i)
 		marked(i)(r)
 		runs(i, voter(i), list)(r)
 	}
@@ -337,7 +338,7 @@ func shutOut(r *reading) {
 
 func unplaced(i int, ago time.Duration) state {
 	return all(silent(i), func(r *reading) {
-		r.members[i].pod.Spec.NodeName, r.members[i].pod.CreationTimestamp = "", metav1.NewTime(now.Add(-ago))
+		r.members[i].pod.Spec.NodeName, r.members[i].node, r.members[i].pod.CreationTimestamp = "", nodeUnknown, metav1.NewTime(now.Add(-ago))
 	})
 }
 
@@ -356,8 +357,10 @@ func orTo(i int, key string, values ...string) state {
 }
 
 func volumeIsGone(i int) state {
-	return all(silent(i), func(r *reading) { r.members[i].volume, r.members[i].volumeGone = nil, true })
+	return func(r *reading) { r.members[i].claim.Status.Phase = corev1.ClaimLost }
 }
+
+func unready(i int) state { return func(r *reading) { r.members[i].pod.Status.Conditions = nil } }
 
 func spare(i int) state {
 	return func(r *reading) {

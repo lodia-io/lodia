@@ -21,6 +21,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
+	"go.lodia.io/lodia/internal/podstatus"
 )
 
 const (
@@ -91,8 +92,8 @@ type member struct {
 	// volume and class are the claim's, and each is nil where no row asks for it or nobody gave it.
 	volume *corev1.PersistentVolume
 	class  *storagev1.StorageClass
-	// volumeGone says that the API server has no such volume as the claim names.
-	volumeGone bool
+	// unbacked says that the API server has no such volume as the claim names.
+	unbacked bool
 	// expires is when the first certificate ends of a pod of an older template, and zero where that is not known.
 	expires time.Time
 }
@@ -308,6 +309,41 @@ func (r *reading) claimStays(i int) bool {
 	return r.members[i].claim != nil && !r.claimEnds(i)
 }
 
+// volumeGone goes by the claim's phase, too, which its controller changes where the PersistentVolume is gone
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/volume/persistentvolume/pv_controller.go#L494-L515).
+func (r *reading) volumeGone(i int) bool {
+	claim := r.members[i].claim
+	return claim != nil && (claim.Status.Phase == corev1.ClaimLost || r.members[i].unbacked)
+}
+
+// missing is what the member misses of its claim, its volume and its pod, and empty where each is there and stays.
+func (r *reading) missing(i int) string {
+	switch {
+	case r.members[i].claim == nil:
+		return "its PersistentVolumeClaim is gone"
+	case r.claimEnds(i):
+		return string(claimEnding)
+	case r.volumeGone(i):
+		return string(volumeLost)
+	case r.members[i].pod == nil:
+		return "it is not there"
+	case !r.live(i):
+		return "it is ending"
+	}
+	return ""
+}
+
+// unsound is what keeps a member from being sound, which one is that misses nothing and whose pod is Ready.
+// No restart of the operator and no failed read makes a member sound: a volume is read only for a pod without a Node, which is not Ready.
+func (r *reading) unsound(i int) string {
+	if why := r.missing(i); why != "" || podstatus.Ready(r.members[i].pod) {
+		return why
+	}
+	return "it is not Ready"
+}
+
+func (r *reading) sound(i int) bool { return r.unsound(i) == "" }
+
 // begins says that the StatefulSet may begin an empty cluster.
 // Its create can land late, beside the claims of another that stood meanwhile and was lost.
 func (r *reading) begins() bool { return r.birth != nil && len(r.which(r.heldData)) == 0 }
@@ -340,9 +376,7 @@ func (r *reading) up(i int) bool {
 }
 
 // idle is a member that serves nobody, by its etcd and by its pod's state.
-func (r *reading) idle(i int) bool {
-	return !r.serves(i) && (!r.ready(i) || r.unready(i))
-}
+func (r *reading) idle(i int) bool { return !r.serves(i) && !r.ready(i) }
 
 // mute is a pod that neither answers nor is ready.
 func (r *reading) mute(i int) bool {
@@ -371,12 +405,12 @@ func (r *reading) newest(i int) bool {
 	return r.observed() && r.live(i) && r.members[i].pod.Labels[appsv1.ControllerRevisionHashLabelKey] == r.set.Status.UpdateRevision
 }
 
-// replaceable is a pod that a newer template is for.
-// Its claim is not marked for deletion and has a volume, since else the data would go with the pod.
-// A claim that the cache lacks may be marked, and of one that it has only a live read tells for sure.
-func (r *reading) replaceable(i int) bool {
-	return r.observed() && r.live(i) && !r.newest(i) && r.claimStays(i) && !r.members[i].volumeGone
-}
+// outdated is a pod that a newer template is for, of a member that misses nothing: else its data would go with the pod.
+func (r *reading) outdated(i int) bool { return r.observed() && r.missing(i) == "" && !r.newest(i) }
+
+// replaceable is an outdated pod whose Node is known to be Ready, since nobody else there ends it or starts the next.
+// One that has no Node waits for nobody.
+func (r *reading) replaceable(i int) bool { return r.outdated(i) && r.astray(i) == "" }
 
 // reckoned is the cluster that a word of the start makes, which the first member alone begins.
 func (r *reading) reckoned(word string) etcdpage.ID {
@@ -446,7 +480,7 @@ type remembered struct {
 	seen, unshown, served, alone time.Time
 	// idle is of one that serves nobody, mute of a pod that neither answers nor is ready, and unready of its Node.
 	idle, mute, unready time.Time
-	// volumeGone is of the PersistentVolume that its claim names.
+	// volumeGone is of its claim's PersistentVolume.
 	volumeGone time.Time
 	// denied is the first refusal of its eviction, and denial the last one's words.
 	denied time.Time
@@ -493,8 +527,8 @@ func (m memory) after(r *reading, now time.Time) memory {
 		of.idle = since(of.idle, r.idle(i))
 		of.mute = since(of.mute, r.mute(i))
 		of.unready = since(of.unready, r.unready(i))
-		of.volumeGone = since(of.volumeGone, read.volumeGone)
-		if !r.replaceable(i) {
+		of.volumeGone = since(of.volumeGone, r.volumeGone(i))
+		if !r.outdated(i) {
 			of.denied, of.denial = time.Time{}, ""
 		}
 		switch {
@@ -625,13 +659,18 @@ func (r *reading) unwritable(i int, now time.Time) bool {
 // Where nobody answers or no cluster is on record, it goes only for a volume that shows nothing and is not known to have held data.
 func (r *reading) reclaims(i int, m memory, now time.Time) bool {
 	switch {
-	case !r.claimStays(i) || r.listed(i) != nil || r.onRecord(i):
+	case !r.claimStays(i) || r.listed(i) != nil || r.onRecord(i) || r.withheld(i):
 		return false
 	case r.answered():
 		return i >= r.replicas() || r.claimGoes(i, m, now)
 	default:
 		return r.unheld() && r.isWanted(i) && !r.heldData(i) && r.unwritable(i, now)
 	}
+}
+
+// withheld is the claim of a member that is not wanted and has left, beside a member 0 that is not sound: what it has may be the last copy.
+func (r *reading) withheld(i int) bool {
+	return r.answered() && !r.isWanted(i) && r.claimStays(i) && r.listed(i) == nil && !r.onRecord(i) && !r.sound(0)
 }
 
 // unheld says that no cluster on record stands beside another that answers.

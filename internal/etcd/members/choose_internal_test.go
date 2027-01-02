@@ -4,6 +4,8 @@
 package members
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +13,12 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
@@ -226,6 +234,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 
 		{"a member that is not listed has an alarm", three(armed(learner(2))), memory{}, step{do: disarm, alarm: etcd.Alarm{Member: learner(2), Type: "NOSPACE"}, ask: []int{0, 1, 2}}, none},
 		{"a claim of a removed member lies beyond the last pod", three(wantsOne, replicas(1), lacks(1), noPod(1), lacks(2), noPod(2), noClaim(2)), memory{}, step{do: deleteClaim, of: 1}, none},
+		{"a claim of a removed member that is wanted again lies beyond the last pod, and the volume of member 0 is gone", three(replicas(1), lacks(1), noPod(1), lacks(2), noPod(2), noClaim(2), volumeIsGone(0)), memory{}, step{do: deleteClaim, of: 1}, none},
 		{"a pod of a removed member stands on a claim that ends", three(lacks(2), claimGoing(2)), memory{}, step{do: deletePod, of: 2}, none},
 
 		{"a follower is not wanted", three(wantsOne), memory{}, step{do: remove, of: 2, ask: []int{0}}, records(2, wantsOne, lacks(2))},
@@ -263,8 +272,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"nothing differs", three(), memory{}, none, none},
 
 		{"an older follower has served nobody for ten seconds", three(older(1), silent(1)), since(10 * time.Second), records(3, toEnd(1)), step{do: replacePod, of: 1}},
-		{"an older voter is up on a Node that is not Ready", three(older(1), silent(1), isUp(1), on(1, nodeUnready)), since(10 * time.Second), records(3, toEnd(1)), step{do: replacePod, of: 1}},
-		{"the certificates of an older leader end in ten minutes beside one that does not serve", three(older(0), expires(0, 10*time.Minute), silent(2)), memory{}, records(3, toEnd(0)), replace},
+		{"the certificates of an older leader end in ten minutes", three(older(0), expires(0, 10*time.Minute)), memory{}, records(3, toEnd(0)), replace},
 		{"the certificates of an only voter of an older template have ended", one(formed, answers(other), older(0), expires(0, -time.Hour)), memory{}, step{do: writeRecords, replicas: 1, records: one(formed, toEnd(0)).records}, replace},
 		{"the pod that is to end is ending", three(older(1), silent(1), toEnd(1), ends(1)), since(time.Minute), records(3), none},
 		{"the pod that is to end is another by now", three(toEnd(1), nextPod(1)), since(time.Minute), records(3), none},
@@ -277,7 +285,6 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"nobody has answered for a minute, and three older pods are up", three(shutOut, older(0), older(1), older(2)), since(time.Minute), step{do: evictPod, of: 2}, none},
 		{"nobody has answered for a minute, and two of three older pods are not wanted", three(wantsOne, shutOut, older(0), older(1), older(2)), since(time.Minute), step{do: evictPod, of: 2}, none},
 		{"nobody has answered for a minute, and one of two older pods is not up", three(shutOut, older(0), older(2), isDown(0), page(0, etcdpage.StateRuns)), since(time.Minute), records(3, toEnd(0)), replace},
-		{"nobody has answered for a minute, and an older pod is on a Node that is gone", three(shutOut, older(2), on(2, nodeAbsent)), since(time.Minute), records(3, toEnd(2)), step{do: replacePod, of: 2}},
 		{"nobody has answered for a minute, and the certificates of an older pod end", three(shutOut, older(0), isDown(2), expires(0, time.Minute)), since(time.Minute), records(3, toEnd(0)), replace},
 		{"two older pods have been mute for a minute", three(shutOut, older(0), older(1), isDown(0), isDown(1)), since(time.Minute), records(3, toEnd(1)), step{do: replacePod, of: 1}},
 		{"an older pod has been mute for a minute while another ends", three(shutOut, older(0), older(1), isDown(0), isDown(1), ends(1), toEnd(1)), since(time.Minute), records(3), records(3, toEnd(0))},
@@ -304,6 +311,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 
 		{"a birth has no start yet", empty(), memory{}, seeds("", fresh), none},
 		{"nobody has answered from a pod of an older template for a minute", one(formed, older(0)), since(time.Minute), replace, none},
+		{"nobody has answered for a minute, and the pod of an older template has no Node", one(formed, older(0), unplaced(0, time.Hour)), since(time.Minute), replace, none},
 		{"an etcd of an older template has answered for itself alone for a minute", one(formed, answers(other), answersAlone(0), older(0)), since(time.Minute), replace, none},
 		{"nobody has answered from a pod of an older template for a minute under a start", one(start("", word1), older(0)), since(time.Minute), replace, none},
 		{"only the page of a pod of an older template has answered for a minute under a start", one(start("this pod", word1), older(0), shows(etcdpage.StateForeign, "")), since(time.Minute), replace, none},
@@ -347,7 +355,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"its Node has not been Ready for five minutes", all(silent(2), on(2, nodeUnready), spare(2)), since(5 * time.Minute), all(silent(2), on(2, nodeUnready), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
 		{"its Node has been gone for five minutes", all(silent(2), on(2, nodeAbsent), spare(2)), since(5 * time.Minute), all(silent(2), on(2, nodeAbsent), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
 		{"its volume is bound to a Node that is gone", all(unplaced(2, time.Minute), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(2)), memory{}, all(unplaced(2, time.Minute), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
-		{"its volume has been gone for a minute", all(volumeIsGone(2), spare(2)), since(time.Minute), all(volumeIsGone(2), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
+		{"its volume has been gone for a minute", all(silent(2), volumeIsGone(2), spare(2)), since(time.Minute), all(silent(2), volumeIsGone(2), spare(2)), lacks(2), step{do: deleteClaim, of: 2}},
 		{"its etcd has not caught up for an hour", all(learning(2, 0), addedAgo(time.Hour), sends(2)), since(time.Hour), page(2, etcdpage.StateNotListed), joining(2), step{do: join, joining: []int{2}}},
 	} {
 		rows = append(rows,
@@ -389,9 +397,12 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 		{"a word comes off before the record follows the list", three(without(2), silent(2), carries(1, etcdpage.Word{ID: word1})), []step{off(1)}},
 		{"the record follows the list before an alarm goes", three(without(2), silent(2), armed(learner(2))), []step{records(3, lacks(2))}},
 		{"an alarm goes before a claim", three(lacks(2), claimIs(2, time.Hour), page(2, etcdpage.StateUnwritable), armed(voter(2))), []step{{do: disarm, alarm: etcd.Alarm{Member: voter(2), Type: "NOSPACE"}, ask: []int{0, 1}}, {do: deleteClaim, of: 2}}},
-		{"a claim goes before the pod of another", three(lacks(1), claimGoing(1), lacks(2), page(2, etcdpage.StateUnwritable)), []step{{do: deleteClaim, of: 2}}},
+		{"two claims go, one after the other", three(wantsOne, replicas(1), lacks(1), noPod(1), lacks(2), noPod(2)), []step{{do: deleteClaim, of: 1}, {do: deleteClaim, of: 2}}},
+		{"two pods on claims that end go, one after the other", three(lacks(1), claimGoing(1), lacks(2), claimGoing(2)), []step{{do: deletePod, of: 1}, {do: deletePod, of: 2}}},
+		{"two older pods of members without a place go, one after the other", three(joining(1), older(1), joining(2), older(2)), []step{{do: replacePod, of: 1}, {do: replacePod, of: 2}}},
+		{"a claim goes before the pod of another", three(lacks(1), claimGoing(1), lacks(2), page(2, etcdpage.StateUnwritable)), []step{{do: deleteClaim, of: 2}, {do: deletePod, of: 1}}},
 		{"a pod on a claim that ends goes before a member is removed", three(wantsOne, lacks(2), claimGoing(2), replicas(3)), []step{records(2, wantsOne, lacks(2))}},
-		{"a pod on a claim that ends goes before a member that is not wanted", three(wantsOne, lacks(1), claimGoing(1)), []step{{do: deletePod, of: 1}}},
+		{"a pod on a claim that ends goes before a member that is not wanted", three(wantsOne, lacks(1), claimGoing(1)), []step{{do: deletePod, of: 1}, {do: remove, of: 2, ask: []int{0}}}},
 		{"a member is removed before a learner gets its word", three(added(1, 0), stopped(2, etcdpage.StateDataLost)), []step{put(1, etcdpage.Word{ID: fresh, From: etcdpage.FromCluster, Source: learner(1).String()})}},
 		{"a learner that is not wanted goes before it gets its word", three(wantsOne, lacks(1), added(2, 0)), []step{{do: remove, of: 2, ask: []int{0}}, put(2, etcdpage.Word{ID: fresh, From: etcdpage.FromCluster, Source: learner(2).String()})}},
 		{"a learner that is not wanted goes before member 0 is made anew", three(wantsOne, learning(2, 0), marked(2), claimGoing(0)), []step{{do: remove, of: 2, ask: []int{0, 1}}, {do: moveLeader, of: 0, to: 1, ask: []int{0}}}},
@@ -401,7 +412,7 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 		{"a learner that does not catch up goes before it is marked", three(lagging), []step{{do: remove, of: 2, ask: []int{0, 1}}, {do: markClaim, of: 2}}},
 		{"a claim is marked before another member votes", three(unmarked(1), learning(2, revision), marked(2)), []step{{do: markClaim, of: 1}}},
 		{"a member votes before an older pod goes", three(learning(2, revision), marked(2), older(1)), []step{{do: promote, of: 2, ask: []int{0, 1}}}},
-		{"an older pod of a member without a place goes before another joins", three(joining(1), older(1), joining(2)), []step{{do: replacePod, of: 1}}},
+		{"an older pod of a member without a place goes before another joins", three(joining(1), older(1), joining(2)), []step{{do: replacePod, of: 1}, {do: addLearner, of: 2, ask: []int{0}}}},
 		{"a member goes on record before another is added", three(lacks(1), joining(2)), []step{{do: join, joining: []int{1}}, {do: addLearner, of: 2, ask: []int{0}}}},
 		{"a member is added before an older pod is evicted", three(joining(2), older(0)), []step{{do: addLearner, of: 2, ask: []int{0, 1}}}},
 		{"two reasons take two members one after another", three(stopped(1, etcdpage.StateDataLost), claimGoing(2)), []step{{do: remove, of: 1, ask: []int{0}}}},
@@ -416,18 +427,19 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 		{"a pod whose certificates end goes before one that serves nobody beside no others", three(older(0), older(2), silent(1), silent(2), expires(0, time.Minute)), []step{records(3, toEnd(0))}},
 		{"of two whose certificates end the higher goes first", three(older(0), older(2), expires(0, time.Minute), expires(2, time.Hour/6)), []step{records(3, toEnd(2))}},
 		{"the pod on record goes before a higher one", three(older(0), older(2), silent(0), leads(1), toEnd(0), expires(2, time.Minute)), []step{{do: replacePod}}},
-		{"a pod that serves nobody goes once its member is on its way out", three(older(2), silent(2), on(2, nodeUnready), spare(2)), []step{{do: remove, of: 2, ask: []int{0, 1}}, records(3, toEnd(2))}},
-		{"a claim goes before the pod on record", three(lacks(1), claimIs(1, time.Hour), page(1, etcdpage.StateUnwritable), older(2), expires(2, 0), toEnd(2)), []step{{do: deleteClaim, of: 1}}},
+		{"a pod that serves nobody goes once its member is on its way out", three(older(2), stopped(2, etcdpage.StateDataLost)), []step{{do: remove, of: 2, ask: []int{0, 1}}, records(3, toEnd(2))}},
+		{"a claim goes before the pod on record", three(lacks(1), claimIs(1, time.Hour), page(1, etcdpage.StateUnwritable), older(2), expires(2, 0), toEnd(2)), []step{{do: deleteClaim, of: 1}, {do: replacePod, of: 2}}},
+		{"the pod on record goes before another is evicted", three(older(0), older(1), expires(0, 0), toEnd(0)), []step{replace, {do: evictPod, of: 1}}},
 		{"a pod is told to end no more before another ends while nobody answers", three(shutOut, older(0), older(1), isDown(0), toEnd(1)), []step{records(3)}},
 		{"the word of a start comes off before a pod ends while nobody answers", three(shutOut, older(1), isDown(1), carries(0, etcdpage.Word{ID: word1})), []step{off(0)}},
 
 		{"a word comes off before its pod is replaced", one(formed, answers(other), older(0), stray), []step{off(0)}},
 		{"a start is recorded before an unanswered pod is replaced", one(older(0)), []step{seeds("", fresh)}},
 		{"a start is recorded before a word of none comes off", one(stray), []step{seeds("", fresh)}},
-		{"an unanswered pod is replaced before its word comes off", one(formed, older(0), stray), []step{replace}},
-		{"an unanswered pod is replaced before a start goes on", one(start("", word1), older(0), shows(etcdpage.StateNoData, "")), []step{replace}},
-		{"an unanswered pod is replaced before the word of its data is put on", one(start("", word1, word2), older(0), startsNothing(word1, makes(word2)), stray), []step{replace}},
-		{"a claim that cannot be written goes before its older pod", one(start("", word1), older(0), page(0, etcdpage.StateUnwritable)), []step{{do: deleteClaim}}},
+		{"an unanswered pod is replaced before its word comes off", one(formed, older(0), stray), []step{replace, off(0)}},
+		{"an unanswered pod is replaced before a start goes on", one(start("", word1), older(0), shows(etcdpage.StateNoData, "")), []step{replace, put(0, etcdpage.Word{ID: word1})}},
+		{"an unanswered pod is replaced before the word of its data is put on", one(start("", word1, word2), older(0), startsNothing(word1, makes(word2)), stray), []step{replace, put(0, etcdpage.Word{ID: word2})}},
+		{"a claim that cannot be written goes before its older pod", one(start("", word1), older(0), page(0, etcdpage.StateUnwritable)), []step{{do: deleteClaim}, replace}},
 		{"a new word is recorded before the last one is put on", one(start("another", word1, word2), shows(etcdpage.StateTried, word1), stray), []step{seeds("", word1, word2, fresh)}},
 		{"a new word is recorded before the last one is written again", one(start("this pod", word1), shows(etcdpage.StateNoData, ""), word(goes)), []step{seeds("", word1, fresh)}},
 		{"the newest word is put on before an older one is written again", one(start("", word1, word2), shows(etcdpage.StateNoData, ""), stray), []step{put(0, etcdpage.Word{ID: word2})}},
@@ -494,6 +506,9 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a learner does not say what it holds", three(learning(2, 0), marked(2)), 0},
 		{"a learner that holds all has a claim that the cache lacks", three(learning(2, revision), noClaim(2)), 0},
 		{"a learner that holds all is on a pod that ends", three(learning(2, revision), marked(2), ends(2)), 0},
+		{"a learner that holds all is on a claim whose volume is gone", three(learning(2, revision), marked(2), volumeIsGone(2)), 0},
+		{"a learner that holds all is on a Node that is not Ready", three(learning(2, revision), marked(2), on(2, nodeUnready)), 0},
+		{"a learner that holds all is on a Node that cannot be read", three(learning(2, revision), marked(2), on(2, nodeUnknown)), time.Hour},
 		{"a learner does not hold all after less than ten minutes", three(learning(2, 0), marked(2), addedAgo(10*time.Minute-1)), time.Hour},
 		{"a learner does not hold all, and was sent the database less than ten minutes ago", three(learning(2, 0), marked(2), addedAgo(59*time.Minute)), 10*time.Minute - 1},
 		{"a learner does not hold all beside a leader that does not answer", three(learning(2, 0), marked(2), silent(0)), time.Hour},
@@ -505,7 +520,11 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"two are not wanted, and member 0 is a learner", three(wantsOne, learning(0, 0), marked(0), leads(1)), 0},
 		{"two are not wanted, and the pod of member 0 ends", three(wantsOne, ends(0)), 0},
 		{"one of two is not wanted and does not answer, and the claim of member 0 ends", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), silent(1), claimGoing(0)), 0},
-		{"two are not wanted, and no Node takes the pod of member 0, whose volume is gone", three(wantsOne, func(r *reading) { r.members[0].volumeGone = true }), time.Hour},
+		{"two are not wanted, and no Node takes the pod of member 0, whose volume is gone", three(wantsOne, volumeIsGone(0)), time.Hour},
+		{"two are not wanted, and the volume of member 0 is gone for the first pass that sees it", three(wantsOne, volumeIsGone(0), spare(0)), 0},
+		{"two are not wanted, and the claim of member 0 is gone", three(wantsOne, noClaim(0)), time.Hour},
+		{"two are not wanted, and the pod of member 0 is not Ready", three(wantsOne, unready(0)), time.Hour},
+		{"the claim of a removed member is left, and the pod of member 0 is not Ready", three(wantsOne, replicas(1), lacks(1), noPod(1), lacks(2), noPod(2), noClaim(2), unready(0)), time.Hour},
 		{"a member is not wanted, and no leader is known", three(wantsOne, leads(9)), 0},
 		{"a member is not wanted, and two name two leaders", three(wantsOne, func(r *reading) { r.members[1].answer.Leader = voter(1) }), 0},
 		{"a voter has lost its data beside one that does not serve", three(stopped(2, etcdpage.StateDataLost), silent(1)), 0},
@@ -532,6 +551,9 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a follower is older, and another pod ends", three(older(1), ends(2)), time.Hour},
 		{"a follower is older, and another is a learner", three(older(1), learning(2, 0), marked(2)), time.Hour},
 		{"a follower is older, and its claim ends beside one that does not serve", three(older(1), claimGoing(1), silent(2)), time.Hour},
+		{"a follower is older, and its Node is not Ready", three(older(1), on(1, nodeUnready)), time.Hour},
+		{"a follower is older, and its Node cannot be read", three(older(1), on(1, nodeUnknown)), time.Hour},
+		{"a follower is older, and the claim of another is gone", three(older(1), noClaim(2)), time.Hour},
 		{"a follower is older, and its template is not observed", three(older(1), unobserved), time.Hour},
 		{"a learner is older", three(learning(2, 0), marked(2), older(2)), time.Minute},
 
@@ -539,11 +561,11 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"the Node of a voter is not Ready, and no other Node is known", three(silent(2), on(2, nodeUnready)), time.Hour},
 		{"the Node of a member off the record is not Ready for less than five minutes", three(lacks(2), silent(2), on(2, nodeUnready), spare(2)), 5*time.Minute - 1},
 		{"the Node of a member off the record is not Ready, and no other Node is known", three(lacks(2), silent(2), on(2, nodeUnready)), time.Hour},
-		{"the volume of a member off the record is gone for less than a minute", three(lacks(2), volumeIsGone(2), spare(2)), time.Minute - 1},
-		{"the volume of a member off the record is gone, and no other Node is known", three(lacks(2), volumeIsGone(2)), time.Hour},
+		{"the volume of a member off the record is gone for less than a minute", three(lacks(2), silent(2), volumeIsGone(2), spare(2)), time.Minute - 1},
+		{"the volume of a member off the record is gone, and no other Node is known", three(lacks(2), silent(2), volumeIsGone(2)), time.Hour},
 		{"the volume of a member off the record is bound to a Node that is gone, and none takes the pod", three(lacks(2), unplaced(2, time.Hour), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(1)), time.Hour},
 		{"the Node of a voter is not Ready, and another voter does not serve", three(silent(2), on(2, nodeUnready), spare(2), silent(1)), time.Hour},
-		{"the Node of a voter cannot be read", three(silent(2), spare(2)), time.Hour},
+		{"the Node of a voter cannot be read", three(silent(2), on(2, nodeUnknown), spare(2)), time.Hour},
 		{"the Node of an only voter that serves is not Ready", one(formed, answers(other), on(0, nodeUnready), spare(0)), time.Hour},
 		{"the Nodes of three are not Ready, and nobody answers", three(silent(0), silent(1), silent(2), on(0, nodeUnready), on(1, nodeUnready), on(2, nodeUnready), spare(0), spare(1), spare(2)), time.Hour},
 		{"a pod has had no Node for less than a minute", three(unplaced(2, time.Minute-1), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(2)), time.Hour},
@@ -552,14 +574,16 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a pod has no Node, and its volume is bound to one that is gone or to a zone", three(unplaced(1, time.Hour), boundTo(1, "kubernetes.io/hostname", "node-x"), orTo(1, "topology.kubernetes.io/zone", "zone-a"), spare(1)), time.Hour},
 		{"a pod has no Node, and its volume cannot be read", three(unplaced(2, time.Hour), spare(2)), time.Hour},
 		{"a pod has no Node, and the Nodes cannot be listed", three(unplaced(2, time.Hour), boundTo(2, "kubernetes.io/hostname", "node-x"), spare(2), func(r *reading) { r.nodes = nil }), time.Hour},
-		{"a volume is gone for less than a minute", three(volumeIsGone(2), spare(2)), time.Minute - 1},
-		{"a volume is gone, and no other Node is known", three(volumeIsGone(2)), time.Hour},
+		{"a volume is gone for less than a minute", three(silent(2), volumeIsGone(2), spare(2)), time.Minute - 1},
+		{"a volume is gone, and no other Node is known", three(silent(2), volumeIsGone(2)), time.Hour},
 		{"a pod ends on a Node that is not Ready for less than five minutes", three(lacks(2), silent(2), claimGoing(2), ends(2), on(2, nodeUnready)), 5*time.Minute - 1},
-		{"a pod ends on a Node that cannot be read", three(lacks(2), silent(2), claimGoing(2), ends(2)), time.Hour},
+		{"a pod ends on a Node that cannot be read", three(lacks(2), silent(2), claimGoing(2), ends(2), on(2, nodeUnknown)), time.Hour},
 
 		{"an older voter has served nobody for less than ten seconds", three(older(1), silent(1)), 10*time.Second - 1},
 		{"an older voter does not answer, and its pod is up", three(older(1), silent(1), isUp(1)), time.Hour},
 		{"an older voter does not answer, its pod is up, and its Node cannot be read", three(older(1), silent(1), isUp(1), on(1, nodeUnknown)), time.Hour},
+		{"an older voter serves nobody, and its Node is not Ready", three(older(1), silent(1), on(1, nodeUnready)), time.Hour},
+		{"an older pod of a member without a place is on a Node that is not Ready", three(joining(2), older(2), on(2, nodeUnready)), time.Hour},
 		{"an older voter serves nobody beside one of three", three(older(1), silent(1), silent(2)), time.Hour},
 		{"an older voter serves nobody, and another pod ends", three(older(1), silent(1), ends(2)), time.Hour},
 		{"a voter of the newest template serves nobody", three(silent(1)), time.Hour},
@@ -576,6 +600,7 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"nobody answers, one is older, and another's Node cannot be read", three(shutOut, older(1), on(2, nodeUnknown)), time.Hour},
 		{"nobody answers, one is older, and a member has not joined yet", three(shutOut, older(1), onTheRecord(2, etcd.Join{})), time.Hour},
 		{"nobody answers, one is older, and the database is full", three(shutOut, older(1), spaceExceeded), time.Hour},
+		{"nobody answers, and an older pod is mute on a Node that is not Ready", three(shutOut, older(1), isDown(1), on(1, nodeUnready)), time.Hour},
 		{"an older pod is mute for less than a minute", three(shutOut, older(1), isDown(1)), time.Minute - 1},
 		{"nobody answers, one of two voters is older, and its etcd is not ready", three(shutOut, older(1), isDown(1), page(1, etcdpage.StateRuns), onTheRecord(2, etcd.Join{})), time.Hour},
 		{"an older pod that has not joined yet is mute", three(shutOut, older(2), isDown(2), onTheRecord(2, etcd.Join{})), time.Hour},
@@ -600,7 +625,9 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a start beside a cluster on record", one(formed, start("", word1), shows(etcdpage.StateNoData, "")), 0},
 
 		{"a pod whose claim ends, and the cluster answers", one(formed, answers(other), marked(0), older(0), claimGoing(0)), time.Hour},
-		{"the only voter's volume is gone, and its pod is of an older template", one(formed, answers(other), marked(0), older(0), func(r *reading) { r.members[0].volumeGone = true }), time.Hour},
+		{"the only voter's volume is gone, and its pod is of an older template", one(formed, answers(other), marked(0), older(0), volumeIsGone(0)), time.Hour},
+		{"an unanswered pod whose volume is gone", one(formed, older(0), volumeIsGone(0)), time.Hour},
+		{"an unanswered pod on a Node that is not Ready", one(formed, older(0), on(0, nodeUnready)), time.Hour},
 		{"an unanswered pod whose claim ends", one(formed, older(0), claimGoing(0)), time.Hour},
 		{"an unanswered pod whose claim ends, under a start", one(start("", word1), older(0), claimGoing(0)), time.Hour},
 		{"a pod whose claim the cache lacks", one(formed, answers(other), older(0), noClaim(0)), time.Hour},
@@ -677,12 +704,12 @@ func TestATimeIsCountedFromTheFirstPassOfOnePodThatSawIt(t *testing.T) {
 
 		{"a voter goes on being up while nobody answers", three(shutOut), three(shutOut), counted{unanswered: ago, seen: ago, served: ago}},
 		{"a voter is not up once its Node cannot be read", three(shutOut), three(shutOut, on(0, nodeUnknown)), counted{unanswered: ago, seen: ago}},
-		{"a voter is not up once its Node is not Ready", three(shutOut), three(shutOut, on(0, nodeUnready)), counted{unanswered: ago, seen: ago, idle: now, unready: now}},
+		{"a voter is not up once its Node is not Ready", three(shutOut), three(shutOut, on(0, nodeUnready)), counted{unanswered: ago, seen: ago, unready: now}},
 		{"a voter is up again", three(silent(0)), three(silent(0), isUp(0)), counted{seen: ago}},
 		{"a Node that is not Ready is gone", three(silent(0), on(0, nodeUnready)), three(silent(0), on(0, nodeAbsent)), counted{seen: ago, idle: ago, unready: ago, mute: ago}},
-		{"a Node that was not Ready cannot be read", three(silent(0), on(0, nodeUnready)), three(silent(0)), counted{seen: ago, idle: ago, mute: ago}},
-		{"a volume stays gone", three(volumeIsGone(0)), three(volumeIsGone(0)), counted{seen: ago, idle: ago, volumeGone: ago, mute: ago}},
-		{"a volume is back", three(volumeIsGone(0)), three(silent(0)), counted{seen: ago, idle: ago, mute: ago}},
+		{"a Node that was not Ready cannot be read", three(silent(0), on(0, nodeUnready)), three(silent(0), on(0, nodeUnknown)), counted{seen: ago, idle: ago, mute: ago}},
+		{"a volume stays gone", three(silent(0), volumeIsGone(0)), three(silent(0), volumeIsGone(0)), counted{seen: ago, idle: ago, volumeGone: ago, mute: ago}},
+		{"a volume is back", three(silent(0), volumeIsGone(0)), three(silent(0)), counted{seen: ago, idle: ago, mute: ago}},
 	} {
 		m := memory{}.after(c.before, ago).after(c.read, now)
 		of := m.members[0]
@@ -702,6 +729,7 @@ func TestARefusalIsForgottenOnceItsPodIsNotToBeReplaced(t *testing.T) {
 		want bool
 	}{
 		{"its pod is of an older template", three(older(1)), true},
+		{"its Node cannot be read", three(older(1), on(1, nodeUnknown)), true},
 		{"its pod is another", three(older(1), func(r *reading) { r.members[1].pod.UID = "pod-9" }), false},
 		{"its pod is of the newest template", three(), false},
 	} {
@@ -773,6 +801,24 @@ func TestANodeTakesThePodOnlyWhereItsSchedulerAndItsClassWould(t *testing.T) {
 	}
 }
 
+func TestOnlyAVolumeThatTheAPIServerDoesNotHaveIsGone(t *testing.T) {
+	for _, c := range []struct {
+		answer error
+		want   bool
+	}{{nil, false}, {errors.New("the API server is away"), false}, {apierrors.NewNotFound(schema.GroupResource{Resource: "persistentvolumes"}, "pvc-2"), true}} {
+		reader := interceptor.NewClient(fake.NewFakeClient(), interceptor.Funcs{
+			Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return c.answer
+			},
+		})
+		read := three(unplaced(2, 0), func(r *reading) { r.members[2].claim.Spec.VolumeName = "pvc-2" })
+		(&Reconciler{Reader: reader, Clock: clocktesting.NewFakePassiveClock(now)}).survey(t.Context(), read, 2)
+		if got := read.volumeGone(2); got != c.want {
+			t.Errorf("where the API server answers %v, the volume is gone: %t", c.answer, got)
+		}
+	}
+}
+
 func TestTwoVotersAreApartOnceNeitherHoldsAConnectionToTheOther(t *testing.T) {
 	half := func(r *reading) {
 		r.members[1].answer.Connected = []etcdpage.ID{voter(0)}
@@ -813,7 +859,7 @@ func TestTheNextPassComesWhenSomethingCanHappen(t *testing.T) {
 		{"with a pod on record that is to end", three(older(1), toEnd(1)), false, 0, time.Second},
 		{"when an older voter has served nobody for ten seconds", three(older(1), silent(1)), false, 3 * time.Second, 7 * time.Second},
 		{"when a Node has not been Ready for five minutes", three(silent(1), on(1, nodeUnready)), false, 290 * time.Second, 10 * time.Second},
-		{"when a volume has been gone for a minute", three(volumeIsGone(1)), false, 20 * time.Second, 40 * time.Second},
+		{"when a volume has been gone for a minute", three(silent(1), volumeIsGone(1)), false, 20 * time.Second, 40 * time.Second},
 		{"when a pod has had no Node for a minute", three(unplaced(1, 20*time.Second)), false, time.Hour, 40 * time.Second},
 		{"when an unanswered pod of an older template has had its minute", one(formed, older(0)), false, 20 * time.Second, 40 * time.Second},
 		{"with an unanswered pod of the newest template", one(formed), false, 20 * time.Second, time.Minute},

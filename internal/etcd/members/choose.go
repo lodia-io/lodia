@@ -5,6 +5,7 @@ package members
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"time"
 
@@ -50,7 +51,7 @@ type step struct {
 	to int
 	// ask are the voters that may be asked for the change, one after another.
 	ask []int
-	// waits says what the tenant waits for, with a change where that is refused.
+	// waits says what the tenant waits for, with a change as long as that is not made.
 	waits string
 }
 
@@ -68,22 +69,40 @@ func choose(r *reading, m memory, now time.Time) []step {
 
 // unsettled is for a pass in which the cluster on record does not answer, or none is on record.
 func unsettled(r *reading, m memory, now time.Time) []step {
-	for i := range r.members {
-		switch {
-		case r.outlived(i, m, now):
-			return []step{{do: deletePod, of: i}}
-		case r.reclaims(i, m, now):
-			return []step{{do: deleteClaim, of: i}}
-		}
-	}
+	steps := append(r.outliving(m, now), r.reclaiming(m, now)...)
 	switch {
 	case r.torn:
-		return nil
+		return steps
 	case r.quorum == nil:
-		return unanswered(r, m, now)
+		return append(steps, unanswered(r, m, now)...)
 	default:
-		return offRecord(r, m, now)
+		return append(steps, offRecord(r, m, now)...)
 	}
+}
+
+func (r *reading) outliving(m memory, now time.Time) []step {
+	var steps []step
+	for _, i := range r.which(func(i int) bool { return r.outlived(i, m, now) }) {
+		steps = append(steps, step{do: deletePod, of: i, waits: fmt.Sprintf("%s is to be deleted, since %s", r.pod(i), claimEnding)})
+	}
+	return steps
+}
+
+func (r *reading) reclaiming(m memory, now time.Time) []step {
+	var steps []step
+	for i := range r.members {
+		switch {
+		case r.reclaims(i, m, now):
+			steps = append(steps, step{do: deleteClaim, of: i, waits: r.claim(i) + " is to be deleted"})
+		case r.withheld(i):
+			steps = append(steps, step{waits: fmt.Sprintf("%s is not wanted, and is deleted once %s is healthy again: %s", r.claim(i), r.pod(0), r.unsound(0))})
+		}
+	}
+	return steps
+}
+
+func (r *reading) replaces(i int) step {
+	return step{do: replacePod, of: i, waits: r.pod(i) + " is of an older template, and is to be deleted"}
 }
 
 // onRecord is for a pass in which the cluster on record answers.
@@ -103,26 +122,18 @@ func onRecord(r *reading, m memory, now time.Time) []step {
 	if i := slices.IndexFunc(r.quorum.alarms, r.forgotten); i >= 0 {
 		steps = append(steps, step{do: disarm, alarm: r.quorum.alarms[i], ask: r.voters(-1, m, now), waits: r.armed(r.quorum.alarms[i])})
 	}
-	for i := range r.members {
-		if r.reclaims(i, m, now) {
-			return append(steps, step{do: deleteClaim, of: i})
-		}
-	}
-	for i := range r.members {
-		if r.outlived(i, m, now) {
-			return append(steps, step{do: deletePod, of: i})
-		}
-	}
+	steps = append(steps, r.reclaiming(m, now)...)
+	steps = append(steps, r.outliving(m, now)...)
 	steps = append(steps, leaves(r, m, now)...)
 	for i := range r.members {
-		if waits := cmp.Or(r.stranded(i, m, now), r.stuck(i), r.notNoted(i)); waits != "" && r.isWanted(i) {
+		if waits := cmp.Or(r.unclaimed(i), r.stranded(i, m, now), r.stuck(i), r.notNoted(i)); waits != "" && r.isWanted(i) {
 			steps = append(steps, step{waits: waits})
 		}
 	}
 	for i := range r.members {
 		if r.neverRan(i) && r.joins(i) != nil && r.live(i) && r.members[i].word == nil {
 			word := etcdpage.Word{ID: r.fresh, From: etcdpage.FromCluster, Source: r.listed(i).ID.String()}
-			return append(steps, step{do: writeWord, of: i, word: word})
+			return append(steps, step{do: writeWord, of: i, word: word, waits: r.joining(i)})
 		}
 	}
 	for i := range r.members {
@@ -137,7 +148,7 @@ func onRecord(r *reading, m memory, now time.Time) []step {
 		switch {
 		case !r.learns(i) || !r.isWanted(i) || r.calledOff(i):
 		// @todo: a learner that was sent a database keeps its clients waiting up to 7 s more, until etcd-io/etcd#22524 is mended (todo.md).
-		case r.holds(i) && r.live(i) && r.heldData(i) && r.anew(i, m, now) == "":
+		case r.holds(i) && r.heldData(i) && r.unfit(i) == "":
 			steps = append(steps, step{do: promote, of: i, ask: r.voters(-1, m, now), waits: r.joining(i)})
 		default:
 			steps = append(steps, step{waits: r.joining(i)})
@@ -145,7 +156,7 @@ func onRecord(r *reading, m memory, now time.Time) []step {
 	}
 	for i := range r.members {
 		if r.isWanted(i) && r.listed(i) == nil && r.replaceable(i) {
-			return append(steps, step{do: replacePod, of: i})
+			steps = append(steps, r.replaces(i))
 		}
 	}
 	steps = append(steps, newcomers(r, m, now)...)
@@ -212,11 +223,7 @@ func (r *reading) leave(i int, m memory, now time.Time) (step, bool) {
 	switch {
 	case 2*len(stay) <= len(left) || leader < 0:
 		return step{}, false
-	case !r.isWanted(i) && !r.serves(0):
-		return step{}, false
-	// Member 0 is the only copy in the end, and where it is to be made anew it goes first, beside the others.
-	// One that does not serve helps it in nothing, unless it is the other of two: the quorum of both has just answered.
-	case !r.isWanted(i) && r.votes(i) && (r.serves(i) || len(left) == 1) && r.parts(0, m, now) != "":
+	case !r.isWanted(i) && !r.serves(0) || r.isSpare(i) && !r.sound(0):
 		return step{}, false
 	// So of two that are made anew the second waits for the first.
 	case r.isWanted(i) && r.votes(i) && !r.every(func(j int) bool { return r.isWanted(j) && j != i }, r.serves):
@@ -227,9 +234,10 @@ func (r *reading) leave(i int, m memory, now time.Time) (step, bool) {
 	return step{do: remove, of: i, ask: ask}, true
 }
 
-// parts is what takes the member from its data, also where no Node takes its next pod yet, and empty where nothing does.
-func (r *reading) parts(i int, m memory, now time.Time) reason {
-	return cmp.Or(r.anew(i, m, now), r.bereft(i, m, now))
+// isSpare is a voter that is not wanted and has all that member 0 has, which is the only copy in the end.
+// One that does not serve helps member 0 in nothing, unless it is the other of two: the quorum of both has just answered.
+func (r *reading) isSpare(i int) bool {
+	return !r.isWanted(i) && r.votes(i) && (r.serves(i) || len(r.which(r.votes)) == 2)
 }
 
 // newcomers puts members on record that are to join, and has the cluster add one that is there.
@@ -293,39 +301,40 @@ func (r *reading) recordsWith(joining []int) (etcd.Records, int) {
 // roll takes one voter's pod of an older template at a time.
 // One that goes without the budget is on record first, so that it is the same one until it is gone.
 func roll(r *reading, m memory, now time.Time) []step {
+	var steps []step
 	if i := r.ends(m, now); i >= 0 {
-		return []step{{do: replacePod, of: i}}
-	}
-	if hasty := r.which(func(i int) bool { return r.unbudgeted(i, m, now) }); len(hasty) > 0 {
+		steps = append(steps, r.replaces(i))
+	} else if hasty := r.which(func(i int) bool { return r.unbudgeted(i, m, now) }); len(hasty) > 0 {
 		slices.SortFunc(hasty, func(a, b int) int { return cmp.Or(first(!r.up(a), !r.up(b)), cmp.Compare(b, a)) })
 		records, formed := r.records, *r.records.Formed
 		formed.Ends = &etcd.Ending{Name: r.podName(hasty[0]), Pod: r.members[hasty[0]].pod.UID}
 		records.Formed = &formed
 		return []step{{do: writeRecords, records: records, replicas: r.replicas()}}
 	}
-	older := r.which(func(i int) bool { return r.replaceable(i) && r.counts(i) })
+	older := r.which(func(i int) bool { return r.outdated(i) && r.counts(i) })
 	if len(older) == 0 {
-		return nil
+		return steps
 	}
 	leader := r.leader()
 	slices.SortFunc(older, func(a, b int) int { return cmp.Or(first(a != leader, b != leader), cmp.Compare(b, a)) })
 	for _, i := range older {
-		if (!r.full() || r.grows(i)) && r.spared(i, m, now) {
-			return []step{{do: evictPod, of: i, waits: cmp.Or(r.refused(i, m, now), r.pod(i)+" is of an older template, and is to be evicted")}}
+		if r.replaceable(i) && (!r.full() || r.grows(i)) && r.spared(i, m, now) {
+			return append(steps, step{do: evictPod, of: i, waits: cmp.Or(r.refused(i, m, now), r.pod(i)+" is of an older template, and is to be evicted")})
 		}
 	}
-	return []step{{waits: r.rolling(older[0])}}
+	return append(steps, step{waits: r.rolling(older[0])})
 }
 
 // spared says that the others serve without the voter: each has done so for a while, and is connected to each other.
 // Where nobody answers, the while has to do.
 // A listed member that is not wanted goes first, since the quorum may need it while the pod is away.
+// A voter whose claim is gone has to be mended first, since its next pod would bring no data.
 func (r *reading) spared(i int, m memory, now time.Time) bool {
 	if r.quorum != nil && r.leader() < 0 || r.quorum == nil && !lasts(m.unanswered, silence, now) {
 		return false
 	}
 	others := r.which(func(j int) bool { return r.counts(j) && j != i })
-	return !r.ending() && r.up(i) && r.every(r.isWanted, r.up) && r.every(func(j int) bool { return r.listed(j) != nil }, r.isWanted) && !slices.ContainsFunc(others, func(a int) bool {
+	return !r.ending() && r.up(i) && r.every(r.counts, func(j int) bool { return r.unclaimed(j) == "" }) && r.every(r.isWanted, r.up) && r.every(func(j int) bool { return r.listed(j) != nil }, r.isWanted) && !slices.ContainsFunc(others, func(a int) bool {
 		return !lasts(m.members[a].served, settled, now) ||
 			r.quorum != nil && slices.ContainsFunc(others, func(b int) bool { return a != b && !r.connected(a, b) })
 	})
@@ -336,7 +345,7 @@ func offRecord(r *reading, m memory, now time.Time) []step {
 	records, from, cluster := r.records, etcd.FromFound, r.quorum.cluster
 	switch start := records.Seeding; {
 	case r.unanswered() && r.late(0, m, now):
-		return []step{{do: replacePod}}
+		return []step{r.replaces(0)}
 	// On a volume that is emptied before the notes hold the word, the word would begin the cluster again.
 	case r.unanswered():
 		return nil
@@ -373,39 +382,41 @@ func unanswered(r *reading, m memory, now time.Time) []step {
 	start := r.records.Seeding
 	// A tenant that has lived never begins again by itself, whatever its volume shows.
 	lived := r.records.Formed != nil || r.records.Born != nil
-	only := r.only()
-	switch {
-	case !lived && start == nil && r.begins():
+	if !lived && start == nil && r.begins() {
 		records := r.records
 		records.Seeding = &etcd.Seeding{From: r.birth.From, Member: r.podName(0), Words: []string{r.fresh}}
 		return []step{{do: writeRecords, records: records, replicas: r.replicas()}}
-	case only >= 0 && r.late(only, m, now):
-		return []step{{do: replacePod, of: only}}
-	case !lived && start != nil:
-		return seed(r, *start, m, now)
+	}
+	var steps []step
+	only := r.only()
+	if only >= 0 && r.late(only, m, now) {
+		steps = append(steps, r.replaces(only))
+	}
+	if !lived && start != nil {
+		return append(steps, seed(r, *start, m, now)...)
 	}
 	for i := range r.members {
 		// A quorum that is away for a moment costs a learner nothing.
 		if word, joins := r.members[i].word, r.joins(i); word != nil &&
 			(word.From != etcdpage.FromCluster || joins == nil || joins.ID == 0 || word.Source != joins.ID.String()) {
-			return []step{{do: takeWordOff, of: i}}
+			return append(steps, step{do: takeWordOff, of: i})
 		}
 	}
 	if formed := r.records.Formed; formed != nil {
 		if formed.Ends != nil && r.ends(m, now) < 0 {
 			records, without := r.records, *formed
 			without.Ends, records.Formed = nil, &without
-			return []step{{do: writeRecords, records: records, replicas: r.replicas()}}
+			return append(steps, step{do: writeRecords, records: records, replicas: r.replicas()})
 		}
 		if only < 0 {
-			return roll(r, m, now)
+			return append(steps, roll(r, m, now)...)
 		}
 	}
 	left := r.which(func(i int) bool { return i >= r.replicas() && r.claimStays(i) })
 	if r.records.Formed == nil && !r.begins() && len(left) > 0 && lasts(m.unanswered, silence, now) {
-		return []step{{do: writeRecords, records: r.records, replicas: left[len(left)-1] + 1}}
+		return append(steps, step{do: writeRecords, records: r.records, replicas: left[len(left)-1] + 1})
 	}
-	return nil
+	return steps
 }
 
 // only is the one member that can vote, and -1 where there can be more.
@@ -478,7 +489,7 @@ func again(r *reading, changed bool, m memory, now time.Time) time.Duration {
 		return max(0, d-now.Sub(since))
 	}
 	soonest := time.Minute
-	older := r.which(r.replaceable)
+	older := r.which(r.outdated)
 	for i := range r.members {
 		soonest = consistency.Soonest(soonest, left(m.members[i].unready, unreachable), left(m.members[i].volumeGone, vanished))
 		if pod := r.members[i].pod; pod != nil && pod.Spec.NodeName == "" {

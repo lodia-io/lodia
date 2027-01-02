@@ -218,11 +218,9 @@ func isNode(obj runtime.Object) bool { _, is := obj.(*corev1.Node); return is }
 
 func areNodes(obj runtime.Object) bool { _, is := obj.(*corev1.NodeList); return is }
 
-func isVolume(obj runtime.Object) bool { _, is := obj.(*corev1.PersistentVolume); return is }
-
 func isClass(obj runtime.Object) bool { _, is := obj.(*storagev1.StorageClass); return is }
 
-func TestANodeAndAVolumeThatCannotBeReadAreNotGone(t *testing.T) {
+func TestNoMemberIsMadeAnewWhileItsNodeItsClassOrTheNodesCannotBeRead(t *testing.T) {
 	t.Parallel()
 	n := newTenantOfThreeOnDisks(t)
 	n.kubelet.AddNode()
@@ -252,7 +250,7 @@ func TestANodeAndAVolumeThatCannotBeReadAreNotGone(t *testing.T) {
 	n.until("the three serve again", func() bool { return n.vote(3) })
 
 	n.kubelet.LoseVolume(n.claimOf(1))
-	for _, is := range []func(runtime.Object) bool{isVolume, isClass, areNodes} {
+	for _, is := range []func(runtime.Object) bool{isClass, areNodes} {
 		staysWithout(is)
 	}
 }

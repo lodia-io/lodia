@@ -4,6 +4,7 @@
 package members
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -50,25 +51,28 @@ const noProvisioner = "kubernetes.io/no-provisioner"
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L766-L785).
 func (r *reading) judgesNode(i int) bool {
 	pod := r.members[i].pod
-	if pod == nil || pod.Spec.NodeName == "" || r.serves(i) && r.live(i) && podstatus.Ready(pod) {
+	switch {
+	case pod == nil || pod.Spec.NodeName == "":
+		return false
+	case r.outdated(i):
+		return true
+	case r.serves(i) && r.live(i) && podstatus.Ready(pod):
 		return false
 	}
-	return r.answered() || r.quorum == nil && r.onRecord(i) && len(r.which(r.replaceable)) > 0
+	return r.answered() || r.quorum == nil && r.onRecord(i) && len(r.which(r.outdated)) > 0
 }
 
-// judgesVolume goes by the claim's phase, which its controller changes where the volume is gone
-// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/volume/persistentvolume/pv_controller.go#L494-L515).
+// judgesVolume says that a row may go by the nodes to which the member's volume is bound.
 func (r *reading) judgesVolume(i int) bool {
 	m := r.members[i]
-	return r.answered() && r.isWanted(i) && r.claimStays(i) && m.claim.Spec.VolumeName != "" &&
-		(m.claim.Status.Phase != corev1.ClaimBound || m.pod != nil && m.pod.Spec.NodeName == "")
+	return r.answered() && r.isWanted(i) && r.claimStays(i) && m.claim.Spec.VolumeName != "" && m.pod != nil && m.pod.Spec.NodeName == ""
 }
 
 // survey reads live what the rows judge of the members' Nodes and volumes.
 // Of what it cannot read nothing is known, and the next pass tries again.
 func (r *Reconciler) survey(ctx context.Context, read *reading, i int) {
 	log, now, m := r.logs.Of(client.ObjectKeyFromObject(read.cp)), r.Clock.Now(), &read.members[i]
-	m.node, m.volume, m.volumeGone = nodeUnknown, nil, false
+	m.node, m.volume, m.unbacked, m.expires = nodeUnknown, nil, false, time.Time{}
 	if read.judgesNode(i) {
 		on, name := &corev1.Node{}, m.pod.Spec.NodeName
 		err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, on)
@@ -89,7 +93,7 @@ func (r *Reconciler) survey(ctx context.Context, read *reading, i int) {
 		log.Info(ctx, now, "read the PersistentVolume of the etcd member", client.IgnoreNotFound(err), "volume", name)
 		switch {
 		case apierrors.IsNotFound(err):
-			m.volumeGone = true
+			m.unbacked = true
 		case err == nil:
 			m.volume = volume
 		}
@@ -154,6 +158,27 @@ func (r *Reconciler) nodes(ctx context.Context, now time.Time, anew bool) ([]nod
 	return nodes, nil
 }
 
+// astray is what keeps the kubelet of the pod's Node from ending the pod, and empty where nothing does or the pod has no Node.
+func (r *reading) astray(i int) string {
+	pod := r.members[i].pod
+	if pod == nil || pod.Spec.NodeName == "" {
+		return ""
+	}
+	switch r.members[i].node {
+	case nodeReady:
+		return ""
+	case nodeUnready:
+		return fmt.Sprintf("its Node %s is not Ready", pod.Spec.NodeName)
+	case nodeAbsent:
+		return fmt.Sprintf("its Node %s is gone", pod.Spec.NodeName)
+	default:
+		return fmt.Sprintf("its Node %s cannot be read", pod.Spec.NodeName)
+	}
+}
+
+// unfit is what keeps a member from a vote, its Node beside what it misses, and empty where nothing does.
+func (r *reading) unfit(i int) string { return cmp.Or(r.missing(i), r.astray(i)) }
+
 // unready says that the pod's Node is not Ready, or not there.
 func (r *reading) unready(i int) bool {
 	return r.members[i].node == nodeUnready || r.members[i].node == nodeAbsent
@@ -177,7 +202,7 @@ func (r *reading) bereft(i int, m memory, now time.Time) reason {
 		return nodeLost
 	case r.unplaced(i, now) && r.tied(i):
 		return nodeGone
-	case r.members[i].volumeGone && lasts(m.members[i].volumeGone, vanished, now):
+	case r.volumeGone(i) && lasts(m.members[i].volumeGone, vanished, now):
 		return volumeLost
 	}
 	return ""
@@ -185,7 +210,7 @@ func (r *reading) bereft(i int, m memory, now time.Time) reason {
 
 // away is a pod that answers nothing beside a lost Node or volume, and so cannot join on them.
 func (r *reading) away(i int, m memory, now time.Time) bool {
-	return r.members[i].page == nil && (r.unready(i) || r.members[i].volumeGone || r.bereft(i, m, now) != "")
+	return r.members[i].page == nil && (r.unready(i) || r.volumeGone(i) || r.bereft(i, m, now) != "")
 }
 
 // hostsOf are the host names to which a volume is bound, and none where any node without one of them can have it.

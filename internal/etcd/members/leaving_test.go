@@ -16,12 +16,14 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -125,6 +127,115 @@ func TestAVoterLeavesByWhatTheAPIServerHasAndNotByTheCache(t *testing.T) {
 	asksNobodyToGoBy("the last copy's claim is not ending", claim)
 }
 
+func TestAShrinkWaitsUntilMemberZeroIsSound(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		loses func(*tenant)
+		waits string
+		mends func(*tenant)
+	}{
+		"its claim is gone": {
+			func(n *tenant) {
+				claim := n.claim()
+				claim.Finalizers = nil
+				if err := errors.Join(env.Client.Update(t.Context(), claim), env.Client.Delete(t.Context(), claim)); err != nil {
+					n.t.Fatal(err)
+				}
+			},
+			"PersistentVolumeClaim data-dev-etcd-0 is gone, and its data goes with Pod dev-etcd-0: delete the pod while the other members serve, and Lodia makes the member anew",
+			func(n *tenant) {
+				n.after(10 * time.Minute)
+				n.passes(2)
+				n.drains(0)
+			},
+		},
+		"its PersistentVolume is gone": {
+			func(n *tenant) { n.kubelet.LoseVolume(n.claim()) },
+			"Pod dev-etcd-2 is not wanted, and leaves the etcd cluster once Pod dev-etcd-0 is healthy again: its PersistentVolume is gone",
+			func(n *tenant) { n.after(time.Minute) },
+		},
+		"its Node is silent": {
+			func(n *tenant) { n.kubelet.Silence(n.pod().Spec.NodeName) },
+			"Pod dev-etcd-2 is not wanted, and leaves the etcd cluster once Pod dev-etcd-0 is healthy again: it is not Ready",
+			func(n *tenant) { n.kubelet.Reconnect(n.pod().Spec.NodeName) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := newTenantOfThreeOnDisks(t)
+			w := n.writes()
+			n.leads(0)
+			n.logs("remove Pod dev-etcd-2", func() {
+				if pod, claim := n.pod(), n.claim(); claim.Status.Phase != corev1.ClaimBound || !podstatus.Ready(pod) {
+					t.Errorf("the third is asked to leave beside member 0 on a claim that is %q and a pod that says %+v", claim.Status.Phase, pod.Status.Conditions)
+				}
+			})
+			c.loses(n)
+			n.wants(1)
+			held := func(when string) {
+				t.Helper()
+				n.passes(2)
+				if waits := n.waits(); waits != c.waits {
+					t.Errorf("%s it waits for %q", when, waits)
+				}
+			}
+			held("at once")
+			n.reads = func(obj runtime.Object) error {
+				if isNode(obj) || areNodes(obj) {
+					return apierrors.NewInternalError(errors.New("the API server is away"))
+				}
+				return nil
+			}
+			held("while no Node can be read")
+			n.reads = nil
+			n.restart()
+			held("after a restart")
+			c.mends(n)
+			n.until("one votes", func() bool { return n.vote(1) })
+			w.ends()
+			if err := w.lostBy(0); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestNoPodIsEvictedOnceTheClusterOrTheStatefulSetHasChanged(t *testing.T) {
+	t.Parallel()
+	for name, changes := range map[string]func(*tenant){
+		"another voter has left":       func(n *tenant) { n.removes(1) },
+		"the StatefulSet wants others": func(n *tenant) { n.wants(1) },
+		"another operator deletes a pod": func(n *tenant) {
+			set, records := n.set(), n.records()
+			before := set.DeepCopy()
+			records.Formed.Ends = &etcd.Ending{Name: "dev-etcd-1", Pod: n.podOf(1).UID}
+			if err := errors.Join(records.Write(set), env.Client.Patch(n.t.Context(), set, client.MergeFrom(before))); err != nil {
+				n.t.Error(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := newTenantOfThree(t)
+			n.leads(0)
+			n.buildsANewerTemplate()
+			n.passes(2)
+			n.after(45 * time.Second)
+			changed := false
+			n.reads = func(obj runtime.Object) error {
+				if _, is := obj.(*appsv1.StatefulSet); is && !changed {
+					changed = true
+					changes(n)
+				}
+				return nil
+			}
+			if _, sent := n.pass(); !changed || slices.Contains(sent, "create eviction of Pod dev-etcd-2") {
+				t.Errorf("changed right before the eviction, %t, and it sends %q", changed, sent)
+			}
+		})
+	}
+}
+
 func TestALeaderThatIsShutToTheOperatorAloneHoldsUpNoLearnerAndIsNamed(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
@@ -209,7 +320,9 @@ func TestInAnIdleClusterARemovalIsFollowedByOneMoreEntry(t *testing.T) {
 func TestALearnerThatLosesItsPlaceRightBeforeItsPromotionDoesNotVote(t *testing.T) {
 	t.Parallel()
 	for name, loses := range map[string]func(*tenant){
-		"its claim ends": func(n *tenant) { n.marksTheClaimOf(1) },
+		"its claim ends":     func(n *tenant) { n.marksTheClaimOf(1) },
+		"its pod ends":       func(n *tenant) { n.drains(1) },
+		"its Node is silent": func(n *tenant) { n.kubelet.Silence(n.podOf(1).Spec.NodeName) },
 		"its pod is gone": func(n *tenant) {
 			if err := env.Client.Delete(t.Context(), n.podOf(1), client.GracePeriodSeconds(0)); err != nil {
 				n.t.Error(err)

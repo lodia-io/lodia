@@ -200,7 +200,11 @@ func (n *tenant) writes() *writer {
 					if pod.Status.PodIP == "" {
 						continue
 					}
-					etcds[i], _ = n.etcd.Connect(n.t.Context(), "dev", n.set(), pod)
+					etcd, err := n.etcd.Connect(n.t.Context(), "dev", n.set(), pod)
+					if err != nil {
+						continue
+					}
+					etcds[i] = etcd
 				}
 				call, done := context.WithTimeout(ctx, time.Second)
 				name := fmt.Sprintf("/written/%06d", key)

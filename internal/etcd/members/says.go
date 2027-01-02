@@ -74,10 +74,8 @@ func (r *reading) unserved(i int, m memory, now time.Time) string {
 		return "its etcd reads nothing through the quorum that the others have: delete the pod"
 	case read.answer != nil:
 		return "its etcd reads nothing through the quorum: " + why(read.answer.NotRead)
-	case read.node == nodeUnready:
-		return fmt.Sprintf("its Node %s is not Ready", read.pod.Spec.NodeName)
-	case read.node == nodeAbsent:
-		return fmt.Sprintf("its Node %s is gone", read.pod.Spec.NodeName)
+	case r.unready(i):
+		return r.astray(i)
 	case r.says(i, etcdpage.StateRuns):
 		return "its etcd does not answer: " + why(read.unasked)
 	case read.page != nil && read.page.Failed != "":
@@ -175,6 +173,8 @@ func (r *reading) joining(i int) string {
 		return r.unheard(i)
 	case r.says(i, etcdpage.StateUnwritable):
 		return r.unwrites(i)
+	case r.holds(i) && r.unfit(i) != "":
+		return fmt.Sprintf("%s holds all that the etcd cluster has, and gets no vote, since %s", r.pod(i), r.unfit(i))
 	}
 	return r.pod(i) + " joins the etcd cluster"
 }
@@ -191,8 +191,8 @@ func (r *reading) leaving(i int, m memory, now time.Time) string {
 		return fmt.Sprintf("%s is to be made anew, since %s, and leaves the etcd cluster once the others serve", r.pod(i), why)
 	case r.calledOff(i):
 		return r.pod(i) + " is listed by an add that was called off, and leaves the etcd cluster once the others serve"
-	case r.votes(i) && r.parts(0, m, now) != "":
-		return fmt.Sprintf("%s is not wanted, and leaves the etcd cluster after %s, which is to be made anew first, since %s", r.pod(i), r.pod(0), r.parts(0, m, now))
+	case r.isSpare(i) && !r.sound(0):
+		return cmp.Or(r.unclaimed(0), fmt.Sprintf("%s is not wanted, and leaves the etcd cluster once %s is healthy again: %s", r.pod(i), r.pod(0), r.unsound(0)))
 	}
 	return r.pod(i) + " is not wanted, and leaves the etcd cluster once the others serve"
 }
@@ -219,12 +219,29 @@ func (r *reading) stranded(i int, m memory, now time.Time) string {
 	return fmt.Sprintf("%s is to be made anew, since %s, and waits for a Node that takes it with a new volume", r.pod(i), why)
 }
 
+// unclaimed is a voter whose claim object is gone under its pod, and empty for any other.
+// The next pod gets another volume, so nobody but a person ends this one.
+func (r *reading) unclaimed(i int) string {
+	switch voters := r.which(r.counts); {
+	case r.members[i].claim != nil || r.members[i].pod == nil || !r.counts(i):
+		return ""
+	case len(voters) == 1:
+		return fmt.Sprintf("%s is gone, and its data goes with %s: save the data before the pod ends", r.claim(i), r.pod(i))
+	}
+	return fmt.Sprintf("%s is gone, and its data goes with %s: delete the pod while the other members serve, and Lodia makes the member anew", r.claim(i), r.pod(i))
+}
+
 // rolling is empty where nobody answers, since what the quorum misses is to be told there.
 func (r *reading) rolling(i int) string {
+	unclaimed := r.which(func(j int) bool { return r.unclaimed(j) != "" })
 	unmeasured := r.which(func(j int) bool { return r.serves(j) && !r.measured(j) && j != i })
 	switch {
+	case len(unclaimed) > 0:
+		return r.unclaimed(unclaimed[0])
 	case r.quorum == nil:
 		return ""
+	case r.astray(i) != "":
+		return fmt.Sprintf("%s is of an older template, and is not evicted while %s", r.pod(i), r.astray(i))
 	case r.full() && !r.grows(i):
 		return r.pod(i) + " is of an older template, and is not evicted while the etcd database has no space left"
 	case len(unmeasured) > 0:
@@ -287,6 +304,8 @@ func awaits(r *reading) string {
 		return fmt.Sprintf("%s has no %s yet", set, r.pod(i))
 	case r.claimEnds(i):
 		return r.goesWithPod(i)
+	case r.unclaimed(i) != "":
+		return r.unclaimed(i)
 	case r.quorum != nil:
 		return r.strange()
 	// @todo: a person deletes the pod until etcd-io/etcd#22524 is mended in the etcd that runs (todo.md).

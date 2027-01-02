@@ -135,6 +135,7 @@ func TestEachTypeOfAnAlarmIsToldOnce(t *testing.T) {
 func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 	const (
 		ends0 = "PersistentVolumeClaim data-dev-etcd-0 is marked for deletion, and its data goes with Pod dev-etcd-0: save the data before the pod ends"
+		gone0 = "PersistentVolumeClaim data-dev-etcd-0 is gone, and its data goes with Pod dev-etcd-0: save the data before the pod ends"
 		joins = "Pod dev-etcd-2 joins the etcd cluster"
 	)
 	halves := func(r *reading) {
@@ -155,15 +156,27 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"a member without a pod joins", three(joining(2), noPod(2)), 0, "StatefulSet dev-etcd has no Pod dev-etcd-2 yet"},
 		{"the volume of a member that joins cannot be written", three(joining(2), stopped(2, etcdpage.StateUnwritable), claimIs(2, time.Minute)), 0, "PersistentVolumeClaim data-dev-etcd-2 cannot be written, and Lodia deletes it once it is 10m old"},
 		{"a learner does not hold all", three(learning(2, 0), marked(2)), 0, joins},
+		{"a learner holds all on a Node that cannot be read", three(learning(2, revision), marked(2), on(2, nodeUnknown)), 0, "Pod dev-etcd-2 holds all that the etcd cluster has, and gets no vote, since its Node node-c cannot be read"},
 		{"a learner does not see its word", three(added(2, 0), carries(2, etcdpage.Word{ID: word1, From: etcdpage.FromCluster, Source: learner(2).String(), Again: 5})), 0, "Pod dev-etcd-2 does not see its annotation lodia.io/etcd-start: look at the kubelet of Node node-c, or delete the pod"},
 		{"the claim of a removed member is still there", three(lacks(1), noPod(1), claimGoing(1), lacks(2), noPod(2), noClaim(2), replicas(1)), 0, "Pod dev-etcd-1 joins the etcd cluster once PersistentVolumeClaim data-dev-etcd-1 of a former member is gone"},
 		{"a member waits for a voter on record", three(lacks(1), silent(2)), 0, "Pod dev-etcd-1 joins the etcd cluster"},
 		{"a member that is not wanted stays beside one that does not serve", three(wantsOne, silent(0), leads(1)), 0, "Pod dev-etcd-2 is not wanted, and leaves the etcd cluster once the others serve"},
-		{"a member that is not wanted stays beside member 0 that is made anew", three(wantsOne, claimGoing(0)), 0, "Pod dev-etcd-2 is not wanted, and leaves the etcd cluster after Pod dev-etcd-0, which is to be made anew first, since its PersistentVolumeClaim is marked for deletion"},
+		{"a member that is not wanted stays beside member 0 that is made anew", three(wantsOne, claimGoing(0)), 0, "Pod dev-etcd-2 is not wanted, and leaves the etcd cluster once Pod dev-etcd-0 is healthy again: its PersistentVolumeClaim is marked for deletion"},
+		{"a member that is not wanted stays beside member 0 whose volume is gone", three(wantsOne, volumeIsGone(0)), 0, "Pod dev-etcd-2 is not wanted, and leaves the etcd cluster once Pod dev-etcd-0 is healthy again: its PersistentVolume is gone"},
+		{"a member that is not wanted stays beside member 0 whose pod ends", three(wantsOne, ends(0)), 0, "Pod dev-etcd-2 is not wanted, and leaves the etcd cluster once Pod dev-etcd-0 is healthy again: it is ending"},
+		{"a member that is not wanted stays beside member 0 whose pod is not Ready", three(wantsOne, unready(0)), 0, "Pod dev-etcd-2 is not wanted, and leaves the etcd cluster once Pod dev-etcd-0 is healthy again: it is not Ready"},
+		{"a member that is not wanted stays beside member 0 whose claim is gone", three(wantsOne, noClaim(0)), 0, "PersistentVolumeClaim data-dev-etcd-0 is gone, and its data goes with Pod dev-etcd-0: delete the pod while the other members serve, and Lodia makes the member anew"},
+		{"the claim of a former member stays beside member 0 whose volume is gone", three(wantsOne, replicas(1), lacks(1), noPod(1), lacks(2), noPod(2), noClaim(2), volumeIsGone(0)), 0, "PersistentVolumeClaim data-dev-etcd-1 is not wanted, and is deleted once Pod dev-etcd-0 is healthy again: its PersistentVolume is gone"},
 		{"a learner lies beyond the last pod", three(added(2, 0), offTheRecord(2), replicas(2)), 0, "Pod dev-etcd-2 is listed by an add that was called off, and leaves the etcd cluster once the others serve"},
 		{"a former member has an alarm", three(armed(learner(2))), 0, "the alarm NOSPACE of the member 00000000000000c2, which has left the etcd cluster, is to be disarmed"},
 		{"a member with lost data stays beside one that does not serve", three(stopped(2, etcdpage.StateDataLost), silent(1)), 0, "Pod dev-etcd-2 is to be made anew, since its data is lost, and leaves the etcd cluster once the others serve"},
 		{"an older pod waits for the others", three(older(1)), 0, "Pod dev-etcd-1 is of an older template, and is evicted once the others have served and been connected for 45s"},
+		{"an older pod is on a Node that is not Ready", three(older(1), on(1, nodeUnready), spare(1)), 0, "Pod dev-etcd-1 is of an older template, and is not evicted while its Node node-b is not Ready"},
+		{"an older pod is on a Node that is gone", three(older(1), on(1, nodeAbsent)), 0, "Pod dev-etcd-1 is of an older template, and is not evicted while its Node node-b is gone"},
+		{"an older pod is on a Node that cannot be read", three(older(1), on(1, nodeUnknown)), time.Hour, "Pod dev-etcd-1 is of an older template, and is not evicted while its Node node-b cannot be read"},
+		{"the claim of one of three voters is gone", three(older(0), noClaim(1)), time.Hour, "PersistentVolumeClaim data-dev-etcd-1 is gone, and its data goes with Pod dev-etcd-1: delete the pod while the other members serve, and Lodia makes the member anew"},
+		{"the claim of one of three voters is gone, and nobody answers the operator", three(shutOut, older(0), noClaim(1)), time.Hour, "PersistentVolumeClaim data-dev-etcd-1 is gone, and its data goes with Pod dev-etcd-1: delete the pod while the other members serve, and Lodia makes the member anew"},
+		{"the claim of a member that is to join is not known yet", three(joining(2), noClaim(2)), 0, joins},
 		{"an older pod waits while the database is full", three(older(1), spaceExceeded), time.Minute, "Pod dev-etcd-1 is of an older template, and is not evicted while the etcd database has no space left"},
 		{"an older pod gets a larger quota, and waits for the others", three(older(1), spaceExceeded, quotas("2000", "1000")), 0, "Pod dev-etcd-1 is of an older template, and is evicted once the others have served and been connected for 45s"},
 		{"an eviction is refused for less than ten minutes", three(older(1)), 10*time.Minute - 1, "Pod dev-etcd-1 is of an older template, and is to be evicted"},
@@ -175,7 +188,7 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"no Node takes the pod of one that is not Ready", three(silent(2), on(2, nodeUnready)), time.Hour, "Pod dev-etcd-2 is to be made anew, since its Node has not been Ready for 5m, and waits for a Node that takes it with a new volume"},
 		{"the Node of a pod is not Ready for less than five minutes", three(silent(2), on(2, nodeUnready)), 5*time.Minute - 1, ""},
 		{"a pod has no Node, and the Nodes cannot be listed", three(unplaced(2, time.Hour), boundTo(2, "kubernetes.io/hostname", "node-x")), time.Hour, ""},
-		{"no Node takes the pod whose volume is gone", three(volumeIsGone(2)), time.Hour, "Pod dev-etcd-2 is to be made anew, since its PersistentVolume is gone, and waits for a Node that takes it with a new volume"},
+		{"no Node takes the pod whose volume is gone", three(silent(2), volumeIsGone(2)), time.Hour, "Pod dev-etcd-2 is to be made anew, since its PersistentVolume is gone, and waits for a Node that takes it with a new volume"},
 		{"the Node of an only voter that serves is not Ready", one(formed, answers(other), on(0, nodeUnready), spare(0)), time.Hour, "Pod dev-etcd-0 runs the only member of the etcd cluster, and its Node has not been Ready for 5m: a person has to look at it"},
 		{"no Node takes the pod of an only voter that serves", one(formed, answers(other), on(0, nodeUnready)), time.Hour, "Pod dev-etcd-0 runs the only member of the etcd cluster, and its Node has not been Ready for 5m: a person has to look at it"},
 		{"the volume of a voter cannot be read", three(stopped(2, etcdpage.StateUnreadable)), 0, "Pod dev-etcd-2 starts no etcd on PersistentVolumeClaim data-dev-etcd-2, and says Unreadable: a person has to look at the volume"},
@@ -186,6 +199,8 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"the volume of a birth cannot be written yet", one(start("", word1), page(0, etcdpage.StateUnwritable), claimIs(0, time.Minute)), 0, "PersistentVolumeClaim data-dev-etcd-0 cannot be written, and Lodia deletes it once it is 10m old"},
 
 		{"the claim of a member that serves ends", one(formed, answers(other), marked(0), claimGoing(0)), 0, ends0},
+		{"the claim of a member that serves is gone", one(formed, answers(other), noClaim(0)), time.Hour, gone0},
+		{"the claim of a member that does not answer is gone", one(formed, noClaim(0)), time.Hour, gone0},
 		{"the claim of a member that answers for itself alone ends", one(formed, answers(other), answersAlone(0), claimGoing(0)), 0, ends0},
 		{"the claim of a pod of an older template ends", one(formed, answers(other), marked(0), older(0), claimGoing(0)), 0, ends0},
 		{"the cluster on record answers", one(formed, answers(other), marked(0)), 0, ""},

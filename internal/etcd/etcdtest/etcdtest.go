@@ -136,9 +136,10 @@ type StandIn struct {
 	// tunnels are the connections between two pods, and cut the lines, by the pods' names, that the proxy refuses.
 	tunnels map[net.Conn][2]*pod
 	cut     map[[2]string]bool
-	// nodes are the tenant's own, and off those that are cut off.
-	nodes []string
-	off   map[string]bool
+	// nodes are the tenant's own, silent those whose kubelet does nothing, and off those of them that are cut off.
+	nodes  []string
+	silent map[string]bool
+	off    map[string]bool
 }
 
 // pod is what the kubelet knows of one.
@@ -171,7 +172,7 @@ func New(t testing.TB, c client.Client, namespace, helper string) *StandIn {
 	t.Helper()
 	s := &StandIn{
 		ServesOn: servesOn, t: t, c: c, namespace: namespace, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(),
-		pods: map[types.UID]*pod{}, ports: map[string]map[string]string{}, cut: map[[2]string]bool{}, tunnels: map[net.Conn][2]*pod{}, off: map[string]bool{},
+		pods: map[types.UID]*pod{}, ports: map[string]map[string]string{}, cut: map[[2]string]bool{}, tunnels: map[net.Conn][2]*pod{}, silent: map[string]bool{}, off: map[string]bool{},
 	}
 	for range etcd.MostMembers {
 		s.AddNode()
@@ -508,14 +509,14 @@ func (s *StandIn) run(ctx context.Context, stands *corev1.Pod) error {
 	for uid, p := range s.pods {
 		switch {
 		case p.name != name || uid == stands.UID:
-		case s.off[p.node]:
+		case s.silent[p.node]:
 			left = true
 		default:
 			p.kill()
 			delete(s.pods, uid)
 		}
 	}
-	if stands.Spec.NodeName == "" || s.off[stands.Spec.NodeName] {
+	if stands.Spec.NodeName == "" || s.silent[stands.Spec.NodeName] {
 		return nil
 	}
 	p := s.pods[stands.UID]

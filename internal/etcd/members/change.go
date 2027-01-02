@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -57,10 +58,18 @@ func (r *Reconciler) change(ctx context.Context, read *reading, m memory, now ti
 	return false, r.record(ctx, read, read.records, read.replicas(), waits, m, now)
 }
 
+// deletes says that the step asks the API server to delete an object.
+func (s step) deletes() bool { return s.do == deleteClaim || s.do == deletePod || s.do == replacePod }
+
 // make changes one thing at most.
 // What it finds changed since the pass has read it, it leaves to the next pass.
 func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, now time.Time) (refused, err error) {
 	log := logf.FromContext(ctx).WithValues("pod", read.podName(s.of))
+	if s.deletes() || s.do == evictPod || s.do == promote || s.do == remove {
+		if read, err = r.confirm(ctx, read, s, m, now); err != nil || read == nil {
+			return nil, err
+		}
+	}
 	of := &read.members[s.of]
 	switch s.do {
 	case wait:
@@ -93,23 +102,9 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 		log.Info("the etcd member's claim is marked as one that has held data", "claim", of.claim.Name)
 		return nil, r.annotate(ctx, of.claim, lodiav1alpha1.EtcdDataAnnotation, holdsData)
 	case deleteClaim:
-		live, err := r.readLive(ctx, read, s.of)
-		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion {
-			return nil, err
-		}
-		r.survey(ctx, live, s.of)
-		r.seek(ctx, live, m, now, true)
-		if !live.reclaims(s.of, m, now) {
-			return nil, nil
-		}
-		claim := live.members[s.of].claim
-		log.Info("the etcd member's claim is deleted", "claim", claim.Name, "uid", claim.UID)
-		return nil, gone(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID, ResourceVersion: &claim.ResourceVersion}))
+		log.Info("the etcd member's claim is deleted", "claim", of.claim.Name, "uid", of.claim.UID)
+		return nil, gone(r.Delete(ctx, of.claim, client.Preconditions{UID: &of.claim.UID, ResourceVersion: &of.claim.ResourceVersion}))
 	case deletePod:
-		live, err := r.readLive(ctx, read, s.of)
-		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion {
-			return nil, err
-		}
 		options := []client.DeleteOption{client.Preconditions{UID: &of.pod.UID}}
 		// Nobody on such a Node tells that the pod has ended.
 		// Its etcd may run on, and can elect nobody, since its member left the list first.
@@ -120,16 +115,8 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 		log.Info("the etcd member's pod is deleted after its claim", "uid", of.pod.UID, "node", of.pod.Spec.NodeName, "force", force)
 		return nil, gone(r.Delete(ctx, of.pod, options...))
 	case evictPod:
-		live, err := r.readLive(ctx, read, s.of)
-		if err != nil || live == nil || !live.replaceable(s.of) {
-			return nil, err
-		}
 		return r.evict(ctx, of.pod)
 	case replacePod:
-		live, err := r.readLive(ctx, read, s.of)
-		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion || !live.replaceable(s.of) {
-			return nil, err
-		}
 		log.Info("the etcd member's pod of an older template is deleted", "uid", of.pod.UID)
 		return nil, gone(r.Delete(ctx, of.pod, client.Preconditions{UID: &of.pod.UID}))
 	case addLearner:
@@ -139,44 +126,46 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 			return nil, err
 		}
 		return r.tell(ctx, read, s, now)
-	case promote:
-		// The mark that the cache has can be of a claim that is gone.
-		live, err := r.readLive(ctx, read, s.of)
-		if err != nil || live == nil || live.claimEnds(s.of) {
-			return nil, err
-		}
-		return r.tell(ctx, read, s, now)
-	case remove:
-		// By the cache a voter may stay whose pod is ending already, or whose claim is marked for deletion.
-		live, err := r.readLive(ctx, read, read.which(func(i int) bool { return read.stays(i) && i != s.of })...)
-		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion {
-			return nil, err
-		}
-		if next, allowed := live.leave(s.of, m, now); !allowed || next.do != remove {
-			return nil, nil
-		}
-		return r.tell(ctx, read, s, now)
-	case moveLeader, disarm:
+	case promote, remove, moveLeader, disarm:
 		return r.tell(ctx, read, s, now)
 	}
 	return nil, nil
 }
 
-// readLive is the reading with the StatefulSet, and the claims and the pods of these members, as the API server has them now.
-// It is nil where one of them is gone or is another.
-// The cache may not know yet that a claim is marked for deletion, and then the data goes with the pod.
-func (r *Reconciler) readLive(ctx context.Context, read *reading, members ...int) (*reading, error) {
+// confirm is the reading as the API server and etcd have it now, and nil where its rows do not ask for the step any more.
+// By the cache a pod may stay that is ending already, or a claim that is marked for deletion, whose data goes with the pod.
+func (r *Reconciler) confirm(ctx context.Context, read *reading, s step, m memory, now time.Time) (*reading, error) {
+	live, err := r.readLive(ctx, read)
+	if err != nil || live == nil {
+		return nil, err
+	}
+	r.survey(ctx, live, s.of)
+	if s.do == deleteClaim {
+		r.seek(ctx, live, m, now, true)
+	}
+	if s.do == evictPod || s.do == replacePod {
+		r.listAnew(ctx, live, s.of, m, now)
+	}
+	if !slices.ContainsFunc(choose(live, m, now), func(row step) bool { return row.do == s.do && row.of == s.of }) {
+		return nil, nil
+	}
+	return live, nil
+}
+
+// readLive is the reading with the StatefulSet, the claims and the pods as the API server has them now.
+// It is nil where one of them is gone or is another, or where the StatefulSet has changed.
+func (r *Reconciler) readLive(ctx context.Context, read *reading) (*reading, error) {
 	live := *read
 	live.set = &appsv1.StatefulSet{}
 	of := []struct{ cached, live client.Object }{{read.set, live.set}}
-	for _, i := range members {
-		if cached := read.members[i].claim; cached != nil {
+	for i, cached := range read.members {
+		if cached.claim != nil {
 			live.members[i].claim = &corev1.PersistentVolumeClaim{}
-			of = append(of, struct{ cached, live client.Object }{cached, live.members[i].claim})
+			of = append(of, struct{ cached, live client.Object }{cached.claim, live.members[i].claim})
 		}
-		if cached := read.members[i].pod; cached != nil {
+		if cached.pod != nil {
 			live.members[i].pod = &corev1.Pod{}
-			of = append(of, struct{ cached, live client.Object }{cached, live.members[i].pod})
+			of = append(of, struct{ cached, live client.Object }{cached.pod, live.members[i].pod})
 		}
 	}
 	for _, each := range of {
@@ -184,7 +173,25 @@ func (r *Reconciler) readLive(ctx context.Context, read *reading, members ...int
 			return nil, err
 		}
 	}
+	if live.set.ResourceVersion != read.set.ResourceVersion {
+		return nil, nil
+	}
 	return &live, nil
+}
+
+// listAnew asks a voter that stays for the members once more: another operator may have removed one, which no record names yet.
+// One that does not answer now serves nobody for the rows.
+func (r *Reconciler) listAnew(ctx context.Context, live *reading, without int, m memory, now time.Time) {
+	if live.quorum == nil {
+		return
+	}
+	for _, i := range live.voters(without, m, now) {
+		live.members[i].answer, live.members[i].unasked = r.Etcd.Ask(ctx, live.cp.Name, live.set, live.members[i].pod)
+		if listed := live.servedBy(i); listed != nil {
+			live.quorum = listed
+			return
+		}
+	}
 }
 
 // stillBegins asks the API server for each claim, since a start stays on record, and the cache may lack a claim or its mark.

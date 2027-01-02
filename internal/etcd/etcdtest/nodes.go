@@ -46,14 +46,23 @@ func (s *StandIn) AddNode() string {
 	return node.Name
 }
 
-// CutOff has the kubelet of a Node do nothing and nobody reach its pods, whose processes go on, until Reconnect.
-// The cluster has the Node as not Ready at once, and its pods, too
-// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L766-L785).
+// CutOff silences a Node and has nobody reach its pods, until Reconnect.
 func (s *StandIn) CutOff(node string) {
 	s.t.Helper()
 	s.mu.Lock()
 	s.off[node] = true
 	s.breaks(func(line [2]*pod) bool { return line[0].node == node || line[1].node == node })
+	s.mu.Unlock()
+	s.Silence(node)
+}
+
+// Silence has the kubelet of a Node do nothing, while the processes of its pods go on and are reached, until Reconnect.
+// The cluster has the Node as not Ready at once, and its pods, too
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L766-L785).
+func (s *StandIn) Silence(node string) {
+	s.t.Helper()
+	s.mu.Lock()
+	s.silent[node] = true
 	s.mu.Unlock()
 	s.turns(node, corev1.ConditionUnknown)
 	for _, pod := range s.podsOn(node) {
@@ -72,6 +81,7 @@ func (s *StandIn) CutOff(node string) {
 func (s *StandIn) Reconnect(node string) {
 	s.t.Helper()
 	s.mu.Lock()
+	delete(s.silent, node)
 	delete(s.off, node)
 	s.mu.Unlock()
 	s.turns(node, corev1.ConditionTrue)
@@ -176,7 +186,7 @@ func (s *StandIn) takes(ctx context.Context, set *appsv1.StatefulSet, ordinal in
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if at := slices.IndexFunc(free, func(node string) bool { return !s.off[node] }); at >= 0 {
+	if at := slices.IndexFunc(free, func(node string) bool { return !s.silent[node] }); at >= 0 {
 		return free[at], nil
 	}
 	return "", nil
