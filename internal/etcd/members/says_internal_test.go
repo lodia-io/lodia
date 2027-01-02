@@ -99,7 +99,7 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"the cluster of the start answers, and its note cannot be written", member(start("this pod", first), answers(makes(first)), unnoted), "Pod dev-etcd-0 is not ready until its helper has written its note: no space left on device"},
 		{"the cluster of the start answers, and its page does not", member(start("this pod", first), answers(makes(first)), noPage), "Pod dev-etcd-0 begins a new etcd cluster, which goes on record once its page answers: connection refused"},
 		{"it lists no members", member(noBirth, answers(other), unlisted), "the etcd cluster 00000000000000a5 goes on record once Pod dev-etcd-0 lists its members: timed out"},
-		{"no word of the start makes it", member(start("this pod", first), answers(other)), "Pod dev-etcd-0 serves the etcd cluster 00000000000000a5, which the start on record does not make: look where the data on PersistentVolumeClaim data-dev-etcd-0 comes from"},
+		{"no word of the start makes it", member(start("this pod", first), answers(other)), "Pod dev-etcd-0 serves the etcd cluster 00000000000000a5, which the start on record does not make: look where the data on PersistentVolumeClaim data-dev-etcd-0 comes from, and to go on with it delete StatefulSet dev-etcd alone"},
 		{"it answers for itself alone", member(formed, answers(other), forItselfAlone), "the etcd in Pod dev-etcd-0 answers, and reads nothing through its quorum: delete the pod if it stays so"},
 		{"nobody answers", member(formed), "Pod dev-etcd-0 does not answer"},
 		{"etcd starts", member(formed, page(etcdpage.StateRuns, "")), "the etcd in Pod dev-etcd-0 runs, and does not answer yet"},

@@ -147,7 +147,7 @@ linters:
       - path: ^internal/etcd/members/
         linters: [forbidigo]
         text: only internal/etcd/members tells
-      # The builder takes care of a tenant's space.
+      # The space reconciler frees a full etcd.
       - path: ^internal/controller/datastore/space\.go$
         linters: [forbidigo]
         text: \.(AlarmDisarm|Defragment)\b.*only internal/etcd/members tells

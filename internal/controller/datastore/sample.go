@@ -79,7 +79,7 @@ func (r *SampleReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 }
 
 // Reconcile returns no error on any path: beside one, controller-runtime drops RequeueAfter, and the pass comes back by the back-off
-// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L486-L497).
+// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/internal/controller/controller.go#L486-L497).
 func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := r.Clock.Now()
 	// Begin can outlast sampleEvery, and for a RequeueAfter that is not positive controller-runtime would not come back

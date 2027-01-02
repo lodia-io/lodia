@@ -131,7 +131,7 @@ func waits(r *reading, records etcd.Records) string {
 	case expected:
 		return pod + " begins a new etcd cluster"
 	case cluster != nil:
-		return fmt.Sprintf("%s serves the etcd cluster %s, which the start on record does not make: look where the data on %s comes from", pod, cluster, claim)
+		return fmt.Sprintf("%s serves the etcd cluster %s, which the start on record does not make: look where the data on %s comes from, and to go on with it delete %s alone", pod, cluster, claim, set)
 	// @todo: a person deletes the pod until etcd-io/etcd#22525 is in the etcd that runs (todo.md).
 	case r.answer != nil:
 		return fmt.Sprintf("the etcd in %s answers, and reads nothing through its quorum: delete the pod if it stays so", pod)
