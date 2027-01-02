@@ -59,6 +59,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
@@ -249,8 +250,15 @@ func TestTheKindsOnRecordAreThoseThatControllersWatchOrRead(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	createControlPlane(t, mgr.GetClient())
+	cp := createControlPlane(t, mgr.GetClient())
 	testenv.Eventually(t, func() error {
+		set := &appsv1.StatefulSet{}
+		if err := mgr.GetAPIReader().Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, set); err != nil {
+			return err
+		}
+		if set.Annotations[lodiav1alpha1.EtcdSaysAnnotation] == "" {
+			return errors.New("the members' controller has not passed yet")
+		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		var watches []string
