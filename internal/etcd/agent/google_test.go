@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/robfig/cron/v3"
+
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectstore/storetest"
@@ -150,6 +152,67 @@ func TestAWholeSaveWhoseDeletionGotNoAnswerIsNotCounted(t *testing.T) {
 	}
 }
 
+func TestASaveDoesNotTakeThePlaceOfAnotherOfItsSecond(t *testing.T) {
+	w, _, store := onGoogle(t)
+	var wrong atomic.Bool
+	store.Replace["Last"] = func(body string) string {
+		if !wrong.CompareAndSwap(true, false) {
+			return body
+		}
+		return strings.Replace(body, `"size":"`, `"size":"9`, 1)
+	}
+	second := time.Now().UTC().Truncate(time.Second)
+	w.clock.standAt(second)
+	w.start()
+	done := w.asked("one").Asked["one"].Done.Object
+	wrong.Store(true)
+	w.ask("two")
+	time.Sleep(200 * time.Millisecond)
+	w.clock.standAt(second.Add(time.Second))
+	w.await("the second request failed", func(p etcdpage.Saves) bool { return p.Asked["two"].Failed != nil })
+	if _, there := store.Object(ownPrefix + "/" + done); !there {
+		t.Errorf("the store keeps %v, and not %s, which is told as done", store.Left(), done)
+	}
+}
+
+func beforeAProxy(t *testing.T) (w *world, etcd *fakeEtcd, store *storetest.GCS, drops *atomic.Bool) {
+	t.Helper()
+	store, drops = storetest.NewGCS(t, "saves"), new(atomic.Bool)
+	drops.Store(true)
+	w, etcd = before(t, store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if drops.Load() {
+			r.Header.Del("Content-Range")
+		}
+		store.ServeHTTP(w, r)
+	}))
+	etcd.set(func(f *fakeEtcd) { f.database = random(20 << 20) })
+	return w, etcd, store, drops
+}
+
+func TestAScheduledSaveWaitsWhereItsNameIsThatOfAHalf(t *testing.T) {
+	w, _, store, drops := beforeAProxy(t)
+	second := time.Now().UTC().Truncate(time.Second)
+	old := key(fakeCluster, 1, second.Add(-3*time.Hour), objectstore.CauseScheduled)
+	store.Put(ownPrefix + "/" + old)
+	store.Next("Delete", storetest.Fault{Status: http.StatusForbidden, Code: "forbidden"})
+	w.plan.schedule = cron.Every(time.Hour)
+	w.clock.standAt(second)
+	w.start()
+	w.await("the save failed", func(p etcdpage.Saves) bool { return p.Failed.Save != nil })
+	drops.Store(false)
+	w.clock.pass(time.Minute)
+	time.Sleep(300 * time.Millisecond)
+	page, err := w.get()
+	if err != nil || page.Failed.Save == nil || page.Failed.Save.Count != 1 || page.Newest.Object != old || page.Due.After(second) || len(store.Left()) != 2 {
+		t.Errorf("the store keeps %v, and the page is %s, %v; want the half, %s as the newest, one failure, and a save that is due", store.Left(), text(page), err, old)
+	}
+	w.clock.standAt(second.Add(time.Second))
+	page = w.await("the save is done", func(p etcdpage.Saves) bool { return p.Newest.Revision == 7 })
+	if want := key(fakeCluster, 7, second.Add(time.Second), objectstore.CauseScheduled); page.Newest.Object != want || page.Failed.Save != nil {
+		t.Errorf("the page is %s, want %s as the newest save and no failure", text(page), want)
+	}
+}
+
 func TestAHalfThatAFailedSaveLeftIsNoneToTheAgentThatMadeIt(t *testing.T) {
 	for name, c := range map[string]struct {
 		operation string
@@ -160,16 +223,7 @@ func TestAHalfThatAFailedSaveLeftIsNoneToTheAgentThatMadeIt(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			store := storetest.NewGCS(t, "saves")
-			var drops atomic.Bool
-			drops.Store(true)
-			w, etcd := before(t, store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if drops.Load() {
-					r.Header.Del("Content-Range")
-				}
-				store.ServeHTTP(w, r)
-			}))
-			etcd.set(func(f *fakeEtcd) { f.database = random(20 << 20) })
+			w, etcd, store, drops := beforeAProxy(t)
 			w.plan.period = time.Second
 			now := time.Now()
 			var old []string

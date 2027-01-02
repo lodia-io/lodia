@@ -456,6 +456,34 @@ func TestASaveWhoseLastCallGotNoAnswerCountsByALaterListing(t *testing.T) {
 	}
 }
 
+func TestASaveWaitsForAnotherSecondThanTheLastOneHas(t *testing.T) {
+	w, etcd := beside(t, nil)
+	second := time.Now().UTC().Truncate(time.Second)
+	w.clock.standAt(second)
+	w.start()
+	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Saving == nil })
+	etcd.set(func(f *fakeEtcd) { f.revision++ })
+	done := w.asked("one").Asked["one"].Done.Object
+	w.store.Next("UploadPart", slices.Repeat([]storetest.Fault{{Status: http.StatusForbidden, Code: "AccessDenied"}}, 100)...)
+	w.ask("two")
+	questions := func() (n int) { etcd.set(func(f *fakeEtcd) { n = f.asked }); return n }
+	began, before := time.Now(), questions()
+	time.Sleep(300 * time.Millisecond)
+	page, err := w.get()
+	two, kept := page.Asked["two"]
+	if err != nil || !kept || two.Done != nil || two.Failed != nil || page.Failed.Save != nil || page.Newest == nil || page.Newest.Object != done {
+		t.Errorf("the page is %s, %v; want %s as the newest save, and the second request as it was taken", text(page), err, done)
+	}
+	if asked, passes := questions()-before, int(time.Since(began)/w.every)+2; asked > 2*passes {
+		t.Errorf("etcd was asked %d times in %d passes, want one question of each pass and one beside it", asked, passes)
+	}
+	w.clock.standAt(second.Add(time.Second))
+	page = w.await("the second request failed", func(p etcdpage.Saves) bool { return p.Asked["two"].Failed != nil })
+	if page.Newest == nil || page.Newest.Object != done || !page.Current.Equal(second) {
+		t.Errorf("the page is %s, want %s as the newest save, and nothing known since", text(page), done)
+	}
+}
+
 func TestASaveEndsWithTheCredentialsThatItBeganWith(t *testing.T) {
 	w, _ := beside(t, nil)
 	hold := make(chan struct{})

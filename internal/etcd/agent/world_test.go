@@ -46,17 +46,23 @@ const (
 
 type clock struct {
 	gone, skew atomic.Int64
+	stands     atomic.Pointer[time.Time]
 }
 
 func (c *clock) now() time.Time { return time.Now().Add(time.Duration(c.gone.Load())) }
 
 func (c *clock) wall() time.Time {
+	if at := c.stands.Load(); at != nil {
+		return *at
+	}
 	return time.Now().UTC().Round(0).Add(time.Duration(c.gone.Load() + c.skew.Load()))
 }
 
 func (c *clock) pass(d time.Duration) { c.gone.Add(int64(d)) }
 
 func (c *clock) put(ahead time.Duration) { c.skew.Store(int64(ahead)) }
+
+func (c *clock) standAt(at time.Time) { c.stands.Store(&at) }
 
 type logged struct {
 	mu   sync.Mutex

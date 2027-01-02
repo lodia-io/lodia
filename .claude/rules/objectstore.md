@@ -15,6 +15,7 @@ paths:
   On every store the last request of a `Put` goes out only after the reader ended with `io.EOF`, never after another error, `io.ErrUnexpectedEOF` included, and where a try of it gets no answer the error is `ErrOutcomeUnknown`: list before you count.
   A `Put` that tried to take its object back fails without that doubt, since its own deletion may come behind the listing.
 - A save whose `Put` failed is none to the agent that made it, unless the doubt was told and a listing shows all that was sent: whatever of the agent reads the directory goes through `Agent.saves`.
+  The agent uses a name once: a save whose name it knows, made or failed, waits for the next second (`begins`).
 - No failure that leaves the package holds a value of the credentials, in whatever white space: `hide.go` takes them out of every store's words, and a store names them as it is opened.
   A `Code` stays as the store gave it, since decisions are made by it, and words of a `Handle`'s own that quote a listed key go through `without`, too.
 - A call of a `Handle` has no bound on its length but its context, and is given up once its connection moves no byte for 30 s, without another try; its listings are read to the last page, or fail.

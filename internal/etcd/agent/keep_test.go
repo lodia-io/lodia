@@ -323,6 +323,32 @@ func TestASaveWhosePutFailedCountsOnlyWhereTheStoreHasAllThatWasSent(t *testing.
 	}
 }
 
+func TestTheRetentionDeletesASaveThoughTheNextOneOfItsSecondFailed(t *testing.T) {
+	w, _ := beside(t, nil)
+	second := time.Now().UTC().Truncate(time.Second)
+	w.clock.standAt(second)
+	w.start()
+	w.asked("save-0")
+	w.store.Next("UploadPart", storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
+	w.ask("save-1")
+	time.Sleep(200 * time.Millisecond)
+	w.clock.standAt(second.Add(time.Second))
+	w.await("the next save failed", func(p etcdpage.Saves) bool { return p.Asked["save-1"].Failed != nil })
+	w.clock.pass(time.Minute)
+	next := w.await("the next save is done", func(p etcdpage.Saves) bool { return p.Asked["save-1"].Done != nil }).Asked["save-1"].Done.Object
+	var want []string
+	for i := range 3 {
+		w.clock.standAt(second.Add(time.Duration(i+2) * time.Second))
+		id := fmt.Sprintf("save-%d", i+2)
+		want = append(want, w.asked(id).Asked[id].Done.Object)
+	}
+	w.await("the retention went through", func(etcdpage.Saves) bool { return !slices.Contains(w.objects(), next) })
+	w.stop()
+	if got := w.objects(); !slices.Equal(got, want) {
+		t.Errorf("the store keeps %q, want the three newest, %q", got, want)
+	}
+}
+
 func TestTheNamesOfFailedSavesStayFewHoweverLongEachSaveFails(t *testing.T) {
 	refuse := storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}
 	for name, lists := range map[string]bool{"while the store lists its saves": true, "while the store lists nothing": false} {

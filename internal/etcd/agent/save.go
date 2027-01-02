@@ -188,10 +188,13 @@ func (a *Agent) stays(v view, moment time.Time) {
 	}
 }
 
+// begins puts off a save whose name the agent knows, made or failed, until a pass in another second.
+// A Put of that name would take the place of the save that was made, and its failure would hide or delete it.
 func (a *Agent) begins(v view, save objectstore.Save, r *request) bool {
+	_, failed := a.unmade[save.Key()]
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.state.view != v {
+	if a.state.view != v || failed || slices.Contains(a.state.known.saves, save) {
 		return false
 	}
 	a.state.saving = &etcdpage.Saving{Revision: save.Revision, Cause: string(save.Cause), Since: a.wall().Truncate(time.Second)}
