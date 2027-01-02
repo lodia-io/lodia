@@ -6,7 +6,6 @@ Decided 2027-01-01.
 
 - **A tenant's etcd is upstream's own image in a StatefulSet that Lodia renders.**
   Its template holds etcd's flags, but for the three that say which cluster starts.
-  No second operator and no kind of its own stands between.
 - **In etcd's container a program of Lodia's, `lodia-etcd`, runs first and decides whether etcd starts.**
   It goes by what the volume holds and by a word on its pod, and adds those three flags.
 - **[The builder](one-controller-builds-a-control-plane.md) renders, and a controller with a queue of its own looks after the members.**
