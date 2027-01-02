@@ -758,6 +758,41 @@ func TestAMemberIsNotReadyAndNamesNoClusterBeforeBothNotesAreWritten(t *testing.
 	}
 }
 
+func TestNoWordIsNotedBeforeItsDataIsOnTheDisk(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everywhere")
+	}
+	m := memberOn(t, "127.0.0.1", sleeps, "")
+	m.holds("etcd", wordA)
+	files, err := filesIn(filepath.Join(m.claim, "etcd", "member", "wal"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the log has the files %v, %v, want one", files, err)
+	}
+	if err := os.Chmod(files[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	m.say(empty(wordA, true))
+	h := m.helper()
+	l := &launch{words: []string{wordA}, data: &identity{member: etcdpage.ID(mine), cluster: m.cluster(wordA)}}
+	if leaves, err := h.follow(l); leaves || err != nil {
+		t.Fatalf("etcd is ended: %t, %v, want it to run on", leaves, err)
+	}
+	if page := h.current(); page.State != etcdpage.StateRuns || page.Cluster != nil || !strings.Contains(page.Failed, files[0]) || page.Waits != "etcd's log to be on the disk" {
+		t.Errorf("the page says %+v, want what could not be flushed and no cluster named", page)
+	}
+	m.isGone(filepath.Join(m.claim, noteFile), filepath.Join(m.cfg.Own, noteFile))
+
+	if err := os.Chmod(files[0], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if leaves, err := h.follow(l); leaves || err != nil {
+		t.Fatalf("etcd is ended: %t, %v, want it to run on", leaves, err)
+	}
+	m.noted(m.claim, wordA)
+	m.noted(m.cfg.Own, wordA)
+}
+
 func TestTheWordThatMadeTheDataIsNotedThoughItsFileHasAnotherByThen(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

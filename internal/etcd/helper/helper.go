@@ -327,14 +327,14 @@ func (h *Helper) follow(l *launch) (leaves bool, err error) {
 	if !l.noted {
 		h.probes(func(r *running) { r.noted = false })
 		// A word that is noted before its data is on the disk would after a power loss be obeyed without any.
-		err := flushLog(filepath.Join(h.member(), "wal"))
+		waits, err := "etcd's log to be on the disk", flushLog(filepath.Join(h.member(), "wal"))
 		if err == nil {
-			err = h.note(l.words)
+			waits, err = noteFile+" to be written", h.note(l.words)
 		}
 		if err != nil {
 			// Without both notes the word would be obeyed again on an emptied volume, so the cluster is none to rely on yet.
 			page.Cluster = nil
-			page.Failed, page.Waits = err.Error(), noteFile+" to be written"
+			page.Failed, page.Waits = err.Error(), waits
 		}
 		l.noted = err == nil
 		h.probes(func(r *running) { r.noted = l.noted })
