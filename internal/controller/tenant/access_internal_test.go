@@ -24,6 +24,7 @@ import (
 )
 
 func TestARefusedBindingKeepsAccessReadyTrueOnlyWhileEachStands(t *testing.T) {
+	t.Parallel()
 	kept := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound", ObservedGeneration: 1}
 	const refused = "ClusterRoleBinding lodia:operator is refused by the tenant's API server: the test says so; ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so"
 	held := func(w http.ResponseWriter, _ *http.Request) {
@@ -68,6 +69,7 @@ func TestARefusedBindingKeepsAccessReadyTrueOnlyWhileEachStands(t *testing.T) {
 }
 
 func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testing.T) {
+	t.Parallel()
 	const refused = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so"
 	kept := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)
 	now := time.Now()
@@ -138,6 +140,7 @@ func TestAfterTheBootstrapTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testi
 }
 
 func TestARefusedBindingBesideOneWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
+	t.Parallel()
 	const refused = "ClusterRoleBinding lodia:operator is refused by the tenant's API server: the test says so"
 	for _, c := range []struct {
 		name       string
@@ -171,6 +174,7 @@ func TestARefusedBindingBesideOneWithoutAnAnswerKeepsATrueAccessReadyAlone(t *te
 }
 
 func TestNoBindingIsMissingUnderATrueAccessReadyWhileNoBootstrapIsIssued(t *testing.T) {
+	t.Parallel()
 	const operator = `ClusterRoleBinding lodia:operator is refused by the tenant's API server: the test says so; no bootstrap certificate can be issued: read Secret dev-cakey-client: secrets "dev-cakey-client" not found`
 	const kubelets = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so"
 	for _, c := range []struct {
@@ -229,6 +233,7 @@ func TestNoBindingIsMissingUnderATrueAccessReadyWhileNoBootstrapIsIssued(t *test
 }
 
 func TestAPassWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
+	t.Parallel()
 	binding := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding, Message: bindingFails, ObservedGeneration: 2}
 	bound := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "bound", ObservedGeneration: 1}
 	refused := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "bound; one is refused", ObservedGeneration: 2}
@@ -257,6 +262,7 @@ func TestAPassWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
 }
 
 func TestAForbiddenOperatorIsRefusedWhileTheClientCACannotSignABootstrap(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "a7", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "bound", ObservedGeneration: 1}}
 	own := []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: "a7", Controller: new(true)}}

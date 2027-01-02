@@ -55,7 +55,7 @@ func (c unpaused) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 }
 
 func runningOperator() *tenant.Reconciler {
-	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Clock: clock.RealClock{}, Revision: revision, Dial: *dial.Load()}
+	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Clock: clock.RealClock{}, Revision: revision, Dial: dial}
 }
 
 func passWith(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane) (err error) {
@@ -199,6 +199,7 @@ func image(t *testing.T, admin *tenantClient, daemonSet string) string {
 }
 
 func TestAHeldPassWritesNothingThatExistsAndTheGrantAppliesTheRender(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := heldTenant(t, "tenant-held-writes")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
@@ -276,6 +277,7 @@ func storedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.C
 }
 
 func TestAHeldPassCreatesOnlyWhatTheInventoryListsAndTheTenantLacks(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-creates")
 	applied, available := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
 	setTarget(t, cp, "v1.38.9", previous)
@@ -308,6 +310,7 @@ func TestAHeldPassCreatesOnlyWhatTheInventoryListsAndTheTenantLacks(t *testing.T
 }
 
 func TestAHeldCreateTheTenantRefusesIsRefusedAndTheNextPassFinishesIt(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-refused")
 	applied := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
 	available := *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
@@ -349,6 +352,7 @@ func TestAHeldCreateTheTenantRefusesIsRefusedAndTheNextPassFinishesIt(t *testing
 }
 
 func TestAHeldCreateAWebhookTheTenantCannotCallKeepsOutIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := heldTenant(t, "tenant-held-create-fails")
 	applied, available := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
@@ -402,6 +406,7 @@ func TestAHeldCreateAWebhookTheTenantCannotCallKeepsOutIsRefused(t *testing.T) {
 }
 
 func TestAHeldCreateTheTenantDoesNotAnswerChangesNothing(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := heldTenant(t, "tenant-held-create-unanswered")
 	applied, available := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
@@ -460,6 +465,7 @@ func TestAHeldCreateTheTenantDoesNotAnswerChangesNothing(t *testing.T) {
 }
 
 func TestAHeldPassKeepsAddonsAppliedUnlessAWaitCoversWhatRuns(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-applied")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	setReplicas(t, cp, 3)
@@ -560,6 +566,7 @@ func TestAHeldPassKeepsAddonsAppliedUnlessAWaitCoversWhatRuns(t *testing.T) {
 }
 
 func TestAHeldPassReadsTheRolloutOfWhatTheInventoryListsAndChangesNothingItCannotRead(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-rollout")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable).ObservedGeneration
 	inventory := storedInventory(t, admin)
@@ -625,6 +632,7 @@ func TestAHeldPassReadsTheRolloutOfWhatTheInventoryListsAndChangesNothingItCanno
 }
 
 func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-outside")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	rollOut(t, admin, "kube-proxy", "konnectivity-agent")
@@ -661,6 +669,7 @@ func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
 }
 
 func TestWithoutAGrantedRevisionTenantWaitsForTheTarget(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-no-revision")
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
@@ -685,6 +694,7 @@ func TestWithoutAGrantedRevisionTenantWaitsForTheTarget(t *testing.T) {
 }
 
 func TestAWaitKeepsARefusalAndAnUnfinishedApply(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-wait-keeps", paused)
 	publish(t, cp)
 	for _, granted := range []string{revision, previous} {
@@ -748,6 +758,7 @@ func (r hidingSecret) Get(ctx context.Context, key client.ObjectKey, obj client.
 }
 
 func TestAWaitAtANewGenerationKeepsBothConditions(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-wait-generation")
 	publish(t, cp)
 	writeCertificates(t, issuer(), cp)
@@ -804,6 +815,7 @@ func TestAWaitAtANewGenerationKeepsBothConditions(t *testing.T) {
 }
 
 func TestAWaitAtANewGenerationLeavesAHeldPassNoTrueToWriteThere(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-wait-generation")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	setReplicas(t, cp, 3)
@@ -831,6 +843,7 @@ func TestAWaitAtANewGenerationLeavesAHeldPassNoTrueToWriteThere(t *testing.T) {
 }
 
 func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-stale")
 	r := runningOperator()
 	if err := passWith(t, r, cp); err != nil {
@@ -864,6 +877,7 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 }
 
 func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
+	t.Parallel()
 	refused, tried := refusedConfigMap("kube-proxy"), triedConfigMap("kube-proxy")
 	cp, admin := heldTenant(t, "tenant-held-tries")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
@@ -898,6 +912,7 @@ func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
 }
 
 func TestAHeldPassReportsAnotherOwnersObjectThatTheInventoryLacksUntilItIsGone(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-others")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	inventory := storedInventory(t, admin)
@@ -919,6 +934,7 @@ func TestAHeldPassReportsAnotherOwnersObjectThatTheInventoryLacksUntilItIsGone(t
 }
 
 func TestAHeldPassWhoseTrialIsRefusedOverAWaitHoldsTheGrant(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-not-whole")
 	deleteObject(t, admin, "ConfigMap kube-system/kube-proxy")
 	if err := admin.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "kube-proxy"}, Data: map[string]string{"by": "hand"}}, client.FieldOwner("kubectl-create")); err != nil {
@@ -958,6 +974,7 @@ func admitConfigMap(t *testing.T, admin *tenantClient, name string) {
 }
 
 func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
+	t.Parallel()
 	cp, admin := servedTenant(t, "tenant-held-narrowing")
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
