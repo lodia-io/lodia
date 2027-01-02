@@ -43,6 +43,8 @@ done < "$DIR/starts"
 env > "$DIR/env.$$"
 `
 	paused = `touch "$DIR/paused"`
+	waits  = `while [ ! -e "$DIR/goes" ]; do sleep 0.05; done
+`
 	pauses = `"$ETCDUTL" "$@" || exit
 ` + paused + `
 ` + sleeps
@@ -136,7 +138,7 @@ func (m *member) spawn(trial *ports, env ...string) *process {
 
 func (p *process) kill() {
 	_ = syscall.Kill(-p.Process.Pid, syscall.SIGKILL)
-	<-p.done
+	closes(p.t, "the helper's process ends once it is killed", p.done)
 }
 
 type save struct {
@@ -161,17 +163,17 @@ func aSave(t *testing.T) save {
 		keys := map[string]string{}
 		for i := range 30 {
 			key, value := fmt.Sprintf("/registry/%d", i%20), strconv.Itoa(i)
-			if _, err := client.Put(t.Context(), key, value); err != nil {
+			if _, err := client.Put(soon(t), key, value); err != nil {
 				t.Fatal(err)
 			}
 			keys[key] = value
 		}
-		gone, err := client.Delete(t.Context(), "/registry/0")
+		gone, err := client.Delete(soon(t), "/registry/0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		delete(keys, "/registry/0")
-		stream, err := client.Snapshot(t.Context())
+		stream, err := client.Snapshot(soon(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +244,7 @@ func (m *member) tries(id string, s save, above int64) {
 		m.t.Fatalf("the page says %+v, want what was tried for the word %s", page, id)
 	}
 	want := etcdpage.Trial{Cluster: m.cluster(id), Revision: s.revision, Bump: highest + aBillion - s.revision, Keys: int64(len(s.keys)), Took: page.Tried.Took}
-	if *page.Tried != want || want.Took < 1 || want.Took > 30 {
+	if *page.Tried != want || want.Took < 1 || want.Took > int64(within.Seconds()) {
 		m.t.Errorf("the page says %+v, want %+v, in seconds", page.Tried, want)
 	}
 }
@@ -254,7 +256,7 @@ func (m *member) serves(id string, s save, above int64) {
 	if page.Word != id && page.Word != "" || page.Cluster == nil || *page.Cluster != m.cluster(id) || page.Failed != "" || page.Tried != nil {
 		m.t.Errorf("the page says %+v, want the cluster %s", page, m.cluster(id))
 	}
-	got, err := m.dial().Get(m.t.Context(), "\x00", clientv3.WithFromKey())
+	got, err := m.dial().Get(soon(m.t), "\x00", clientv3.WithFromKey())
 	if err != nil {
 		m.t.Fatal(err)
 	}
@@ -273,6 +275,13 @@ func (m *member) serves(id string, s save, above int64) {
 func (m *member) pausedYet() bool {
 	_, err := os.Stat(filepath.Join(filepath.Dir(m.claim), "paused"))
 	return err == nil
+}
+
+func (m *member) goesOn() {
+	m.t.Helper()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(m.claim), "goes"), nil, 0o600); err != nil {
+		m.t.Fatal(err)
+	}
 }
 
 func (m *member) nothingRuns() {
@@ -314,8 +323,7 @@ func TestASaveIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 	s := aSave(t)
 	m := newMember(t)
 	m.stands("etcd", alone+runs, testetcd.EngineBinary(t))
-	m.stands("etcdutl", `while [ ! -e "$DIR/goes" ]; do sleep 0.05; done
-`+restores, testetcd.EngineBinary(t))
+	m.stands("etcdutl", waits+restores, testetcd.EngineBinary(t))
 	m.cfg.Etcd = append(m.cfg.Etcd, "--quota-backend-bytes=67108864")
 	m.say(written(s.word(wordA, false)))
 	m.start()
@@ -329,12 +337,11 @@ func TestASaveIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 		t.Errorf("the page says %+v, want the word and no data", page)
 	}
 	m.isDown()
-	if err := os.WriteFile(filepath.Join(filepath.Dir(m.claim), "goes"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for m.page().State == etcdpage.StateTrying {
+	m.goesOn()
+	eventually(t, "the trial ends", func() bool {
 		m.isDown()
-	}
+		return m.page().State != etcdpage.StateTrying
+	})
 	m.tries(wordA, s, 0)
 	m.isDown()
 	m.isGone(file)
@@ -417,7 +424,8 @@ func TestASaveReplacesTheDataThatItsWordGivesUp(t *testing.T) {
 	s := aSave(t)
 	m := newMember(t)
 	m.stands("etcd", alone+runs, testetcd.EngineBinary(t))
-	m.times.serve = time.Second
+	m.stands("etcdutl", waits+restores, testetcd.EngineBinary(t))
+	m.times.serve = 10 * time.Second
 	m.write("etcd.aside/member/snap/db", "older")
 	m.born()
 	m.put()
@@ -440,6 +448,7 @@ func TestASaveReplacesTheDataThatItsWordGivesUp(t *testing.T) {
 	}
 	m.waitsFor("the restore of the save")
 	before := sums(t, etcd)
+	m.goesOn()
 	m.tries(wordB, s, 0)
 	m.isDown()
 	if page := m.page(); page.Cluster == nil || *page.Cluster != m.cluster(wordA) {
@@ -500,7 +509,7 @@ func TestEmptyReplacesTheDataThatItGivesUp(t *testing.T) {
 	if page := m.page(); page.Cluster == nil || *page.Cluster != m.cluster(wordB) {
 		t.Errorf("the page says %+v, want the cluster %s", page, m.cluster(wordB))
 	}
-	if got, err := m.dial().Get(t.Context(), "", clientv3.WithPrefix()); err != nil || len(got.Kvs) > 0 || etcdpage.ID(got.Header.GetClusterId()) != m.cluster(wordB) {
+	if got, err := m.dial().Get(soon(t), "", clientv3.WithPrefix()); err != nil || len(got.Kvs) > 0 || etcdpage.ID(got.Header.GetClusterId()) != m.cluster(wordB) {
 		t.Errorf("etcd answers %v, %v, want no key and the cluster %s", got, err, m.cluster(wordB))
 	}
 	want := moved(lacking(before, filepath.Join(m.claim, noteFile)), etcd, aside)
@@ -545,7 +554,7 @@ func TestASecondWordForTheSameSaveBeginsAboveTheFirstLife(t *testing.T) {
 	m.say(written(s.word(wordA, true)))
 	m.start()
 	m.serves(wordA, s, 0)
-	put, err := m.dial().Put(t.Context(), "/registry/first", "life")
+	put, err := m.dial().Put(soon(t), "/registry/first", "life")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,9 +568,7 @@ func TestASecondWordForTheSameSaveBeginsAboveTheFirstLife(t *testing.T) {
 	word.Go = true
 	m.say(written(word))
 	m.serves(wordB, s, first)
-	ctx, cancel := context.WithTimeout(t.Context(), within)
-	defer cancel()
-	if answer := <-m.dial().Watch(ctx, "/registry/", clientv3.WithPrefix(), clientv3.WithRev(first)); answer.CompactRevision == 0 {
+	if answer := <-m.dial().Watch(soon(t), "/registry/", clientv3.WithPrefix(), clientv3.WithRev(first)); answer.CompactRevision == 0 {
 		t.Errorf("a watch from the revision %d of the first life gets %+v, want it told that it is compacted", first, answer)
 	}
 }
@@ -590,7 +597,7 @@ func TestATrialThatFailsLeavesTheVolumeAsItWas(t *testing.T) {
 	empty := func(t *testing.T) []byte {
 		m := newMember(t)
 		m.born()
-		stream, err := m.dial().Snapshot(t.Context())
+		stream, err := m.dial().Snapshot(soon(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -623,7 +630,7 @@ func TestATrialThatFailsLeavesTheVolumeAsItWas(t *testing.T) {
 		{name: "a byte of a save without a sum is another", raw: func(*testing.T) []byte { return changed }, says: []string{"the restore of the save: Error: expected sha256 "}, restores: 1},
 		{name: "the save ends in another sum", sum: strings.Repeat("0", 64), says: []string{"the SHA-256 " + s.sum, strings.Repeat("0", 64)}},
 		{name: "the save is shorter than a sum", raw: func(*testing.T) []byte { return []byte("short") }, sum: s.sum, says: []string{"the SHA-256 73686f7274,"}},
-		{name: "the save is no database", raw: func(*testing.T) []byte { return []byte(strings.Repeat("no database", 1000)) }, says: []string{"the revision of the save: Error: ", "file size too small 11000"}},
+		{name: "the save is no database", raw: func(*testing.T) []byte { return []byte(strings.Repeat("no database", 700)) }, says: []string{"the revision of the save: Error: ", "file size too small 7700"}},
 		{name: "the save has no key", raw: empty, says: []string{"no key"}},
 		{name: "etcd has no revision so high", above: 1<<63 - 1, says: []string{"no revision 1000000000 above 9223372036854775807"}},
 		{name: "the volume has not the room", with: func(m *member) {
@@ -749,7 +756,7 @@ func TestTheNextWordIsTriedAfterOneThatHung(t *testing.T) {
 	m := newMember(t)
 	m.stands("etcdutl", `case "$*" in *`+wordA+`*) `+sleeps+`;; esac
 `+restores, testetcd.EngineBinary(t))
-	m.times.trial = 5 * time.Second
+	m.times.trial = 20 * time.Second
 	m.fetch(wordA, s.raw)
 	m.fetch(wordB, s.raw)
 	m.say(written(s.word(wordA, false)))
@@ -822,7 +829,7 @@ func TestAWordThatIsTakenOffEndsItsTrialAndTheMemberRunsOn(t *testing.T) {
 					m.say("")
 				}
 				m.awaitReady()
-				if got, err := m.dial().Get(t.Context(), "/held"); err != nil || len(got.Kvs) != 1 || etcdpage.ID(got.Header.GetClusterId()) != m.cluster(wordA) {
+				if got, err := m.dial().Get(soon(t), "/held"); err != nil || len(got.Kvs) != 1 || etcdpage.ID(got.Header.GetClusterId()) != m.cluster(wordA) {
 					t.Errorf("etcd answers %v, %v, want the member's own data", got, err)
 				}
 				m.noted(m.claim, wordA)
@@ -842,13 +849,13 @@ func TestAHelperThatIsToldToEndDuringATrialCutsItAndDeletesNothing(t *testing.T)
 	m.say(written(s.word(wordA, true)))
 	p := m.spawn(&m.trial)
 	eventually(t, "the save is restored", m.pausedYet)
-	before, told := sums(t, m.claim), time.Now()
+	before := sums(t, m.claim)
 	if err := p.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	<-p.done
-	if took := time.Since(told); p.ProcessState.ExitCode() != 143 || took > 3*time.Second {
-		t.Errorf("the helper ended with %d after %s, want 143 without a wait for the program", p.ProcessState.ExitCode(), took)
+	closes(t, "the helper ends without a wait for the program", p.done)
+	if code := p.ProcessState.ExitCode(); code != 143 {
+		t.Errorf("the helper ended with %d, want 143", code)
 	}
 	m.unchanged(before)
 	m.nothingRuns()

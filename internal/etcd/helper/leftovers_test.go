@@ -440,7 +440,7 @@ func TestAHelperThatIsKilledDuringATrialEndsInOneCluster(t *testing.T) {
 					m.tries(wordB, s, 0)
 				default:
 					m.awaitReady()
-					if got, err := m.dial().Get(t.Context(), "/held"); err != nil || len(got.Kvs) != 1 || etcdpage.ID(got.Header.GetClusterId()) != m.cluster(wordA) {
+					if got, err := m.dial().Get(soon(t), "/held"); err != nil || len(got.Kvs) != 1 || etcdpage.ID(got.Header.GetClusterId()) != m.cluster(wordA) {
 						t.Errorf("with %s etcd answers %v, %v, want the member's own data", way.name, got, err)
 					}
 					m.isGone(m.trialOf(wordB))
@@ -502,7 +502,7 @@ func TestTheRevisionOfADatabaseIsItsLastKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := filepath.Join(t.TempDir(), "text")
-	if err := os.WriteFile(text, []byte(strings.Repeat("no database\n", 2000)), 0o600); err != nil {
+	if err := os.WriteFile(text, []byte(strings.Repeat("no database\n", 500)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ name, file, prints, fails string }{

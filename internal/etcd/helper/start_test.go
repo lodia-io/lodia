@@ -85,7 +85,7 @@ func TestTheWordEmptyIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 			if page.Cluster == nil || *page.Cluster != cluster || page.Word != wordA || page.Tried != nil || page.Failed != "" || page.Waits != "" {
 				t.Errorf("the page says %+v, want the cluster %s that it tried", page, cluster)
 			}
-			status, err := m.dial().Status(t.Context(), m.client)
+			status, err := m.dial().Status(soon(t), m.client)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +209,7 @@ func TestAMemberWithItsDataStarts(t *testing.T) {
 			if page := m.page(); page.State != etcdpage.StateRuns || page.Cluster == nil || *page.Cluster != m.cluster(wordA) {
 				t.Errorf("the page says %+v, want etcd on the data of %s", page, m.cluster(wordA))
 			}
-			if got, err := m.dial().Get(t.Context(), "/held"); err != nil || len(got.Kvs) != 1 {
+			if got, err := m.dial().Get(soon(t), "/held"); err != nil || len(got.Kvs) != 1 {
 				t.Errorf("etcd has %v, %v, want the key that was written before", got, err)
 			}
 			m.noted(m.claim, c.words...)
@@ -498,14 +498,14 @@ func TestAWordStartsItsClusterOverWhatABrokenStartLeft(t *testing.T) {
 			if m.deletions() != 1 {
 				t.Errorf("the log names %d deletions of %s, want one", m.deletions(), filepath.Join(m.claim, "etcd"))
 			}
-			status, err := m.dial().Status(t.Context(), m.client)
+			status, err := m.dial().Status(soon(t), m.client)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := etcdpage.ID(status.Header.GetClusterId()); got != page.Tried.Cluster {
 				t.Errorf("etcd says that its cluster is %s, and the page said %s", got, page.Tried.Cluster)
 			}
-			if got, err := m.dial().Get(t.Context(), "/held"); err != nil || len(got.Kvs) > 0 {
+			if got, err := m.dial().Get(soon(t), "/held"); err != nil || len(got.Kvs) > 0 {
 				t.Errorf("the new cluster has %v, %v, want nothing of the database that lay there", got, err)
 			}
 			m.noted(m.claim, c.word)
@@ -715,7 +715,7 @@ func TestAWordThatDoesNotHoldEndsNoEtcdAndStartsNone(t *testing.T) {
 	if page := m.page(); page.State != etcdpage.StateRuns || page.Failed != "" || page.Cluster == nil || *page.Cluster != m.cluster(wordA) {
 		t.Errorf("the page says %+v, want etcd on the data of %s", page, m.cluster(wordA))
 	}
-	if got, err := m.dial().Get(t.Context(), "/held"); err != nil || len(got.Kvs) != 1 {
+	if got, err := m.dial().Get(soon(t), "/held"); err != nil || len(got.Kvs) != 1 {
 		t.Errorf("etcd has %v, %v, want the key that was written before", got, err)
 	}
 }

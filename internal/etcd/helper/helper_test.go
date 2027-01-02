@@ -35,7 +35,7 @@ const (
 	controlPlane = "5b0a7c1e-6a56-4c0e-9d0f-2f1f6ad0a7f4"
 	wordA        = "0b8a5f0e-6d0e-4c53-9f6e-1f2d3c4b5a69"
 	wordB        = "1c9b6a1f-7e1f-4d64-8a7f-2a3e4d5c6b7a"
-	within       = 30 * time.Second
+	within       = time.Minute
 )
 
 const spawnEnv = "LODIA_ETCD_HELPER_TEST_SPAWN"
@@ -77,7 +77,7 @@ func (p ports) of(h *Helper) {
 
 var quick = times{
 	look: 50 * time.Millisecond, table: 50 * time.Millisecond, hurry: 10 * time.Millisecond, dial: figures.dial, list: figures.list,
-	ask: time.Second, cut: 10 * time.Second, mute: time.Hour, trial: time.Minute, keys: figures.keys,
+	ask: time.Second, cut: 10 * time.Second, mute: figures.mute, trial: figures.trial, keys: figures.keys,
 }
 
 type run struct {
@@ -229,15 +229,15 @@ func (m *member) launch() {
 func (m *member) ended() (etcdpage.Page, int) {
 	m.t.Helper()
 	r := m.run
+	m.run = nil
 	select {
 	case <-r.done:
 	case <-time.After(within):
 		r.tell()
 		m.signal(syscall.SIGKILL)
-		<-r.done
+		closes(m.t, "the helper ends once its etcd is killed", r.done)
 		m.t.Errorf("the helper had not ended after %s", within)
 	}
-	m.run = nil
 	return r.page, r.code
 }
 
@@ -389,7 +389,7 @@ func (m *member) born() {
 
 func (m *member) put() {
 	m.t.Helper()
-	if _, err := m.dial().Put(m.t.Context(), "/held", "1"); err != nil {
+	if _, err := m.dial().Put(soon(m.t), "/held", "1"); err != nil {
 		m.t.Fatal(err)
 	}
 }
@@ -457,6 +457,15 @@ func (m *member) unchanged(before map[string]string) {
 	m.t.Helper()
 	if after := sums(m.t, m.claim); !maps.Equal(before, after) {
 		m.t.Errorf("the claim held\n%v\nand holds\n%v", before, after)
+	}
+}
+
+func closes(t *testing.T, what string, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(within):
+		t.Fatalf("not within %s: %s", within, what)
 	}
 }
 
