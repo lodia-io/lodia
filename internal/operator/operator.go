@@ -232,12 +232,22 @@ func transform(obj any) (any, error) {
 // keepMember leaves of a pod of etcd what the members' controller reads.
 func keepMember(pod *corev1.Pod) {
 	maps.DeleteFunc(pod.Annotations, func(key, _ string) bool { return key != lodiav1alpha1.EtcdStartAnnotation })
-	pod.Spec = corev1.PodSpec{NodeName: pod.Spec.NodeName}
-	containers := slices.DeleteFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name != etcd.ContainerName })
+	containers := slices.DeleteFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name != etcd.ContainerName })
 	for i, c := range containers {
-		containers[i] = corev1.ContainerStatus{Name: c.Name, State: c.State, LastTerminationState: c.LastTerminationState}
+		containers[i] = corev1.Container{Name: c.Name, Command: c.Command}
 	}
-	pod.Status = corev1.PodStatus{PodIP: pod.Status.PodIP, ContainerStatuses: containers}
+	pod.Spec = corev1.PodSpec{
+		NodeName: pod.Spec.NodeName, Containers: containers,
+		Volumes: slices.DeleteFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Secret == nil }),
+	}
+	statuses := slices.DeleteFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name != etcd.ContainerName })
+	for i, c := range statuses {
+		statuses[i] = corev1.ContainerStatus{Name: c.Name, Ready: c.Ready, State: c.State, LastTerminationState: c.LastTerminationState}
+	}
+	pod.Status = corev1.PodStatus{
+		PodIP: pod.Status.PodIP, ContainerStatuses: statuses,
+		Conditions: slices.DeleteFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type != corev1.PodReady }),
+	}
 }
 
 type Inputs struct {

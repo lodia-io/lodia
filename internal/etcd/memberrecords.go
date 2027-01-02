@@ -10,6 +10,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,14 +38,34 @@ type Formed struct {
 	// From is what it began from.
 	From etcdpage.From `json:"from"`
 	// Minor is etcd's, such as 3.7.
-	Minor  string  `json:"minor"`
+	Minor string `json:"minor"`
+	// Voters are by ordinal, as etcd's list has them.
 	Voters []Voter `json:"voters"`
+	// Joins are the members that are on their way to vote, by ordinal.
+	Joins []Join `json:"joins,omitempty"`
+	// Ends is the pod that is to be deleted without the budget, and is there only until that is done or nothing asks for it any more.
+	Ends *Ending `json:"ends,omitzero"`
 }
 
 type Voter struct {
 	// Name is the pod's.
 	Name string      `json:"name"`
 	ID   etcdpage.ID `json:"id"`
+}
+
+// Join is a member that joins, and has an ID once etcd lists it as a learner.
+type Join struct {
+	// Name is the pod's.
+	Name string      `json:"name"`
+	ID   etcdpage.ID `json:"id,omitzero"`
+	// Added is the time of the pass that wrote the ID.
+	Added time.Time `json:"added,omitzero"`
+}
+
+type Ending struct {
+	// Name is the pod's, and Pod its UID.
+	Name string    `json:"name"`
+	Pod  types.UID `json:"pod"`
 }
 
 // Seeding is a start that is under way.
@@ -99,9 +120,11 @@ func RecordsOf(set *appsv1.StatefulSet) (Records, error) {
 	var r Records
 	var errs [4]error
 	r.Born, errs[0] = born(set)
-	r.Formed, errs[1] = record(set, lodiav1alpha1.EtcdFormedAnnotation, `"cluster", "from", "minor" and "voters", each with "name" and "id"`, func(f *Formed) bool {
+	r.Formed, errs[1] = record(set, lodiav1alpha1.EtcdFormedAnnotation, `"cluster", "from", "minor" and "voters", each with "name" and "id", and with the "name" of each of "joins" and both its "id" and "added" or neither, and with the "name" and the "pod" of "ends"`, func(f *Formed) bool {
 		return f.Cluster != 0 && f.From != "" && f.Minor != "" && len(f.Voters) > 0 &&
-			!slices.ContainsFunc(f.Voters, func(v Voter) bool { return v.Name == "" || v.ID == 0 })
+			!slices.ContainsFunc(f.Voters, func(v Voter) bool { return v.Name == "" || v.ID == 0 }) &&
+			!slices.ContainsFunc(f.Joins, func(j Join) bool { return j.Name == "" || (j.ID == 0) != j.Added.IsZero() }) &&
+			(f.Ends == nil || f.Ends.Name != "" && f.Ends.Pod != "")
 	})
 	r.Seeding, errs[2] = record(set, lodiav1alpha1.EtcdSeedingAnnotation, `"from", "member" and "words"`, func(s *Seeding) bool {
 		return s.From != "" && s.Member != "" && len(s.Words) > 0 && !slices.Contains(s.Words, "")

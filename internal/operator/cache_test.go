@@ -31,6 +31,7 @@ import (
 	"go.lodia.io/lodia/internal/etcd/members"
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -182,12 +183,32 @@ func TestTheCacheHoldsTheStatefulSetOfAnEtcdWholeAndOfItsPodsWhatTheMembersContr
 		}
 	}
 
-	container := corev1.ContainerStatus{Name: etcd.ContainerName, State: stands.Status.ContainerStatuses[0].State, LastTerminationState: corev1.ContainerState{Terminated: &ended}}
-	if want := (corev1.PodStatus{PodIP: stands.Status.PodIP, ContainerStatuses: []corev1.ContainerStatus{container}}); !equality.Semantic.DeepEqual(pod.Status, want) || want.PodIP == "" {
-		t.Errorf("the cache holds the pod with the status %+v, want %+v", pod.Status, want)
+	container := corev1.ContainerStatus{Name: etcd.ContainerName, Ready: true, State: stands.Status.ContainerStatuses[0].State, LastTerminationState: corev1.ContainerState{Terminated: &ended}}
+	status := corev1.PodStatus{PodIP: stands.Status.PodIP, ContainerStatuses: []corev1.ContainerStatus{container}}
+	for _, c := range stands.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			status.Conditions = append(status.Conditions, c)
+		}
 	}
-	if !maps.Equal(pod.Labels, stands.Labels) || pod.Annotations[lodiav1alpha1.EtcdStartAnnotation] != word || pod.Spec.NodeName == "" || len(pod.Spec.Containers) > 0 {
-		t.Errorf("the cache holds the pod with the labels %v, the annotations %v and the spec %+v, want its labels, its word and its node alone", pod.Labels, pod.Annotations, pod.Spec)
+	if !equality.Semantic.DeepEqual(pod.Status, status) || status.PodIP == "" || !podstatus.Ready(pod) {
+		t.Errorf("the cache holds the pod with the status %+v, want %+v", pod.Status, status)
+	}
+	if !maps.Equal(pod.Labels, stands.Labels) || pod.Annotations[lodiav1alpha1.EtcdStartAnnotation] != word {
+		t.Errorf("the cache holds the pod with the labels %v and the annotations %v, want its labels and its word", pod.Labels, pod.Annotations)
+	}
+	spec := corev1.PodSpec{NodeName: stands.Spec.NodeName}
+	for _, c := range stands.Spec.Containers {
+		if c.Name == etcd.ContainerName {
+			spec.Containers = append(spec.Containers, corev1.Container{Name: c.Name, Command: c.Command})
+		}
+	}
+	for _, v := range stands.Spec.Volumes {
+		if v.Secret != nil {
+			spec.Volumes = append(spec.Volumes, v)
+		}
+	}
+	if !equality.Semantic.DeepEqual(pod.Spec, spec) || spec.NodeName == "" || len(spec.Volumes) != len(etcd.Secrets(set)) || etcd.QuotaOf(pod.Spec).String() != "8Gi" {
+		t.Errorf("the cache holds the pod with the spec %+v, want %+v", pod.Spec, spec)
 	}
 }
 

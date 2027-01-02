@@ -2,15 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package members tells the members of a tenant's etcd what to do, and keeps the record of their cluster on the StatefulSet.
-// It lets an empty cluster begin once in a tenant's life, and replaces a pod of an older template.
+// It lets an empty cluster begin once in a tenant's life, and changes etcd's member list, the StatefulSet's replicas and the members' claims.
 package members
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"sync"
 	"time"
 
@@ -28,7 +26,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -50,7 +47,8 @@ const (
 // Reconciler reads from the cache of its Client, so that a tenant at rest costs the API server nothing.
 type Reconciler struct {
 	client.Client
-	// Reader is live, and is asked right before a pod is deleted or told to go and nowhere else.
+	// Reader is live, and is asked right before what cannot be taken back, such as the removal of a voter.
+	// It gives the Nodes and the volumes that members may have lost, too.
 	Reader client.Reader
 	Record *consistency.Record
 	Etcd   *etcd.Client
@@ -58,7 +56,10 @@ type Reconciler struct {
 
 	mu         sync.Mutex
 	remembered map[types.NamespacedName]memory
-	logs       faillog.Logs
+	// listed are the cluster's Nodes as they were at listedAt, for every tenant.
+	listed   []node
+	listedAt time.Time
+	logs     faillog.Logs
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -68,10 +69,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: passTime, RateLimiter: consistency.BackOff()}).
-		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(wake.On(wake.Copy, wakes))).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(wake.On(reads, wakes))).
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(wake.Labelled)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(wake.Labelled), builder.WithPredicates(ofEtcd)).
 		Complete(r)
+}
+
+func reads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Reason})
+	return c
 }
 
 func wakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
@@ -84,8 +91,12 @@ func wakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;patch;delete
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
@@ -105,7 +116,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	cp := wake.Copy(stored)
+	cp := reads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		// What held before a pause may not have held in it.
 		r.forget(key)
@@ -116,15 +127,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		return ctrl.Result{}, err
 	}
 	now := r.Clock.Now()
+	for i := range read.members {
+		r.survey(ctx, read, i)
+	}
 	m := r.remember(key, read, now)
-	c := choose(read, m, now)
-	if err := r.make(ctx, read, c); err != nil {
+	r.seek(ctx, read, m, now, false)
+	r.weigh(ctx, read, m, now)
+	changed, err := r.change(ctx, read, m, now)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: again(read, c, m, now)}, nil
+	if stray := read.stray(); stray != "" {
+		return ctrl.Result{}, errors.New(stray)
+	}
+	return ctrl.Result{RequeueAfter: again(read, changed, m, now)}, nil
 }
 
 // read is nil where there is no StatefulSet that cp controls.
+// What the API server holds is read before what etcd says, so that no record is newer than the list that it is held against.
 func (r *Reconciler) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*reading, error) {
 	read := &reading{cp: cp, set: &appsv1.StatefulSet{}, fresh: string(uuid.NewUUID())}
 	if found, err := r.find(ctx, cp, contract.EtcdName(cp.Name), read.set); !found || !metav1.IsControlledBy(read.set, cp) {
@@ -134,45 +154,98 @@ func (r *Reconciler) read(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (
 	if read.birth, err = etcd.BirthOf(read.set); err != nil {
 		return nil, err
 	}
-	if read.wanted, err = etcd.WantedMembers(read.set); err != nil {
+	wanted, err := etcd.WantedMembers(read.set)
+	if err != nil {
 		return nil, err
 	}
+	read.wanted = int(wanted)
 	if read.records, err = etcd.RecordsOf(read.set); err != nil {
 		return nil, err
 	}
-	pod, claim := &corev1.Pod{}, &corev1.PersistentVolumeClaim{}
-	if found, err := r.find(ctx, cp, read.claimName(), claim); err != nil {
-		return nil, err
+	for i := range read.members {
+		if err := r.readObjects(ctx, read, i); err != nil {
+			return nil, err
+		}
+	}
+	return read, r.ask(ctx, read)
+}
+
+func (r *Reconciler) readObjects(ctx context.Context, read *reading, i int) error {
+	m, pod, claim := &read.members[i], &corev1.Pod{}, &corev1.PersistentVolumeClaim{}
+	if found, err := r.find(ctx, read.cp, read.claimName(i), claim); err != nil {
+		return err
 	} else if found {
-		read.claim = claim
+		m.claim = claim
 	}
 	// Another's pod may have the name, and is none of the member's to delete.
-	if found, err := r.find(ctx, cp, read.podName(), pod); !found || !metav1.IsControlledBy(pod, read.set) {
-		return read, err
+	if found, err := r.find(ctx, read.cp, read.podName(i), pod); !found || !metav1.IsControlledBy(pod, read.set) {
+		return err
 	}
-	read.pod = pod
-	if read.word, err = etcdpage.ReadWord([]byte(pod.Annotations[lodiav1alpha1.EtcdStartAnnotation])); err != nil {
-		return nil, fmt.Errorf("read the annotation %s of Pod %s: %w", lodiav1alpha1.EtcdStartAnnotation, pod.Name, err)
+	m.pod = pod
+	var err error
+	if m.word, err = etcdpage.ReadWord([]byte(pod.Annotations[lodiav1alpha1.EtcdStartAnnotation])); err != nil {
+		return fmt.Errorf("read the annotation %s of Pod %s: %w", lodiav1alpha1.EtcdStartAnnotation, pod.Name, err)
 	}
+	return nil
+}
+
+// ask asks every pod for its page and its etcd, and after them a learner for what it holds.
+func (r *Reconciler) ask(ctx context.Context, read *reading) error {
+	cp := read.cp
+	log, now := r.logs.Of(client.ObjectKeyFromObject(cp)), r.Clock.Now()
 	// Side by side, since each can take its whole time.
 	var wg sync.WaitGroup
-	var panicked [2]error
-	wg.Go(func() {
-		defer recovered(ctx, &panicked[0])
-		read.page, read.unpaged = r.Etcd.Page(ctx, pod)
-	})
-	wg.Go(func() {
-		defer recovered(ctx, &panicked[1])
-		read.answer, read.unasked = r.Etcd.Ask(ctx, cp.Name, read.set, pod)
-	})
+	var panicked [2 * etcd.MostMembers]error
+	for i := range read.members {
+		m := &read.members[i]
+		if m.pod == nil {
+			continue
+		}
+		wg.Go(func() {
+			defer recovered(ctx, &panicked[2*i])
+			m.page, m.unpaged = r.Etcd.Page(ctx, m.pod)
+		})
+		wg.Go(func() {
+			defer recovered(ctx, &panicked[2*i+1])
+			m.answer, m.unasked = r.Etcd.Ask(ctx, cp.Name, read.set, m.pod)
+		})
+	}
 	wg.Wait()
 	if err := errors.Join(panicked[:]...); err != nil {
-		return nil, err
+		return err
 	}
-	log, now := r.logs.Of(client.ObjectKeyFromObject(cp)), r.Clock.Now()
-	log.Info(ctx, now, "read the page of the etcd member", read.unpaged, "pod", pod.Name)
-	log.Info(ctx, now, "ask the etcd member", read.unasked, "pod", pod.Name)
-	return read, nil
+	for _, m := range read.members {
+		if m.pod == nil {
+			continue
+		}
+		log.Info(ctx, now, "read the page of the etcd member", m.unpaged, "pod", m.pod.Name)
+		log.Info(ctx, now, "ask the etcd member", m.unasked, "pod", m.pod.Name)
+		if m.answer != nil {
+			log.Info(ctx, now, "read the metrics of the etcd member", m.answer.Unmeasured, "pod", m.pod.Name)
+		}
+	}
+	read.look()
+	if read.stray() != "" {
+		return nil
+	}
+	learners := read.which(read.learns)
+	// A learner that got the whole database of an idle cluster does not say that it runs until another entry comes into the log.
+	// The last voter but one learns of a removal by the entry after it, too
+	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/v3_server.go#L805-L811).
+	if len(learners) > 0 || read.answered() && !read.every(read.onRecord, func(i int) bool { return read.joins(i) != nil || read.votes(i) }) {
+		at := read.members[read.which(read.serves)[0]].pod
+		log.Info(ctx, now, "list the alarms of the etcd cluster", r.Etcd.ListAlarms(ctx, cp.Name, read.set, at), "pod", at.Name)
+	}
+	for _, i := range learners {
+		m := &read.members[i]
+		if !read.answers(i) {
+			continue
+		}
+		var err error
+		m.held, err = r.Etcd.Held(ctx, cp.Name, read.set, m.pod, m.answer)
+		log.Info(ctx, now, "read what the etcd learner holds", err, "pod", m.pod.Name)
+	}
+	return nil
 }
 
 // recovered makes a panic of a goroutine the pass's error, as controller-runtime does on the pass's own goroutine alone: any other panic ends the operator
@@ -192,102 +265,6 @@ func (r *Reconciler) find(ctx context.Context, cp *lodiav1alpha1.ControlPlane, n
 		return false, client.IgnoreNotFound(err)
 	}
 	return true, nil
-}
-
-// make sends one request at most.
-func (r *Reconciler) make(ctx context.Context, read *reading, c change) error {
-	log := logf.FromContext(ctx).WithValues("pod", read.podName())
-	switch c.do {
-	case nothing:
-		return r.record(ctx, read, read.records)
-	case writeRecords:
-		log.Info("the record of the etcd cluster changes", "formed", c.records.Formed, "seeding", c.records.Seeding)
-		return r.record(ctx, read, c.records)
-	case writeWord:
-		if c.word.Go {
-			if stands, err := r.stillStarts(ctx, read); err != nil || !stands {
-				return err
-			}
-		}
-		log.Info("the etcd member gets a word", "word", c.word)
-		text, err := etcdpage.WriteWord(c.word)
-		if err != nil {
-			return fmt.Errorf("write the word for Pod %s: %w", read.podName(), err)
-		}
-		return r.annotate(ctx, read.pod, lodiav1alpha1.EtcdStartAnnotation, string(text))
-	case takeWordOff:
-		log.Info("the word goes off the etcd member", "word", read.word.ID)
-		return r.annotate(ctx, read.pod, lodiav1alpha1.EtcdStartAnnotation, "")
-	case deletePod:
-		if stands, err := r.stillReplaceable(ctx, read); err != nil || !stands {
-			return err
-		}
-		log.Info("the etcd member's pod of an older template is deleted", "uid", read.pod.UID)
-		return gone(r.Delete(ctx, read.pod, client.Preconditions{UID: &read.pod.UID}))
-	}
-	return nil
-}
-
-// stillReplaceable asks the API server, since the cache may not know yet that the claim is marked for deletion, and then the data goes with the pod.
-func (r *Reconciler) stillReplaceable(ctx context.Context, read *reading) (bool, error) {
-	live := *read
-	live.set, live.claim = &appsv1.StatefulSet{}, &corev1.PersistentVolumeClaim{}
-	for _, each := range []struct{ cached, live client.Object }{{read.set, live.set}, {read.claim, live.claim}} {
-		if stands, err := r.stands(ctx, each.cached, each.live); err != nil || !stands {
-			return false, err
-		}
-	}
-	return live.replaceable(), nil
-}
-
-// stillStarts asks the API server, since by an older copy of the start the pod would begin the cluster of a word that is no longer the newest.
-func (r *Reconciler) stillStarts(ctx context.Context, read *reading) (bool, error) {
-	live := &appsv1.StatefulSet{}
-	if stands, err := r.stands(ctx, read.set, live); err != nil || !stands {
-		return false, err
-	}
-	return live.Annotations[lodiav1alpha1.EtcdSeedingAnnotation] == read.set.Annotations[lodiav1alpha1.EtcdSeedingAnnotation], nil
-}
-
-// stands reads live the object that the cache has, and says whether it is the same one.
-func (r *Reconciler) stands(ctx context.Context, cached, live client.Object) (bool, error) {
-	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(cached), live); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	return live.GetUID() == cached.GetUID(), nil
-}
-
-// record writes the records and what the members say in one patch, which names the version that was read.
-func (r *Reconciler) record(ctx context.Context, read *reading, records etcd.Records) error {
-	records.Says = say(read, records)
-	written := read.set.DeepCopy()
-	if err := records.Write(written); err != nil {
-		return err
-	}
-	if maps.Equal(read.set.Annotations, written.Annotations) {
-		return nil
-	}
-	return gone(r.Patch(ctx, written, client.MergeFromWithOptions(read.set, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager)))
-}
-
-// annotate takes the key off where the value is empty.
-// Its patch names that key alone: computed from the cache's copy of a pod, which has no other annotation, it would take all of them off.
-func (r *Reconciler) annotate(ctx context.Context, obj client.Object, key, value string) error {
-	annotation := map[string]any{key: value}
-	if value == "" {
-		annotation[key] = nil
-	}
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"uid": obj.GetUID(), "resourceVersion": obj.GetResourceVersion(), "annotations": annotation}})
-	if err != nil {
-		return err
-	}
-	answer := obj.DeepCopyObject().(client.Object)
-	return gone(r.Patch(ctx, answer, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)))
-}
-
-// gone takes an object that is not there any more, or has changed since, for what the next pass finds.
-func gone(err error) error {
-	return consistency.Locked(client.IgnoreNotFound(err))
 }
 
 func (r *Reconciler) remember(key types.NamespacedName, read *reading, now time.Time) memory {

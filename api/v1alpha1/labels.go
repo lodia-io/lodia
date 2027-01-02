@@ -56,6 +56,10 @@ const (
 	// EtcdStartAnnotation, written by the members' controller on a pod of a tenant's etcd, holds the permission for that member to begin without data, as a JSON object that the pod reads from a file.
 	EtcdStartAnnotation = "lodia.io/etcd-start"
 
+	// EtcdDataAnnotation "true", written by the members' controller on the claim of a tenant's etcd once its member has answered, says that the volume has held data.
+	// No member votes without it, and it goes with the claim.
+	EtcdDataAnnotation = "lodia.io/etcd-data"
+
 	// RestartTimeAnnotation, written by the builder, is a time, RFC 3339 in UTC.
 	// On a Secret it is that of the last write for which a component that does not follow it while it runs has to restart.
 	// In a component's pod template it is the newest of its Secrets' times, and status.components.<component>.restartTime has it once every pod does.

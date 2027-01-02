@@ -6,6 +6,7 @@ package members_test
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"net"
@@ -21,15 +22,19 @@ import (
 	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -39,12 +44,14 @@ import (
 	"go.lodia.io/lodia/internal/etcd/members"
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/objectwrite"
+	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
 var (
 	env    *testenv.Env
 	role   *rest.Config
+	holds  cache.TransformFunc
 	helper string
 )
 
@@ -52,6 +59,11 @@ func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the tests of the etcd members' controller")
 	env = testenv.Start(testenv.Options{Scheme: testenv.Scheme()})
 	role = env.AsController(members.Name)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
+	if err != nil {
+		env.Fatal("read what the operator's cache holds", err)
+	}
+	holds = options.DefaultTransform
 	dir, err := os.MkdirTemp("", "lodia-etcd-")
 	if err != nil {
 		env.Fatal("make a directory for lodia-etcd", err)
@@ -60,6 +72,10 @@ func TestMain(m *testing.M) {
 		env.Fatal("the helper", err)
 	}
 	helper = dir
+	const waitingMoreThanComputing = "8"
+	if err := flag.Set("test.parallel", waitingMoreThanComputing); err != nil {
+		env.Fatal("let the tests wait side by side", err)
+	}
 	code := env.Finish(m.Run())
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -72,9 +88,16 @@ type tenant struct {
 	in      etcd.Inputs
 	change  func(*appsv1.StatefulSet)
 	kubelet *etcdtest.StandIn
+	etcd    *etcd.Client
 	members *members.Reconciler
 	clock   *clocktesting.FakePassiveClock
 	sent    *testenv.Requests
+	says    func(line string)
+	ends    bool
+	shutOut bool
+	shut    string
+	reads   func(runtime.Object) error
+	fails   func(error) bool
 	born    string
 	formed  string
 }
@@ -123,16 +146,61 @@ func newTenantWith(t *testing.T, change func(*appsv1.StatefulSet)) *tenant {
 			HelperImage: "registry.example/lodia-etcd:test", EtcdImage: "registry.example/etcd:test",
 		},
 	}
-	n.kubelet = etcdtest.New(t, env.Client, helper)
+	n.kubelet = etcdtest.New(t, env.Client, ns.Name, helper)
+	n.etcd = &etcd.Client{Secrets: env.Client, Dial: n.kubelet.Dial}
 	n.restart()
 	n.build()
 	return n
 }
 
+func (n *tenant) live() client.Client {
+	return interceptor.NewClient(env.Client, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if n.reads != nil {
+				obj.SetName(key.Name)
+				if err := n.reads(obj); err != nil {
+					return err
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if n.reads != nil {
+				if err := n.reads(list); err != nil {
+					return err
+				}
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+}
+
+func cached() client.WithWatch {
+	return interceptor.NewClient(env.Client, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		switch obj.(type) {
+		case *corev1.Node, *corev1.PersistentVolume, *storagev1.StorageClass:
+			return fmt.Errorf("%T %s is read from the cache", obj, key.Name)
+		}
+		if err := c.Get(ctx, key, obj, opts...); err != nil {
+			return err
+		}
+		_, err := holds(obj)
+		return err
+	}})
+}
+
 func (n *tenant) restart() {
 	n.members = &members.Reconciler{
-		Client: n.sent.Writes(env.Client), Reader: env.Client, Clock: n.clock,
-		Etcd: &etcd.Client{Secrets: env.Client, Dial: n.kubelet.Dial},
+		Client: n.sent.Writes(cached()), Reader: n.live(), Clock: n.clock,
+		Etcd: &etcd.Client{Secrets: env.Client, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			switch {
+			case n.shutOut:
+				return nil, errors.New("the operator is shut out")
+			case address == n.shut:
+				return nil, errors.New("no route to host")
+			}
+			return n.kubelet.Dial(ctx, network, address)
+		}},
 	}
 }
 
@@ -176,8 +244,13 @@ func (n *tenant) set() *appsv1.StatefulSet {
 
 func (n *tenant) pod() *corev1.Pod {
 	n.t.Helper()
+	return n.podOf(0)
+}
+
+func (n *tenant) podOf(i int) *corev1.Pod {
+	n.t.Helper()
 	pod := &corev1.Pod{}
-	if err := client.IgnoreNotFound(env.Client.Get(n.t.Context(), n.key(contract.EtcdPodName("dev", 0)), pod)); err != nil {
+	if err := client.IgnoreNotFound(env.Client.Get(n.t.Context(), n.key(contract.EtcdPodName("dev", i)), pod)); err != nil {
 		n.t.Fatal(err)
 	}
 	return pod
@@ -185,8 +258,15 @@ func (n *tenant) pod() *corev1.Pod {
 
 func (n *tenant) claim() *corev1.PersistentVolumeClaim {
 	n.t.Helper()
+	return n.claimOf(0)
+}
+
+func (n *tenant) claimOf(i int) *corev1.PersistentVolumeClaim {
+	n.t.Helper()
 	claim := &corev1.PersistentVolumeClaim{}
-	n.get(claim, contract.EtcdClaimName("dev", 0))
+	if err := client.IgnoreNotFound(env.Client.Get(n.t.Context(), n.key(contract.EtcdClaimName("dev", i)), claim)); err != nil {
+		n.t.Fatal(err)
+	}
 	return claim
 }
 
@@ -201,7 +281,12 @@ func (n *tenant) records() etcd.Records {
 
 func (n *tenant) word() *etcdpage.Word {
 	n.t.Helper()
-	word, err := etcdpage.ReadWord([]byte(n.pod().Annotations[lodiav1alpha1.EtcdStartAnnotation]))
+	return n.wordOf(0)
+}
+
+func (n *tenant) wordOf(i int) *etcdpage.Word {
+	n.t.Helper()
+	word, err := etcdpage.ReadWord([]byte(n.podOf(i).Annotations[lodiav1alpha1.EtcdStartAnnotation]))
 	if err != nil {
 		n.t.Fatal(err)
 	}
@@ -218,12 +303,20 @@ func (n *tenant) run() {
 func (n *tenant) pass() (ctrl.Result, []string) {
 	n.t.Helper()
 	n.sent.Take()
-	result, err := n.members.Reconcile(n.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
-	if err != nil {
+	if n.ends {
+		n.restart()
+	}
+	ctx := logf.IntoContext(n.t.Context(), funcr.New(func(_, line string) {
+		if n.says != nil {
+			n.says(line)
+		}
+	}, funcr.Options{Verbosity: 1}))
+	result, err := n.members.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
+	if err != nil && (n.fails == nil || !n.fails(err)) {
 		n.t.Fatalf("the pass fails: %v", err)
 	}
 	sent := n.sent.Take()
-	if len(sent) > 1 {
+	if mayBeRefused := len(sent) > 0 && (strings.HasPrefix(sent[0], "create eviction") || strings.HasPrefix(sent[0], "delete ")); len(sent) > 1 && !mayBeRefused || len(sent) > 2 {
 		n.t.Fatalf("one pass sends %q", sent)
 	}
 	n.holds()
@@ -237,9 +330,15 @@ func (n *tenant) holds() {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	born, formed := set.Annotations["lodia.io/etcd-born"], set.Annotations["lodia.io/etcd-formed"]
+	born, formed := set.Annotations["lodia.io/etcd-born"], ""
+	if f := records.Formed; f != nil {
+		formed = fmt.Sprintf("%s from %s by etcd %s", f.Cluster, f.From, f.Minor)
+	}
 	if formed != "" && born == "" {
 		n.t.Fatalf("the cluster %s is on record and no first one", formed)
+	}
+	if formed != "" && n.formed == "" && !slices.ContainsFunc([]int{0, 1, 2}, n.marked) {
+		n.t.Fatalf("the cluster %s is on record before a claim says that it has held data", formed)
 	}
 	if n.born != "" && born != n.born || n.formed != "" && formed != n.formed {
 		n.t.Fatalf("the record of %s, first %s, became %s, first %s", n.formed, n.born, formed, born)
@@ -258,7 +357,7 @@ func (n *tenant) holds() {
 func (n *tenant) until(what string, is func() bool) []string {
 	n.t.Helper()
 	var all []string
-	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		n.run()
 		_, sent := n.pass()
 		all = append(all, sent...)
@@ -266,7 +365,7 @@ func (n *tenant) until(what string, is func() bool) []string {
 			return all
 		}
 	}
-	n.t.Fatalf("after a minute it is not so that %s: %+v", what, n.set().Annotations)
+	n.t.Fatalf("after two minutes it is not so that %s: %+v", what, n.set().Annotations)
 	return nil
 }
 
@@ -291,7 +390,12 @@ func (n *tenant) waits() string {
 func (n *tenant) serves() bool {
 	n.t.Helper()
 	member := n.member()
-	return n.records().Formed != nil && n.word() == nil && member.Serves && member.Pod == n.pod().UID
+	return n.records().Formed != nil && n.word() == nil && member.Serves && member.Pod == n.pod().UID && n.marked(0)
+}
+
+func (n *tenant) marked(i int) bool {
+	n.t.Helper()
+	return n.claimOf(i).Annotations["lodia.io/etcd-data"] == "true"
 }
 
 func (n *tenant) bears() {
@@ -301,16 +405,33 @@ func (n *tenant) bears() {
 
 func (n *tenant) replace() {
 	n.t.Helper()
-	pod := n.pod()
-	if err := env.Client.Delete(n.t.Context(), pod); err != nil {
+	n.drains(0)
+	n.untilGone()
+}
+
+func (n *tenant) drains(i int) {
+	n.t.Helper()
+	if err := env.Client.Delete(n.t.Context(), n.podOf(i)); err != nil {
 		n.t.Fatal(err)
 	}
-	n.run()
+}
+
+func (n *tenant) untilGone() {
+	n.t.Helper()
+	ends := func(i int) bool { return n.podOf(i).DeletionTimestamp != nil }
+	for ends(0) || ends(1) || ends(2) {
+		n.run()
+	}
 }
 
 func (n *tenant) wipe() {
 	n.t.Helper()
-	dir := n.kubelet.Volume(n.claim())
+	n.wipes(0)
+}
+
+func (n *tenant) wipes(i int) {
+	n.t.Helper()
+	dir := n.kubelet.Volume(n.claimOf(i))
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		n.t.Fatal(err)
@@ -343,11 +464,34 @@ func (n *tenant) buildsANewerTemplate() {
 
 func (n *tenant) marksTheClaim() {
 	n.t.Helper()
-	if err := env.Client.Delete(n.t.Context(), n.claim()); err != nil {
+	n.marksTheClaimOf(0)
+}
+
+func (n *tenant) marksTheClaimOf(i int) {
+	n.t.Helper()
+	if err := env.Client.Delete(n.t.Context(), n.claimOf(i)); err != nil {
 		n.t.Fatal(err)
 	}
-	if n.claim().DeletionTimestamp.IsZero() {
+	if n.claimOf(i).DeletionTimestamp.IsZero() {
 		n.t.Fatal("the claim is not marked for deletion")
+	}
+}
+
+func (n *tenant) holdsTheClaim(i int) (letsIt func()) {
+	n.t.Helper()
+	held := func(change func(client.Object, string) bool) {
+		n.t.Helper()
+		claim := n.claimOf(i)
+		before := claim.DeepCopy()
+		change(claim, "example.com/held")
+		if err := env.Client.Patch(n.t.Context(), claim, client.MergeFrom(before)); err != nil {
+			n.t.Fatal(err)
+		}
+	}
+	held(controllerutil.AddFinalizer)
+	return func() {
+		n.t.Helper()
+		held(controllerutil.RemoveFinalizer)
 	}
 }
 
@@ -355,6 +499,7 @@ func TestTheStandInMakesNoPodOnAClaimThatIsBeingDeleted(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
 	n.run()
+	letsIt := n.holdsTheClaim(0)
 	n.marksTheClaim()
 	n.replace()
 	n.run()
@@ -362,10 +507,7 @@ func TestTheStandInMakesNoPodOnAClaimThatIsBeingDeleted(t *testing.T) {
 	if pod := n.pod(); pod.UID != "" {
 		t.Errorf("the pod %s stands on the claim that ends since %s", pod.UID, claim.DeletionTimestamp)
 	}
-	claim.Finalizers = nil
-	if err := env.Client.Update(t.Context(), claim); err != nil {
-		t.Fatal(err)
-	}
+	letsIt()
 	n.run()
 	if n.claim().UID == claim.UID || n.pod().UID == "" {
 		t.Errorf("once the claim is gone the next is %s, was %s, and its pod %q", n.claim().UID, claim.UID, n.pod().UID)
@@ -409,8 +551,12 @@ func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
 	if len(pod) != 3 {
 		t.Errorf("the pod was patched %d times, want the word, go and its removal", len(pod))
 	}
-	if live := asked.Take(); !slices.Equal(live, []string{"get StatefulSet dev-etcd"}) {
-		t.Errorf("the birth reads %q past the cache, want the StatefulSet once", live)
+	if live := asked.Take(); !slices.Equal(live, []string{
+		"get PersistentVolumeClaim data-dev-etcd-0", "get PersistentVolumeClaim data-dev-etcd-1", "get PersistentVolumeClaim data-dev-etcd-2",
+		"get PersistentVolumeClaim data-dev-etcd-0",
+		"get StatefulSet dev-etcd", "get PersistentVolumeClaim data-dev-etcd-0",
+	}) {
+		t.Errorf("the birth reads %q past the cache, want each claim, its own for go on record, and the StatefulSet with it for go", live)
 	}
 }
 
@@ -505,15 +651,23 @@ func TestABirthEndsTheSameWhenEachPatchFirstMeetsAConflict(t *testing.T) {
 	}
 }
 
-type refusals struct {
+type overtaken struct {
 	client.Client
-	count int
+	by               func() error
+	changed, refused int
 }
 
-func (r *refusals) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	err := r.Client.Patch(ctx, obj, patch, opts...)
+func (o *overtaken) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	now := obj.DeepCopyObject().(client.Object)
+	if err := errors.Join(o.by(), o.Get(ctx, client.ObjectKeyFromObject(obj), now)); err != nil {
+		return err
+	}
+	if now.GetResourceVersion() != obj.GetResourceVersion() {
+		o.changed++
+	}
+	err := o.Client.Patch(ctx, obj, patch, opts...)
 	if apierrors.IsConflict(err) {
-		r.count++
+		o.refused++
 	}
 	return err
 }
@@ -522,17 +676,14 @@ func TestOfTwoControllersOneMakesEachChangeAndTheOtherIsRefused(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
 	second := &members.Reconciler{Client: env.Client, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
-	first := &refusals{Client: n.members.Client}
-	n.members.Client = first
-	sent := 0
-	n.sent.Answer = func(string) error {
-		sent++
+	first := &overtaken{Client: n.members.Client, by: func() error {
 		_, err := second.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
 		return err
-	}
+	}}
+	n.members.Client = first
 	n.bears()
-	if sent < 6 || first.count != sent {
-		t.Errorf("of %d changes that the other had made before, %d were refused", sent, first.count)
+	if first.changed < 5 || first.refused != first.changed {
+		t.Errorf("of %d changes to an object that the other had changed before, %d were refused", first.changed, first.refused)
 	}
 	if started := n.records().Says.Started; started == nil || started.Cluster != n.records().Formed.Cluster {
 		t.Errorf("the start ended as %+v, and %s is on record", started, n.records().Formed.Cluster)
@@ -811,7 +962,7 @@ func TestAWordOfNoStartIsTakenOff(t *testing.T) {
 	}
 }
 
-func TestANewerRevisionReplacesThePodOnce(t *testing.T) {
+func TestANewerRevisionEvictsThePodOnce(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
 	n.bears()
@@ -820,9 +971,9 @@ func TestANewerRevisionReplacesThePodOnce(t *testing.T) {
 	sent := n.until("the next pod serves", func() bool { return n.serves() && n.pod().UID != first })
 	n.after(time.Hour)
 	sent = append(sent, n.passes(5)...)
-	deleted := slices.DeleteFunc(sent, func(request string) bool { return request != "delete Pod dev-etcd-0" })
-	if len(deleted) != 1 || n.member().Revision != n.set().Status.UpdateRevision {
-		t.Errorf("a pod was deleted %d times, and the last is of the revision %s, want %s", len(deleted), n.member().Revision, n.set().Status.UpdateRevision)
+	evicted := slices.DeleteFunc(sent, func(request string) bool { return !strings.HasSuffix(request, " Pod dev-etcd-0") })
+	if !slices.Equal(evicted, []string{"create eviction of Pod dev-etcd-0"}) || n.member().Revision != n.set().Status.UpdateRevision {
+		t.Errorf("of the pod it sends %q, and the last is of the revision %s, want %s", evicted, n.member().Revision, n.set().Status.UpdateRevision)
 	}
 }
 
@@ -832,11 +983,55 @@ type stale struct {
 }
 
 func (s *stale) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if reflect.TypeOf(obj) == reflect.TypeOf(s.shows) {
+	if reflect.TypeOf(obj) == reflect.TypeOf(s.shows) && key.Name == s.shows.GetName() {
 		reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(s.shows.DeepCopyObject()).Elem())
 		return nil
 	}
 	return s.Client.Get(ctx, key, obj, opts...)
+}
+
+type cutDown struct{ client.Client }
+
+func ours(key, _ string) bool { return strings.HasPrefix(key, "lodia.io/") }
+
+func (c cutDown) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := c.Client.Get(ctx, key, obj, opts...)
+	maps.DeleteFunc(obj.GetAnnotations(), func(key, value string) bool { return !ours(key, value) })
+	return err
+}
+
+func TestAnnotationsThatTheCacheLeavesOutStay(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.run()
+	others := func() (of []map[string]string) {
+		for _, obj := range []client.Object{n.set(), n.pod(), n.claim()} {
+			annotations := obj.GetAnnotations()
+			maps.DeleteFunc(annotations, ours)
+			of = append(of, annotations)
+		}
+		return of
+	}
+	for _, obj := range []client.Object{n.set(), n.pod(), n.claim()} {
+		before := obj.DeepCopyObject().(client.Object)
+		annotations := map[string]string{"example.com/addresses": "10.0.0.1"}
+		maps.Copy(annotations, obj.GetAnnotations())
+		obj.SetAnnotations(annotations)
+		if err := env.Client.Patch(t.Context(), obj, client.MergeFrom(before)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.members.Client = cutDown{n.members.Client}
+	had, words := others(), 0
+	n.until("the cluster is on record and the word is off the pod", func() bool {
+		if n.wordOf(0) != nil {
+			words++
+		}
+		return words > 0 && n.wordOf(0) == nil && n.records().Formed != nil
+	})
+	if has := others(); !slices.EqualFunc(has, had, maps.Equal) {
+		t.Errorf("beside Lodia's own the StatefulSet, the pod and the claim have the annotations %v, want %v", has, had)
+	}
 }
 
 func TestACacheThatStillShowsThePodBeforeDoesNotEndTheNext(t *testing.T) {
@@ -850,7 +1045,7 @@ func TestACacheThatStillShowsThePodBeforeDoesNotEndTheNext(t *testing.T) {
 	n.members.Client = &stale{Client: n.members.Client, shows: before}
 	n.pass()
 	n.after(time.Minute)
-	if _, sent := n.pass(); !slices.Equal(sent, []string{"delete Pod dev-etcd-0"}) {
+	if _, sent := n.pass(); len(sent) != 0 {
 		t.Errorf("the pass sends %q", sent)
 	}
 	if pod := n.pod(); pod.UID != next || !pod.DeletionTimestamp.IsZero() {
@@ -871,6 +1066,15 @@ func TestAPodStaysWhereOnlyTheCacheShowsTheGroundToReplaceIt(t *testing.T) {
 			claim := n.claim()
 			n.buildsANewerTemplate()
 			claim.UID = "gone"
+			return claim
+		},
+		"the claim is marked for deletion while nobody answers": func(n *tenant) client.Object {
+			claim := n.claim()
+			n.buildsANewerTemplate()
+			n.shutOut = true
+			n.passes(1)
+			n.after(time.Minute)
+			n.marksTheClaim()
 			return claim
 		},
 		"the pod is of the newest template": func(n *tenant) client.Object {
@@ -1162,11 +1366,15 @@ func (n *tenant) anotherSendsTheRecord() (lands func()) {
 	})
 	l := &late{Client: env.Client, reached: make(chan struct{}), lands: make(chan struct{})}
 	another := &members.Reconciler{Client: l, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
-	ended := make(chan error, 1)
-	go func() {
+	passes := func() error {
 		_, err := another.Reconcile(n.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
-		ended <- err
-	}()
+		return err
+	}
+	if err := passes(); err != nil || !n.marked(0) {
+		n.t.Fatalf("the pass before the record ends with %v, and the claim is marked: %t", err, n.marked(0))
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- passes() }()
 	select {
 	case <-l.reached:
 	case err := <-ended:
@@ -1266,6 +1474,91 @@ func TestNoWordGetsItsGoWhereOnlyTheCacheShowsItsStart(t *testing.T) {
 	n.members.Reader = env.Client
 	if _, sent := n.pass(); !slices.Equal(sent, []string{"patch Pod dev-etcd-0"}) || !n.word().Go {
 		t.Errorf("while the start stands the pass sends %q, and the word is %+v", sent, n.word())
+	}
+}
+
+func TestNoPodIsToldToGoWhereOnlyTheCacheShowsThatItsClaimStays(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.until("there is a claim", func() bool { return n.claim().UID != "" })
+	shows := func(change func(*corev1.PersistentVolumeClaim)) client.Reader {
+		claim := n.claim()
+		change(claim)
+		return &stale{Client: env.Client, shows: claim}
+	}
+	fails := func(with error) client.Reader {
+		return interceptor.NewClient(env.Client, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					return with
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+	}
+	refused := errors.New("the API server is away")
+	n.fails = func(err error) bool { return errors.Is(err, refused) }
+	live := map[string]client.Reader{
+		"it is marked for deletion": shows(func(claim *corev1.PersistentVolumeClaim) { claim.DeletionTimestamp = new(metav1.Now()) }),
+		"it is another":             shows(func(claim *corev1.PersistentVolumeClaim) { claim.UID = "another" }),
+		"it is not there":           fails(apierrors.NewNotFound(schema.GroupResource{Resource: "persistentvolumeclaims"}, "data-dev-etcd-0")),
+		"it cannot be read":         fails(refused),
+	}
+	n.members.Reader = live["it is marked for deletion"]
+	n.until("the word is tried", func() bool {
+		page, err := n.members.Etcd.Page(t.Context(), n.pod())
+		return err == nil && page.State == etcdpage.StateTried
+	})
+	for _, goes := range []string{"patch StatefulSet dev-etcd", "patch Pod dev-etcd-0"} {
+		for name, reader := range live {
+			n.members.Reader = reader
+			if _, sent := n.pass(); len(sent) != 0 {
+				t.Fatalf("before %q, where %s, the pass sends %q", goes, name, sent)
+			}
+		}
+		n.members.Reader = env.Client
+		if _, sent := n.pass(); !slices.Equal(sent, []string{goes}) {
+			t.Fatalf("while the claim stays the pass sends %q, want %q", sent, goes)
+		}
+	}
+	if !n.word().Go {
+		t.Errorf("the word is %+v", n.word())
+	}
+}
+
+func TestABirthWhoseClaimIsDeletedBeforeGoBeginsOnTheNextClaim(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.untilGoIsOnRecord(1)
+	claim, pod := n.claim().UID, n.pod().UID
+	n.marksTheClaim()
+	sent := n.until("there is another claim and another pod", func() bool {
+		return n.claim().UID != "" && n.claim().UID != claim && n.pod().UID != "" && n.pod().UID != pod
+	})
+	if deleted := slices.DeleteFunc(sent, func(request string) bool { return !strings.HasPrefix(request, "delete") }); !slices.Equal(deleted, []string{"delete Pod dev-etcd-0"}) {
+		t.Errorf("it deletes %q, want the pod alone", deleted)
+	}
+	n.bears()
+}
+
+func TestTheClaimThatTheNewClusterCanBeOnIsDeletedByAPersonAlone(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	first := n.untilToldToGoBy(1)[0]
+	n.untilRuns()
+	n.kubelet.Crash(n.pod().UID)
+	n.wipe()
+	n.readOnly(0)
+	n.until("a person is awaited", func() bool { return strings.HasPrefix(n.waits(), "the new etcd cluster can be on the volume of") })
+	claim := n.claim().UID
+	n.after(time.Hour)
+	if sent := n.passes(3); len(sent) != 0 || n.claim().UID != claim || n.claim().DeletionTimestamp != nil {
+		t.Errorf("it sends %q, and the claim ends at %v", sent, n.claim().DeletionTimestamp)
+	}
+	n.marksTheClaim()
+	n.bears()
+	if started := n.records().Says.Started; n.claim().UID == claim || started.Word == first {
+		t.Errorf("the cluster of the word %s is on record on the claim %s, after the deletion of %s", started.Word, n.claim().UID, claim)
 	}
 }
 
@@ -1439,24 +1732,13 @@ func TestAnotherClusterThanTheOneOnRecordChangesNothing(t *testing.T) {
 	}
 }
 
-func TestATenantThatIsToHaveThreeMembersSaysSoAndRunsOne(t *testing.T) {
-	t.Parallel()
-	n := newTenant(t)
-	n.in.Members = 3
-	n.build()
-	n.bears()
-	if waits := n.waits(); !strings.Contains(waits, "is to have 3 members") || *n.set().Spec.Replicas != 1 {
-		t.Errorf("with %d replicas it waits for %q", *n.set().Spec.Replicas, waits)
-	}
-}
-
 type withoutPods struct {
 	client.Client
 	passes int
 }
 
 func (w *withoutPods) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, pod := obj.(*corev1.Pod); pod && w.passes > 0 {
+	if _, pod := obj.(*corev1.Pod); pod && key.Name == "dev-etcd-0" && w.passes > 0 {
 		w.passes--
 		return apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, key.Name)
 	}

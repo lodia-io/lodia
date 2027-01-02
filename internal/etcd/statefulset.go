@@ -443,8 +443,11 @@ func Secrets(set *appsv1.StatefulSet) []string {
 }
 
 // Quota is nil where the template names none.
-func Quota(set *appsv1.StatefulSet) *resource.Quantity {
-	for _, arg := range container(set).Command {
+func Quota(set *appsv1.StatefulSet) *resource.Quantity { return QuotaOf(set.Spec.Template.Spec) }
+
+// QuotaOf is nil where a member's pod names none.
+func QuotaOf(pod corev1.PodSpec) *resource.Quantity {
+	for _, arg := range container(pod).Command {
 		if value, ok := strings.CutPrefix(arg, quotaFlag); ok {
 			if n, err := strconv.ParseInt(value, 10, 64); err == nil {
 				return resource.NewQuantity(n, resource.BinarySI)
@@ -456,12 +459,12 @@ func Quota(set *appsv1.StatefulSet) *resource.Quantity {
 
 // Resources are etcd's own.
 func Resources(set *appsv1.StatefulSet) corev1.ResourceRequirements {
-	resources := container(set).Resources
+	resources := container(set.Spec.Template.Spec).Resources
 	return *resources.DeepCopy()
 }
 
-func container(set *appsv1.StatefulSet) corev1.Container {
-	for _, c := range set.Spec.Template.Spec.Containers {
+func container(pod corev1.PodSpec) corev1.Container {
+	for _, c := range pod.Containers {
 		if c.Name == ContainerName {
 			return c
 		}
