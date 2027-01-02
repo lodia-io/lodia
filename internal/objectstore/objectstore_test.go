@@ -807,8 +807,10 @@ func TestAJSONFileThatCannotBeReadIsToldWithoutWhatItHolds(t *testing.T) {
 		`{"secretAccessKey":"spike\`:                         "the key credentials.json cannot be read as a JSON object",
 		`["spike"]`:                                          "the key credentials.json cannot be read as a JSON object",
 	} {
-		if _, err := objectstore.ParseS3(objectstore.Credentials{"credentials.json": []byte(file)}); err == nil || err.Error() != want {
-			t.Errorf("the file %s is refused with %v, want %q", file, err, want)
+		_, err := objectstore.Open(objectstore.Location{Provider: "S3", Bucket: bucket, Prefix: ownPrefix}, objectstore.Credentials{"credentials.json": []byte(file)})
+		refused(t, err, "CredentialsUnreadable")
+		if got, _ := strings.CutPrefix(err.Error(), "CredentialsUnreadable: "); got != want {
+			t.Errorf("the file %s is refused with %q, want %q", file, got, want)
 		}
 	}
 }

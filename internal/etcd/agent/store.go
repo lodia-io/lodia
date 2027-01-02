@@ -56,11 +56,7 @@ func (s Store) open() (*bucket, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &bucket{}
-	// What cannot be read is refused below.
-	if read, err := objectstore.ParseS3(files); err == nil {
-		b.secrets = []string{read.SecretAccessKey, read.AccessKeyID}
-	}
+	b := &bucket{secrets: objectstore.Secrets(s.Class.Provider, files)}
 	if b.Handle, err = objectstore.Open(s.own(), files); err != nil {
 		return nil, b.says(err)
 	}
@@ -75,14 +71,14 @@ func (b *bucket) says(err error) error {
 	if own, ok := errors.AsType[*worded](err); ok {
 		return own
 	}
-	words := strings.Join(strings.Fields(objectstore.Quote(err)), " ")
+	words := oneLine(objectstore.Quote(err))
 	for _, secret := range b.secrets {
-		if secret != "" {
-			words = strings.ReplaceAll(words, secret, "…")
-		}
+		words = strings.ReplaceAll(words, oneLine(secret), "…")
 	}
 	return &worded{words: words, cause: err}
 }
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // saves lists the saves of one cluster, with their sizes by their keys.
 func (b *bucket) saves(ctx context.Context, cluster etcdpage.ID) ([]objectstore.Save, map[string]int64, error) {

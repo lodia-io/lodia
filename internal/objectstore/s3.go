@@ -34,8 +34,8 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
-// S3Credentials are read as etcd-backup-restore v0.46.0 reads them (pkg/snapstore/s3_snapstore.go#L50-L65, #L106-L139, #L273-L366, pkg/snapstore/utils.go#L221-L235).
-type S3Credentials struct {
+// s3Credentials are read as etcd-backup-restore v0.46.0 reads them (pkg/snapstore/s3_snapstore.go#L50-L65, #L106-L139, #L273-L366, pkg/snapstore/utils.go#L221-L235).
+type s3Credentials struct {
 	AccessKeyID                string  `json:"accessKeyID"`
 	SecretAccessKey            string  `json:"secretAccessKey"`
 	Region                     *string `json:"region"`
@@ -50,10 +50,10 @@ type S3Credentials struct {
 // hostLabel is what a region has to be, since the SDK puts it into a host name.
 var hostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
-// ReadJSON reads the file under key into fields.
+// readJSON reads the file under key into fields.
 // The decoder's own error quotes the file, so this one names only a field whose type is wrong.
 // No value can stand there, since the decoder passes over every name that fields lacks.
-func ReadJSON(credentials Credentials, key string, fields any) error {
+func readJSON(credentials Credentials, key string, fields any) error {
 	err := json.Unmarshal(credentials[key], fields)
 	if err == nil {
 		return nil
@@ -64,13 +64,13 @@ func ReadJSON(credentials Credentials, key string, fields any) error {
 	return fmt.Errorf("the key %s cannot be read as a JSON object", key)
 }
 
-// ParseS3 says in its error which key it cannot read, and nothing of what the key holds.
-func ParseS3(credentials Credentials) (S3Credentials, error) {
-	var parsed S3Credentials
+// parseS3 says in its error which key it cannot read, and nothing of what the key holds.
+func parseS3(credentials Credentials) (s3Credentials, error) {
+	var parsed s3Credentials
 	for _, key := range slices.Sorted(maps.Keys(credentials)) {
 		if path.Ext(key) == ".json" {
-			if err := ReadJSON(credentials, key, &parsed); err != nil {
-				return S3Credentials{}, err
+			if err := readJSON(credentials, key, &parsed); err != nil {
+				return s3Credentials{}, err
 			}
 			return parsed, nil
 		}
@@ -94,15 +94,20 @@ func ParseS3(credentials Credentials) (S3Credentials, error) {
 	}
 	var err error
 	if parsed.S3ForcePathStyle, err = flag("s3ForcePathStyle"); err != nil {
-		return S3Credentials{}, err
+		return s3Credentials{}, err
 	}
 	if parsed.InsecureSkipVerify, err = flag("insecureSkipVerify"); err != nil {
-		return S3Credentials{}, err
+		return s3Credentials{}, err
 	}
 	parsed.AccessKeyID, parsed.SecretAccessKey = string(credentials["accessKeyID"]), string(credentials["secretAccessKey"])
 	parsed.Region, parsed.Endpoint, parsed.TrustedCaCert = text("region"), text("endpoint"), text("trustedCaCert")
 	parsed.RequestChecksumCalculation, parsed.ResponseChecksumValidation = text("requestChecksumCalculation"), text("responseChecksumValidation")
 	return parsed, nil
+}
+
+func s3Secrets(credentials Credentials) []string {
+	parsed, _ := parseS3(credentials)
+	return filled(parsed.SecretAccessKey, parsed.AccessKeyID)
 }
 
 // s3Store is a bucket of S3 or of a store that speaks its API.
@@ -128,7 +133,7 @@ func openS3(location Location, credentials Credentials, watched bool) (backend, 
 // s3Client never takes the SDK's default chain of credentials, which would reach the operator's own identity.
 // Without accessKeyID the sidecar takes the credentials as a web identity (s3_snapstore.go#L206-L210).
 func s3Client(location Location, credentials Credentials, watched bool) (*s3.Client, error) {
-	parsed, err := ParseS3(credentials)
+	parsed, err := parseS3(credentials)
 	if err != nil {
 		return nil, &Refused{Code: "CredentialsUnreadable", Message: err.Error()}
 	}

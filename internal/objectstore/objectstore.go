@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,20 @@ type Location struct {
 
 // Credentials are the data of the store's credentials Secret.
 type Credentials map[string][]byte
+
+// Secrets returns the values of a store's credentials that no word may hold, also not in the store's own.
+func Secrets(provider string, credentials Credentials) []string {
+	store, known := stores[provider]
+	if !known {
+		return nil
+	}
+	return store.secrets(credentials)
+}
+
+// filled leaves out what is blank and would be found in any words.
+func filled(values ...string) []string {
+	return slices.DeleteFunc(values, func(value string) bool { return strings.TrimSpace(value) == "" })
+}
 
 // Progress is what one call did.
 type Progress struct {
@@ -191,7 +206,7 @@ func accepted(location Location, does string) error {
 	if _, _, ok := OwnPrefix(location.Prefix); !ok {
 		return &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q is not <path>/<namespace UID>/controlplanes/<UID> or <path>/<namespace UID>/backups/<UID>", location.Prefix)}
 	}
-	if stores[location.Provider] == nil {
+	if _, known := stores[location.Provider]; !known {
 		return &Refused{Code: "ProviderUnsupported", Message: fmt.Sprintf("Lodia %s on S3 and S3-compatible stores, not on %s", does, location.Provider)}
 	}
 	return nil
@@ -204,7 +219,7 @@ func Delete(ctx context.Context, location Location, credentials Credentials) (Pr
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	store, err := stores[location.Provider](location, credentials, false)
+	store, err := stores[location.Provider].open(location, credentials, false)
 	if err != nil {
 		return Progress{}, err
 	}

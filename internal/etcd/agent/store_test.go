@@ -70,13 +70,21 @@ func TestCredentialsThatAreNotThereAreNamedSo(t *testing.T) {
 }
 
 func TestAFailureOfTheStoreIsOneLineWithoutTheCredentials(t *testing.T) {
-	b, err := configFor(t, storetest.New(t, "saves"), "", &testetcd.TLS{}).Store.open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := b.says(errors.New("the key " + accessKey + " does not\n\tsign with " + secretKey)).Error()
-	if want := "the key … does not sign with …"; got != want {
-		t.Errorf("the words are %q, want %q", got, want)
+	for name, secret := range map[string]string{"a secret of one line": secretKey, "a secret of two lines": "a-secret\naccess-key"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := configFor(t, storetest.New(t, "saves"), "", &testetcd.TLS{})
+			files := s3Files()
+			files["secretAccessKey"] = secret
+			mount(t, cfg.Store.Credentials, files)
+			b, err := cfg.Store.open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := b.says(errors.New("the key " + accessKey + " does not\n\tsign with " + secret)).Error()
+			if want := "the key … does not sign with …"; got != want {
+				t.Errorf("the words are %q, want %q", got, want)
+			}
+		})
 	}
 }
 

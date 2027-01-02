@@ -46,7 +46,7 @@ func Open(location Location, credentials Credentials) (*Handle, error) {
 	if err := accepted(location, "saves"); err != nil {
 		return nil, err
 	}
-	store, err := stores[location.Provider](location, credentials, true)
+	store, err := stores[location.Provider].open(location, credentials, true)
 	if err != nil {
 		return nil, err
 	}

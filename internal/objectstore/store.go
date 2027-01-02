@@ -31,10 +31,14 @@ type backend interface {
 	end(ctx context.Context, key, id string) error
 }
 
-// stores build the client of a location's provider.
-// A watched one gives up a request that moves no byte, as a Handle's does.
-var stores = map[string]func(location Location, credentials Credentials, watched bool) (backend, error){
-	"S3": openS3,
+// stores are the providers that a location may name.
+var stores = map[string]struct {
+	// open makes a client, of which a watched one gives up a request that moves no byte, as a Handle's does.
+	open func(location Location, credentials Credentials, watched bool) (backend, error)
+	// secrets are the values that no word may hold, as far as they can be read: what cannot be read opens no store.
+	secrets func(Credentials) []string
+}{
+	"S3": {openS3, s3Secrets},
 }
 
 // version is an object to delete, or without an ID the one that is current.
