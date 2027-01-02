@@ -11,7 +11,7 @@ A pass takes these steps:
 
 1. It decides by what is on record: the target, the slot in the fleet, the step of an upgrade, the last member of etcd that lost writes.
 2. If that moves one of the four, it writes the status and ends, unless the move has to wait after all.
-3. Otherwise its parts act, and each says what it found: the Services and routes first, then PKI for their hosts, etcd, and the Deployments once it [has served](an-api-server-waits-for-etcd.md).
+3. Otherwise its parts act, and each says what it found: the Services and routes first, then PKI for their hosts, etcd, and the Deployments once it [is on record](an-api-server-waits-for-etcd.md).
 4. It writes the status, and in [its turn](independent-controllers.md) decides again, by the newest copy and what was found.
 
 Its rules:
@@ -24,7 +24,7 @@ Its rules:
   PKI returns its conditions as they are.
 - **Each part has 40 seconds, and a run of PKI a minute.**
   A webhook may take [30 at most](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/admissionregistration/validation/validation.go#L443-L445), so the API server's verdict comes first.
-  The five Secrets of an etcd generation count only together, and a webhook that hangs takes [ten seconds](https://github.com/kubernetes/api/blob/v0.37.2/admissionregistration/v1/types.go#L907-L908) of each by default.
+  The four Secrets of an etcd generation count only together, and a webhook that hangs takes [ten seconds](https://github.com/kubernetes/api/blob/v0.37.2/admissionregistration/v1/types.go#L907-L908) of each by default.
 - **A slot is taken under a fence**, held from a second count of the fleet to the write.
   A write waits for it 40 seconds at most, before its turn.
   A fleet that cannot be read stops nothing else.
@@ -32,8 +32,7 @@ Its rules:
 - **PKI runs only once something that its last run read has changed, or a time has come**, such as a renewal's.
   After a run that failed, or left `CertificatesReady` not True, it runs in the next pass too.
   One that could not look leaves the last answer, and without one the Deployments wait.
-- **What etcd's sampler tells is decided again until a pass finds it on record.**
-  It dials etcd, so it stays a controller.
+- **What dials etcd stays a controller of its own,** as [its members'](lodia-runs-etcd-itself.md), and the builder goes by its record.
 - While a tenant is paused, its status alone is written, and that of its rotations.
 - While it is deleted nothing is built, and [its API servers end before their etcd](api-servers-end-before-etcd.md).
 

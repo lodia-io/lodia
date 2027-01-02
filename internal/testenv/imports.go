@@ -11,10 +11,9 @@ import (
 )
 
 // ImportedByTestsAlone fails t for every package of the module that imports pkg outside its test files.
-// It runs in the directory of pkg, two below that of the module.
 func ImportedByTestsAlone(t *testing.T, pkg string) {
 	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-f", `{{.ImportPath}} {{join .Imports " "}}`, "../../...").Output()
+	out, err := exec.CommandContext(t.Context(), "go", "list", "-f", `{{.ImportPath}} {{join .Imports " "}}`, "go.lodia.io/lodia/...").Output()
 	if err != nil {
 		t.Fatal(err)
 	}

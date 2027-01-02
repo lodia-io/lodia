@@ -34,10 +34,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/go-logr/logr"
+	"go.etcd.io/etcd/client/pkg/v3/transport"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -60,18 +69,19 @@ const (
 	exitUsage  = 2
 )
 
-const (
-	waitEvery = 500 * time.Millisecond
-	// kube-apiserver's own for a connection to its etcd
-	// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L67-L70):
-	// a shorter one could hold back for ever a component that would start.
-	waitTimeout = 20 * time.Second
-)
+const waitEvery = 500 * time.Millisecond
+
+// waitTimeout is kube-apiserver's own for a connection to its etcd
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L67-L70):
+// a shorter one could hold back for ever a component that would start.
+const waitTimeout = 20 * time.Second
 
 // waitDialer bounds a dial with its name lookup, which takes a second beside each dead nameserver, and a pod has three at most
 // (https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config).
 // One that hangs on a packet lost while the node's rules are written starts over sooner.
 var waitDialer = &net.Dialer{Timeout: 4 * time.Second}
+
+var dialEtcd = waitDialer.DialContext
 
 // terminationLog is the kubelet's default terminationMessagePath.
 var terminationLog = "/dev/termination-log"
@@ -278,14 +288,77 @@ func waitEtcd(ctx context.Context, command []string, log *slog.Logger) int {
 		log.ErrorContext(ctx, "a command with --etcd-servers is required")
 		return exitUsage
 	}
-	return becomeWhenReady(ctx, command, "etcd", log, func(ctx context.Context) error {
-		if err := brought(flags); err != nil {
-			return err
-		}
-		return ask(ctx, &rest.Config{Host: flags["etcd-servers"], TLSClientConfig: rest.TLSClientConfig{
-			CAFile: flags["etcd-cafile"], CertFile: flags["etcd-certfile"], KeyFile: flags["etcd-keyfile"],
-		}})
+	var asks []func(context.Context) error
+	for server := range strings.SplitSeq(flags["etcd-servers"], ",") {
+		asks = append(asks, func(ctx context.Context) error {
+			if err := brought(flags); err != nil {
+				return err
+			}
+			return askEtcd(ctx, flags, server)
+		})
+	}
+	return becomeWhenReady(ctx, command, "etcd", log, asks...)
+}
+
+// askEtcd asks what kube-apiserver's own check of its etcd asks: a read through the quorum, which a full etcd answers, too.
+// With Lodia's flags its client is kube-apiserver's but for the one address, the dial and its bounds, the one attempt, and the keepalive, which would first ping after the try
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L258-L351).
+func askEtcd(ctx context.Context, flags map[string]string, server string) error {
+	credentials, err := transport.TLSInfo{
+		TrustedCAFile: flags["etcd-cafile"], CertFile: flags["etcd-certfile"], KeyFile: flags["etcd-keyfile"],
+	}.ClientConfig()
+	if err != nil {
+		return err
+	}
+	var connected peer.Peer
+	etcd, err := clientv3.New(clientv3.Config{
+		Endpoints:       []string{server},
+		TLS:             credentials,
+		Logger:          zap.NewNop(),
+		MaxUnaryRetries: 1,
+		DialOptions: []grpc.DialOption{
+			// With it gRPC ignores the environment's proxy, and no Service of the namespace is behind one
+			// (https://github.com/grpc/grpc-go/blob/v1.86.0/resolver_wrapper.go#L84-L93).
+			grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) {
+				return dialEtcd(ctx, "tcp", address)
+			}),
+			// gRPC's own bound is as long as the try's, and where it ends a connection first, the cause reads as a failed handshake
+			// (https://github.com/grpc/grpc-go/blob/v1.86.0/clientconn.go#L1366-L1381).
+			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.DefaultConfig, MinConnectTimeout: 2 * waitTimeout}),
+			grpc.WithChainUnaryInterceptor(once(&connected)),
+		},
 	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = etcd.Close() }()
+	_, err = etcd.Get(ctx, "/registry/health")
+	cause := status.Convert(err).Message()
+	// etcd may end the read first, by the same deadline, and then gRPC's code alone names it
+	// (https://github.com/grpc/grpc-go/blob/v1.86.0/internal/transport/http2_client.go#L1326-L1332).
+	if errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded {
+		cause = "timed out"
+	}
+	switch {
+	case err == nil:
+		return nil
+	case connected.Addr != nil:
+		return fmt.Errorf("read through the quorum of %s: %s", server, cause)
+	case ctx.Err() != nil:
+		// A dial would have ended sooner (waitDialer), and etcd takes connections before it is in a quorum and can answer
+		// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/serve.go#L133-L137).
+		return fmt.Errorf("%s accepts the connection and does not answer, as an etcd does until it has a quorum", server)
+	}
+	return fmt.Errorf("connect to %s: %s", server, cause)
+}
+
+// once notes a connection, and has the call fail as soon as the address takes none.
+// Else the client waits, and dials again after ever longer pauses, while await comes again in half a second
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/client/v3/options.go#L24-L46).
+func once(connected *peer.Peer) grpc.UnaryClientInterceptor {
+	return func(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		return invoke(ctx, method, req, reply, conn, append(opts, grpc.WaitForReady(false), grpc.Peer(connected))...)
+	}
 }
 
 func waitSecrets(ctx context.Context, args []string, log *slog.Logger) int {
@@ -314,34 +387,51 @@ func brought(flags map[string]string) error {
 	return nil
 }
 
-func becomeWhenReady(ctx context.Context, command []string, awaited string, log *slog.Logger, ask func(context.Context) error) int {
+func becomeWhenReady(ctx context.Context, command []string, awaited string, log *slog.Logger, asks ...func(context.Context) error) int {
 	path, err := exec.LookPath(command[0])
 	if err != nil {
 		return finish(log, err)
 	}
-	if !await(ctx, awaited, log, ask) {
+	if !await(ctx, awaited, log, asks...) {
 		return 0
 	}
 	return finish(log, execute(path, command, os.Environ()))
 }
 
-// await is false where the wait was told to end.
-func await(ctx context.Context, awaited string, log *slog.Logger, ask func(context.Context) error) bool {
-	ctx = logr.NewContext(ctx, logr.FromSlogHandler(log.Handler()))
+// await tries each of asks by itself until one of them has an answer, and is false where the wait was told to end.
+func await(ctx context.Context, awaited string, log *slog.Logger, asks ...func(context.Context) error) bool {
+	waiting, end := context.WithCancel(logr.NewContext(ctx, logr.FromSlogHandler(log.Handler())))
+	defer end()
+	var waits sync.WaitGroup
+	for _, ask := range asks {
+		waits.Go(func() {
+			defer end()
+			tryUntilAnswered(waiting, awaited, ask)
+		})
+	}
+	waits.Wait()
+	if ctx.Err() != nil {
+		return false
+	}
+	log.InfoContext(ctx, "the wait is over", "for", awaited)
+	return true
+}
+
+func tryUntilAnswered(ctx context.Context, awaited string, ask func(context.Context) error) {
 	var causes faillog.Log
 	for {
 		try, cancel := context.WithTimeout(ctx, waitTimeout)
 		err := ask(try)
 		cancel()
-		if ctx.Err() != nil {
-			return false
-		}
-		if err == nil {
-			log.InfoContext(ctx, "the wait is over", "for", awaited)
-			return true
+		if err == nil || ctx.Err() != nil {
+			return
 		}
 		causes.Info(ctx, time.Now(), "waiting", err, "for", awaited)
-		time.Sleep(waitEvery)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(waitEvery):
+		}
 	}
 }
 

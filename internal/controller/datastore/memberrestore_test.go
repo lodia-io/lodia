@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -22,21 +21,18 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
-	"go.lodia.io/lodia/internal/controller/datastore"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-func recordForManager(t *testing.T, cp *lodiav1alpha1.ControlPlane, told lodiav1alpha1.MemberRestoreStatus) {
+func recordRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, record lodiav1alpha1.MemberRestoreStatus) {
 	t.Helper()
-	tell(managerLatches, cp, told)
-	datastore.Send(t.Context(), managerLatches, cp)
-	testenv.Eventually(t, func() error {
-		if got := liveRecord(t, cp); got == (lodiav1alpha1.MemberRestoreStatus{}) || !got.DetectionTime.Equal(&told.DetectionTime) {
-			return fmt.Errorf("status.memberRestore is %+v, want %+v", got, told)
-		}
-		return nil
-	})
+	recorded := getControlPlane(t, cp.Namespace, cp.Name)
+	patch := client.MergeFrom(recorded.DeepCopy())
+	recorded.Status.MemberRestore = record
+	if err := k8s.Status().Patch(t.Context(), recorded, patch); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func warned(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -123,16 +119,11 @@ func TestARestoredMemberIsReportedUntilEveryComponentHasRestarted(t *testing.T) 
 					t.Fatalf("the pod templates carry %s, want %s", got, want)
 				}
 			}
+			mustPass(t, r, cp.Namespace, cp.Name)
 			told := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 			at := told.DetectionTime.UTC().Format(time.RFC3339)
 
-			tell(r.Datastore.Latches, cp, told)
-			mustPass(t, r, cp.Namespace, cp.Name)
-			wantRecord(t, cp, told)
-			reported(lodiav1alpha1.ReasonReady, false)
-			if got := restarts(t, cp); got != "none none none" {
-				t.Fatalf("the pass that recorded the restore wrote templates that carry %s, want nothing beside the record", got)
-			}
+			recordRestore(t, cp, told)
 			mustPass(t, r, cp.Namespace, cp.Name)
 			reported(lodiav1alpha1.ReasonMemberRestored, false)
 			passes(at + " none none")
@@ -159,10 +150,8 @@ func TestARestoredMemberIsReportedUntilEveryComponentHasRestarted(t *testing.T) 
 				t.Errorf("status.memberRestore went from %+v to %+v after it was complete", completed, got)
 			}
 
-			tell(r.Datastore.Latches, cp, told)
-			mustPass(t, r, cp.Namespace, cp.Name)
 			told.DetectionTime = metav1.NewTime(told.DetectionTime.Add(time.Second))
-			wantRecord(t, cp, told)
+			recordRestore(t, cp, told)
 			mustPass(t, r, cp.Namespace, cp.Name)
 			reported(lodiav1alpha1.ReasonMemberRestored, false)
 		})
@@ -173,52 +162,43 @@ func TestAnEmptyStartIsReportedWithEveryWriteLost(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	cp := formedControlPlane(t, ns, "emptied")
-	recordForManager(t, cp, toldAt("emptied-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromEmpty))
+	recordRestore(t, cp, toldAt("emptied-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromEmpty))
 	waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored,
 		"member emptied-etcd-0 was found started empty at 2026-11-26T10:00:00Z: every write is lost and the tenant's cluster starts again from nothing; Lodia rolls the API server, then the controller manager and the scheduler")
 }
 
-func TestARestoreToldWhileQuorumIsLostIsReportedByTheFirstTrue(t *testing.T) {
+func TestARestoreRecordedWhileQuorumIsLostIsReportedByTheFirstTrue(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	cp := formedControlPlane(t, ns, "lost")
-	setEtcdStatus(t, ns, cp.Name, druidtest.Members(1, 0))
-	waitCondition(t, ns, cp.Name, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "0 of 1 members ready")
-	recordForManager(t, cp, toldAt("lost-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
-	waitCondition(t, ns, cp.Name, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "0 of 1 members ready")
-	setEtcdStatus(t, ns, cp.Name)
+	serve(t, ns, cp.Name, etcdtest.Down(0))
+	waitCondition(t, ns, cp.Name, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "0 of 1 members serving")
+	recordRestore(t, cp, toldAt("lost-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
+	waitCondition(t, ns, cp.Name, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "0 of 1 members serving")
+	serve(t, ns, cp.Name)
 	waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "member lost-etcd-0")
 	warned(t, cp)
 }
 
-func TestAHeldClassKeepsItsReasonAndTheMessageNamesTheRestore(t *testing.T) {
+func TestARefusalKeepsItsReasonAndTheMessageNamesTheRestore(t *testing.T) {
 	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const name = "heldrestore"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass("heldrestore", credentialsNamespace))
-	create(t, controlPlane(ns, name, "heldrestore"))
+	ns := namespace(t)
+	const name, policy = "heldrestore", "heldrestore-etcd"
+	createClass(t, newClass(name, "Retain"))
+	create(t, controlPlane(ns, name, name))
 	waitEtcd(t, ns, name, namesGeneration(1))
-	readyOn(t, ns, name, 1)
-	if err := k8s.Delete(t.Context(), credentials(credentialsNamespace)); err != nil {
+	readyOn(t, ns, name)
+	refused := refusePolicy(t, ns, policy)
+	if err := k8s.Delete(t.Context(), waitPolicy(t, ns, name, nil)); err != nil {
 		t.Fatal(err)
 	}
-	editClass(t, name, quota("3Gi"))
-	grantClass(t, ns, name, name)
-	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "is held: its credentials Secret")
+	refusal := "the API server refuses NetworkPolicy " + policy + ": " + refused.of(policy)
+	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusal)
 	cp := getControlPlane(t, ns, name)
-	recordForManager(t, cp, toldAt("heldrestore-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
-	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, credentialsNamespace+"/s3 is missing; member heldrestore-etcd-0 was found restored from the store's snapshots at ")
-	create(t, credentials(credentialsNamespace))
-	editClass(t, name, quota("4Gi"))
-	grantClass(t, ns, name, name)
-	waitEtcd(t, ns, name, func(etcd *druidv1alpha1.Etcd) error {
-		if got := quantity(etcd.Spec.Etcd.Quota); got != "4Gi" {
-			return fmt.Errorf("quota %s, want the class's once its Secret is back", got)
-		}
-		return nil
-	})
-	setEtcdStatus(t, ns, name)
-	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "1 of 1 members ready; member heldrestore-etcd-0 was found restored")
+	recordRestore(t, cp, toldAt("heldrestore-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
+	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusal+"; member heldrestore-etcd-0 was found restored from the store's snapshots at ")
+	refused.lift(t)
+	touch(t, ns, name)
+	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "1 of 1 members serving; member heldrestore-etcd-0 was found restored")
 	warned(t, cp)
 }

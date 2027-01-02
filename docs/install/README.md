@@ -11,8 +11,6 @@ To try Lodia on one machine, [start on kind](../getting-started.md) instead.
 - **Kubernetes 1.36 or newer**, with its default feature gates, and nothing in it but [what serves your clusters](../concepts/security.md#what-you-have-to-do).
   Lodia can read [every Secret](../concepts/security.md) there.
   One Lodia looks after the whole cluster.
-  From 1.37 on, a change of etcd restarts no member that serves while another one is away, and [may then not end by itself](../operate/troubleshooting.md#etcds-first-member-is-made-again-and-again).
-  On an older one it can, and that cluster's API stops, unless the feature gate `MaxUnavailableStatefulSet` is on.
 - **Secrets encrypted at rest.**
   The keys of all your clusters are Secrets, so turn this on before the first one.
   EKS and GKE encrypt them, on AKS turn on KMS data encryption, and on a cluster of your own [configure it](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/).
@@ -37,11 +35,9 @@ helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.9 \
 Name the version: every release is a pre-release for now, and Helm skips those otherwise.
 You can [verify it](verify.md) first.
 
-The chart also installs [etcd-druid](https://gardener.github.io/etcd-druid/), which runs the etcds.
-If you run it already, see [Configuration](../reference/configuration.md#etcd-druid).
-
-The namespace cannot enforce Pod Security `restricted`, because of etcd-druid.
-If your own policies deny traffic there, let Lodia reach the DNS, the API of the management cluster, your buckets, and every cluster's pods and endpoint.
+The namespace can enforce Pod Security `restricted`.
+If your own policies deny traffic there, let Lodia reach the DNS, the API of the management cluster, your buckets, and every cluster's endpoint and pods.
+etcd's pods it calls on the ports 2379 and 2381.
 
 ### A build of `main`
 
@@ -104,7 +100,7 @@ spec:
 ```
 
 `storageClassName` names one of your StorageClasses; left out, the cluster's default one is used.
-The disk has to be at least four times etcd's quota, which is 4 GiB by default.
+The disk has to be at least three times etcd's quota, which is 4 GiB by default, and 4 GiB more.
 Choose the size with care: a later change of `size` or `storageClassName` applies to new clusters only.
 A change of `etcd`, `placement` or `backup` restarts the etcd of every cluster on the class, each in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows).
 Only `region` and `secretRef` do not.

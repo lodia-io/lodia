@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,33 +33,30 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
-	SpaceName         = "datastore-space"
-	SpaceFieldManager = "lodia/" + SpaceName
+	SpaceName = "datastore-space"
 
 	spaceAgain = 10 * time.Second
 
 	// workTimeout is for a step that goes through a file of gigabytes, and ends only the wait for a member whose disk hangs.
-	// etcd-backup-restore gives a defragmentation eight minutes
-	// (etcd-backup-restore@v0.46.0 pkg/types/defragmentation.go#L20-L21).
 	workTimeout = 10 * time.Minute
 
-	// remembered is how many requests a member keeps in memory at most, each with its object.
-	// After every 10,000 it drops all but the last 5,000
-	// (etcd-druid@v0.40.1 internal/component/configmap/etcdconfig.go#L27,
-	// etcd@v3.5.27 server/etcdserver/server.go#L78-L83, #L1486-L1502).
+	// remembered is more than the requests that a member keeps in memory, each with its object: after each hundred it drops all but the last 1,000
+	// (internal/etcd/statefulset.go,
+	// https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/server.go#L112, #L1237-L1239, #L2146-L2172).
 	remembered = 15000
 
 	// With askers side by side they take etcd some hundred syncs of its log and not 15,000: it writes all requests that wait at once
-	// (etcd@v3.5.27 server/etcdserver/raft.go#L234).
+	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/raft.go#L256).
 	askers = 100
 
-	// batch is how many objects a defragmentation copies at a time (etcd@v3.5.27 server/mvcc/backend/backend.go#L37).
+	// batch is how many objects a defragmentation copies at a time
+	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/backend/backend.go#L39).
 	batch = 10000
 
 	// pace is what a defragmentation on a slow disk copies from one look to the next.
@@ -65,24 +65,19 @@ const (
 
 	// rest is after a defragmentation that failed, unless a tenth of the quota less is in use before and every voter compacts.
 	// Each one silences its member, and what a failed one leaves on the volume stays there until the member starts again
-	// (etcd@v3.5.27 server/mvcc/backend/backend.go#L532-L537).
+	// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/backend/backend.go#L561-L567,
+	// https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go#L742).
 	rest = 10 * time.Minute
-
-	saveTimeout = time.Minute
-
-	// freedTaskPrefix stands before a UID and the second of the recovery.
-	freedTaskPrefix = "freed-"
 )
 
 // SpaceReconciler has an etcd that stopped at its quota take writes again (docs/decisions/free-a-full-etcd.md).
-// Its passes go on while DatastoreReady names the full etcd, and until the store holds a full snapshot from after the recovery.
+// Its passes go on while DatastoreReady names the full etcd, and until one has found it open.
 type SpaceReconciler struct {
 	client.Client
-	// Reader reads the members' pods, which the cache does not hold.
+	// Reader reads the members' pods whole, which the cache does not hold.
 	Reader     client.Reader
 	Record     *consistency.Record
-	Druid      *etcddruid.Engine
-	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
+	EtcdClient func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error)
 	Clock      clock.PassiveClock
 
 	mu         sync.Mutex
@@ -93,10 +88,9 @@ type SpaceReconciler struct {
 // recovery is of the last time that an etcd was found full.
 type recovery struct {
 	uid types.UID
-	at  time.Time
-	// saved says that the store needs no snapshot from after it any more.
-	saved bool
-	seen  seen
+	// over says that a later pass found it open: the one that lifts the alarm cannot, since the first write may arm it again.
+	over bool
+	seen seen
 }
 
 // seen is what the looks at a full etcd leave for the next one.
@@ -121,7 +115,6 @@ func (r *SpaceReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error 
 
 func spaceReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	c := wake.Copy(cp)
-	c.Status.Restore = cp.Status.Restore
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Whole})
 	return c
 }
@@ -133,10 +126,14 @@ func spaceWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	return c
 }
 
+func recordedFull(cp *lodiav1alpha1.ControlPlane) bool {
+	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	return c != nil && c.Reason == lodiav1alpha1.ReasonSpaceExceeded
+}
+
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks,verbs=get;list;watch;create;delete
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 
 func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	key := req.NamespacedName
@@ -157,41 +154,32 @@ func (r *SpaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	cp := spaceReads(stored)
 	last, known := r.last(key, cp.UID)
 	switch {
-	case !cp.DeletionTimestamp.IsZero(), !recordedFull(cp) && (!known || last.saved && last.seen.until.IsZero()):
+	case !cp.DeletionTimestamp.IsZero(), !recordedFull(cp) && (!known || last.over && last.seen.until.IsZero()):
 		r.forget(key)
 		return ctrl.Result{}, nil
 	case ptr.Deref(cp.Spec.Paused, false):
 		return ctrl.Result{}, nil
 	}
-	etcd, err := r.Druid.Get(ctx, r.Client, cp)
+	own, err := ownEtcd(ctx, r.Client, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	again := ctrl.Result{RequeueAfter: spaceAgain}
-	if etcd == nil || !etcd.ControlledBy(cp) {
+	if own == nil {
 		return again, nil
+	}
+	set, err := etcdSetOf(own)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	if !known {
 		last = recovery{uid: cp.UID}
 	}
 	ready := ptr.Deref(meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady), metav1.Condition{})
-	found, err := r.free(ctx, etcd, ready.LastTransitionTime.Time, &last.seen)
-	now := r.Clock.Now()
-	r.logs.Of(key).Info(ctx, now, "free the full etcd", err, "etcd", etcd.Name())
-	// The record says full: another operator may have freed it, and lost what it knew before it asked for the snapshot.
-	if found || !known {
-		// The restore of a tenant ends with a full snapshot of its own.
-		last.at, last.saved = now, restores(cp)
-	}
-	r.keep(key, last)
-	// A pass that lifted the alarm leaves the snapshot to the next one: the first write may arm it again.
-	if open := err == nil && !found; !open || last.saved {
-		return again, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, saveTimeout)
-	defer cancel()
-	if last.saved, err = r.save(ctx, cp, etcd, last.at); err != nil {
-		return ctrl.Result{}, err
+	found, err := r.free(ctx, cp, set, ready.LastTransitionTime.Time, &last.seen)
+	r.logs.Of(key).Info(ctx, r.Clock.Now(), "free the full etcd", err, "etcd", set.Name)
+	if found || err == nil {
+		last.over = !found
 	}
 	r.keep(key, last)
 	return again, nil
@@ -210,8 +198,15 @@ type voter struct {
 // It goes by what the members answer, so a pass may end at any step and a later one goes on.
 // A quorum takes writes again without a member that is down or cut off from the others.
 // If that one's file is at the quota, its first write arms the alarm again.
-func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, closed time.Time, last *seen) (found bool, err error) {
-	c, err := r.EtcdClient(ctx, etcd)
+func (r *SpaceReconciler) free(ctx context.Context, cp *lodiav1alpha1.ControlPlane, set *etcdSet, closed time.Time, last *seen) (found bool, err error) {
+	pod, err := memberToAsk(ctx, r.Client, cp, set)
+	if err != nil {
+		return false, err
+	}
+	if pod == nil {
+		return false, fmt.Errorf("no pod of StatefulSet %s has an address", set.Name)
+	}
+	c, err := r.EtcdClient(ctx, cp.Name, set.StatefulSet, pod)
 	if err != nil {
 		return false, err
 	}
@@ -260,8 +255,7 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 	}
 	compacted, err := ask(voters, func(v *voter) (err error) {
 		if err := compact(ctx, c, v.url, revision); err != nil {
-			// What held it up has taken the file's place in memory, too: for a full snapshot etcd first reads every object
-			// (etcd-backup-restore@v0.46.0 pkg/snapshot/snapshotter/snapshotter.go#L341).
+			// What held it up has taken the file's place in memory, too.
 			last.loaded = slices.DeleteFunc(last.loaded, func(url string) bool { return url == v.url })
 			return fmt.Errorf("compact member %s to revision %d: %w", v.url, revision, err)
 		}
@@ -275,7 +269,7 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 	if err != nil {
 		return true, err
 	}
-	quota, freed, copied := etcd.Quota().Value(), true, false
+	quota, freed, copied := etcd.Quota(set.StatefulSet).Value(), true, false
 	for _, v := range compacted {
 		size, used := v.status.DbSize, v.status.DbSizeInUse
 		large := size >= quota/10*9
@@ -288,23 +282,23 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 			// A single member answers nobody while it copies what is left, so a quick deletion goes first.
 			min(v.gone, used) > pace ||
 			// A copy goes on once its call has ended, and until it is over its member answers nothing
-			// (etcd@v3.5.27 server/mvcc/backend/backend.go#L461-L477, server/mvcc/kv_view.go#L32-L36).
+			// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/backend/backend.go#L481-L499, server/storage/mvcc/kv_view.go#L32-L36).
 			r.Clock.Now().Before(last.until) && (used >= last.below || len(compacted) < len(voters))
 		if !waits {
 			objects, err := count(ctx, c, v.url)
 			if err != nil {
 				return true, err
 			}
-			var limit int64
-			var killed bool
+			var pods []corev1.Pod
 			if err := request(ctx, func(ctx context.Context) (err error) {
-				limit, killed, err = r.Druid.EtcdMemory(ctx, r.Reader, etcd, closed)
+				pods, err = etcdPods(ctx, r.Reader, cp)
 				return err
 			}); err != nil {
 				return true, err
 			}
+			limit, killed := etcdMemory(pods, closed)
 			// It holds what it copies at a time as pages and as a copy, which it makes anew beside the last one when the new file doubles
-			// (bbolt@v1.3.12 db.go#L461-L464, #L1112-L1121).
+			// (https://github.com/etcd-io/bbolt/blob/v1.5.1/db.go#L503-L506, #L1165-L1172).
 			// Without room for all three it is killed.
 			atOnce := used / max(objects, batch) * batch
 			if killed {
@@ -327,7 +321,7 @@ func (r *SpaceReconciler) free(ctx context.Context, etcd *etcddruid.Store, close
 	if !freed {
 		return true, nil
 	}
-	// The client Service can still lead to a member that is cut off (etcddruid.Endpoint).
+	// The member that the client was made for can be cut off by now.
 	c.SetEndpoints(compacted[0].url)
 	if err := request(ctx, func(ctx context.Context) error {
 		_, err := c.AlarmDisarm(ctx, &clientv3.AlarmMember{})
@@ -363,6 +357,14 @@ func ask(voters []*voter, step func(*voter) error) ([]*voter, error) {
 	return did, nil
 }
 
+// full says that a member has armed the alarm of its quota, with which every member refuses writes.
+// Each lists the alarms of all among its errors, as memberID:<ID> alarm:<type>
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/api/v3rpc/maintenance.go#L292-L294).
+// AlarmList would go through raft (https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/v3_server.go#L805-L811).
+func full(status *clientv3.StatusResponse) bool {
+	return slices.ContainsFunc(status.Errors, func(e string) bool { return strings.Contains(e, "alarm:"+etcdserverpb.AlarmType_NOSPACE.String()) })
+}
+
 // memberStatus fails for a member that names no leader: that one is cut off, and still lists an alarm that the others have lifted.
 func memberStatus(ctx context.Context, c *clientv3.Client, url string) (status *clientv3.StatusResponse, err error) {
 	if err := request(ctx, func(ctx context.Context) (err error) {
@@ -380,7 +382,7 @@ func memberStatus(ctx context.Context, c *clientv3.Client, url string) (status *
 // shed has the members drop the requests that they keep in memory, by as many others that change nothing.
 // Large objects among them leave no room there for the file, and then every compaction and deletion waits for the disk.
 // The first member that applies them all is enough, since each request reaches every member: one that lags behind gives up.
-// @todo: drop it once etcd-druid can set etcd's catch-up entries beside its snapshot count, or Lodia runs etcd itself (todo.md).
+// @todo: drop it, or ask for no more than a member keeps, once that is measured on a full etcd of Lodia's own (todo.md).
 func shed(ctx context.Context, c *clientv3.Client, members []*voter) error {
 	var errs []error
 	for _, v := range members {
@@ -407,10 +409,10 @@ func shed(ctx context.Context, c *clientv3.Client, members []*voter) error {
 }
 
 // load has the members read their files into memory by a snapshot that nobody keeps, which the disk gives in one piece.
-// etcd itself reads one page of 4 KiB after another (bbolt@v1.3.12 bolt_unix.go#L60-L65).
+// etcd itself reads one page of 4 KiB after another (https://github.com/etcd-io/bbolt/blob/v1.5.1/bolt_unix.go#L62-L67).
 // A member that has not read its file is only slower, and its disk may hang.
 // So once missing of them have, which makes a quorum, the others get until twice the time that this took.
-// @todo: drop it once something in the member's pod can read the file (todo.md).
+// @todo: drop it once lodia-etcd reads the file ahead by itself (todo.md).
 func load(ctx context.Context, c *clientv3.Client, members []*voter, missing int, took time.Duration) time.Duration {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -451,9 +453,9 @@ func load(ctx context.Context, c *clientv3.Client, members []*voter, missing int
 
 // compact returns once the member itself has removed what lies under revision.
 // Another has only agreed to: a member answers ErrCompacted after its own earlier compactions
-// (etcd@v3.5.27 server/mvcc/kvstore.go#L204-L235).
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/mvcc/kvstore.go#L207-L232).
 // A compaction that is cut off goes on in the member, and the next pass, at a newer revision, would queue another scan of all keys behind it
-// (server/mvcc/kvstore.go#L247-L273, kvstore_compaction.go#L45-L99).
+// (server/storage/mvcc/kvstore.go#L244-L270, kvstore_compaction.go#L45-L109).
 func compact(ctx context.Context, c *clientv3.Client, url string, revision int64) error {
 	err := work(ctx, c, url, func(ctx context.Context, conn *grpc.ClientConn) error {
 		_, err := etcdserverpb.NewKVClient(conn).Compact(ctx, &etcdserverpb.CompactionRequest{Revision: revision, Physical: true})
@@ -488,10 +490,10 @@ func defragment(ctx context.Context, c *clientv3.Client, url string) error {
 }
 
 // work waits for the member for as long as it works, but not for one that is gone, as the client's own calls would
-// (etcd@v3.7.5 client/v3/options.go#L25-L29).
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/client/v3/options.go#L25-L29).
 // A member without a leader refuses it at once.
 // Else it would give up a compaction after seven seconds, and the client would ask it up to a hundred times
-// (etcd@v3.5.27 server/config/config.go#L311-L315, etcd@v3.7.5 client/v3/retry_interceptor.go#L54-L83).
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/config/config.go#L320-L324, client/v3/retry_interceptor.go#L54-L83).
 func work(ctx context.Context, c *clientv3.Client, url string, call func(context.Context, *grpc.ClientConn) error) error {
 	conn, err := c.Dial(url)
 	if err != nil {
@@ -501,31 +503,6 @@ func work(ctx context.Context, c *clientv3.Client, url string, call func(context
 	ctx, cancel := context.WithTimeout(clientv3.WithRequireLeader(ctx), workTimeout)
 	defer cancel()
 	return rpctypes.Error(call(ctx, conn))
-}
-
-// save asks for a full snapshot until one is taken: a restore of one from before the recovery comes back full.
-// etcd-druid rejects a task beside another of the Etcd
-// (etcd-druid@v0.40.1 internal/controller/etcdopstask/reconcile_task.go#L101-L117),
-// and a sidecar that has just started fails one until it has taken its own first snapshot
-// (etcd-backup-restore@v0.46.0 pkg/snapshot/snapshotter/snapshotter.go#L206-L210).
-func (r *SpaceReconciler) save(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, at time.Time) (bool, error) {
-	if etcd.Snapshots() == nil {
-		return true, nil
-	}
-	meta := ownTaskMeta(cp, fmt.Sprintf("%s%s-%d", freedTaskPrefix, cp.UID, at.Unix()))
-	task, err := r.Druid.SnapshotOf(ctx, r.Client, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name})
-	switch {
-	case err != nil:
-		return false, err
-	case task == nil && etcd.NoSnapshotYet() == "":
-		return false, r.Druid.FullSnapshot(ctx, r.Client, SpaceFieldManager, meta, etcd)
-	case task == nil || !task.Ended():
-		return false, nil
-	case task.Succeeded():
-		return true, nil
-	}
-	_, _, err = r.Druid.Resend(ctx, r.Client, r.Clock.Now(), task, at)
-	return false, err
 }
 
 func (r *SpaceReconciler) last(key types.NamespacedName, uid types.UID) (recovery, bool) {

@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/go-logr/logr"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,8 +44,6 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/secretcache"
 )
 
@@ -117,13 +115,6 @@ func TestACALivesThirtyYearsAndALeafOne(t *testing.T) {
 	}
 }
 
-func TestTheBuilderPollsARequestOfEtcdDruids(t *testing.T) {
-	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	if got := c.controlPlane.Datastore.Druid.Poll; got != 15*time.Second {
-		t.Errorf("a request that waits for etcd-druid's Deployment is looked at again every %s, want 15s", got)
-	}
-}
-
 func TestTenantLooksInsideEachTenantOnceAMinute(t *testing.T) {
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	if got := c.tenant.ApplyPeriod; got != time.Minute {
@@ -140,43 +131,15 @@ func TestEveryControllerGivesAChangeOfTheClientCABundleFiveMinutesToReachEveryAP
 	}
 }
 
-func TestTheCallsToAStoreAndTheLooksIntoAnEtcdAreBounded(t *testing.T) {
-	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
-	store, ok := c.controlPlane.Datastore.Store.(*objectstore.Store)
-	if !ok || c.backup.Store != c.controlPlane.Datastore.Store {
-		t.Fatalf("the builder calls %T %p and the backup reconciler %T %p, want one *objectstore.Store", c.controlPlane.Datastore.Store, c.controlPlane.Datastore.Store, c.backup.Store, c.backup.Store)
-	}
-	if slots := reflect.ValueOf(store).Elem().FieldByName("slots").Cap(); slots != 3 {
-		t.Errorf("the store takes %d calls at once, want 3", slots)
-	}
-	if looks := c.controlPlane.Datastore.RestoreLooks; looks != 3 {
-		t.Errorf("the builder looks into %d etcds at once for a restore, want 3", looks)
-	}
-}
-
 func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), SignerImage: "signer", OperatorNamespace: "lodia"}
-	if got := newRehearsal(nil, nil, in); got.MaxConcurrent != 5 || got.SignerImage != "signer" || got.OperatorNamespace != "lodia" {
+	if got := newRehearsal(nil, in); got.MaxConcurrent != 5 || got.SignerImage != "signer" || got.OperatorNamespace != "lodia" {
 		t.Errorf("at the defaults the rehearsal runs %d copies with %q in %q, want 5 with signer in lodia", got.MaxConcurrent, got.SignerImage, got.OperatorNamespace)
 	}
 	for _, limit := range []int{0, 2} {
 		in.Config.Fleet.MaxConcurrentRehearsals = limit
-		if got := newRehearsal(nil, nil, in).MaxConcurrent; got != limit {
+		if got := newRehearsal(nil, in).MaxConcurrent; got != limit {
 			t.Errorf("with fleet.maxConcurrentRehearsals %d the rehearsal runs %d copies", limit, got)
-		}
-	}
-}
-
-func TestBothReconcilersRehearseRestoresOnTheFilesLimitWithTheOperatorsImage(t *testing.T) {
-	for _, limit := range []int{0, 2} {
-		in := Inputs{Config: DefaultConfig(), OperatorImage: "ghcr.io/lodia-io/lodia:test"}
-		in.Config.Fleet.MaxConcurrentRestoreRehearsals = limit
-		c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
-		if got := c.backup; got.Places.Max != limit || got.OperatorImage != in.OperatorImage || got.Sample == nil {
-			t.Errorf("with fleet.maxConcurrentRestoreRehearsals %d the backup reconciler has %d places, the image %q and a sample %t", limit, got.Places.Max, got.OperatorImage, got.Sample != nil)
-		}
-		if got := c.backupRehearsal; got.Places != c.backup.Places || got.OperatorImage != in.OperatorImage || got.Sample == nil {
-			t.Errorf("the backup rehearsal reconciler has the places %p, the image %q and a sample %t, want the backup reconciler's places %p and image", got.Places, got.OperatorImage, got.Sample != nil, c.backup.Places)
 		}
 	}
 }
@@ -187,7 +150,6 @@ func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 	in.Config.Network.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
 	in.Config.Network.APIServerEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(8443))}}}}
 	in.Config.Network.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(7070))}}}}
-	in.Config.Network.ManagementAPIPorts = []int32{8443}
 	in.Config.Defaults.Resources = map[string]lodiav1alpha1.Resources{"etcd": {Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("3Gi")}}}
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
 	for name, got := range map[string]egress.Network{"the builder": c.controlPlane.Parts.Network, "the builder's etcd": c.controlPlane.Datastore.Network, "the rehearsal": c.rehearsal.Network} {
@@ -200,13 +162,10 @@ func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 			t.Errorf("%s renders with the default resources %+v, want the file's %+v", name, got, in.Config.Defaults.Resources)
 		}
 	}
-	if c.rehearsal.Druid == nil || c.rehearsal.Druid != c.controlPlane.Datastore.Druid {
-		t.Errorf("the rehearsal reads the Etcd through %p and the builder renders it through %p, want one engine", c.rehearsal.Druid, c.controlPlane.Datastore.Druid)
-	}
 }
 
 func TestTheMetricsRunOnTheFilesLimitAndTheRevisionThatIsGranted(t *testing.T) {
-	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
+	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", OperatorNamespace: "lodia"}
 	in.Config.Fleet.MaxConcurrentRollouts = 2
 	revision, err := in.Revision()
 	if err != nil {
@@ -406,6 +365,7 @@ func TestAPassThatCannotBeginFailsWithTheErrorOfItsRecord(t *testing.T) {
 		"the rehearsal of a minor":   c.rehearsal,
 		"the rehearsal of a restore": c.backupRehearsal,
 		"the recovery of an etcd":    c.space,
+		"the members of an etcd":     c.members,
 		"the encryption keys":        c.encryption,
 	} {
 		if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "team-a", Name: "dev"}}); !errors.Is(err, unlisted) {
@@ -435,7 +395,7 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 				reader client.Reader
 			}
 			controllers := map[string]controller{
-				"the rehearsal of a restore": {c.backupRehearsal.Record, c.backupRehearsal.Client, c.backupRehearsal.Reader},
+				"the rehearsal of a restore": {record: c.backupRehearsal.Record, client: c.backupRehearsal.Client},
 				"the rehearsal of a minor":   {c.rehearsal.Record, c.rehearsal.Client, c.rehearsal.Reader},
 				"the builder":                {c.controlPlane.Record, c.controlPlane.Client, c.controlPlane.Reader},
 				"Tenant":                     {c.tenant.Record, c.tenant.Client, c.tenant.Reader},
@@ -443,6 +403,10 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 				"Health's nodes":             {c.nodes.Record, c.nodes.Client, c.nodes.Reader},
 				"the encryption keys":        {c.encryption.Record, c.encryption.Client, c.encryption.Reader},
 				"the recovery of an etcd":    {c.space.Record, c.space.Client, c.space.Reader},
+				"the members of an etcd":     {c.members.Record, c.members.Client, c.members.Reader},
+			}
+			if through == "reader" {
+				delete(controllers, "the rehearsal of a restore")
 			}
 			waits := map[string]bool{}
 			passes := map[string]context.Context{}
@@ -477,12 +441,8 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 	}
 }
 
-func TestTheSamplerTellsTheBuilderThroughOneStoreAndBeginsByARecordOfItsOwn(t *testing.T) {
-	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
-	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
-	if c.sampler.Latches == nil || c.sampler.Latches != c.controlPlane.Datastore.Latches {
-		t.Errorf("the sampler tells %p and the builder takes from %p, want one store", c.sampler.Latches, c.controlPlane.Datastore.Latches)
-	}
+func TestTheSamplerBeginsByARecordOfItsOwn(t *testing.T) {
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, Inputs{Config: DefaultConfig()})
 	if c.sampler.Record == nil || c.sampler.Record == c.controlPlane.Record {
 		t.Errorf("the sampler begins by the record %p and the builder by %p, want one of its own", c.sampler.Record, c.controlPlane.Record)
 	}
@@ -511,14 +471,14 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	}
 	secrets := secretsOf{}
 	for name, data := range map[string]map[string][]byte{
-		"dev-etcd-client": {corev1.TLSCertKey: certPEM, corev1.TLSPrivateKeyKey: keyPEM},
-		"dev-etcd-ca":     {lodiav1alpha1.CACertKey: caPEM},
+		"dev-etcd-client-1": {corev1.TLSCertKey: certPEM, corev1.TLSPrivateKeyKey: keyPEM},
+		"dev-etcd-ca-1":     {lodiav1alpha1.CACertKey: caPEM},
 	} {
 		key := client.ObjectKey{Namespace: "team-a", Name: name}
 		secrets[key] = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name, UID: types.UID("uid-" + name), ResourceVersion: "1"}, Data: data}
 	}
 	live := &liveSecrets{secrets: secrets}
-	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
+	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", OperatorNamespace: "lodia"}
 	c := controllersOf(t, managerOf{cache: cacheOf{secrets: secrets}, reader: live}, in)
 
 	if _, ok := c.health.Secrets.(*secretcache.Reader); !ok {
@@ -529,27 +489,23 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 			t.Errorf("%s reads Secrets through %T, want health's", name, got)
 		}
 	}
-	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
-	etcd.Spec.Etcd.ClientUrlTLS = &druidv1alpha1.TLSConfig{
-		TLSCASecretRef:     druidv1alpha1.SecretReference{SecretReference: corev1.SecretReference{Name: "dev-etcd-ca"}, DataKey: new(lodiav1alpha1.CACertKey)},
-		ClientTLSSecretRef: corev1.SecretReference{Name: "dev-etcd-client"},
-	}
-	store, err := c.controlPlane.Datastore.Druid.Get(t.Context(), fake.NewClientBuilder().WithScheme(Scheme()).WithObjects(etcd).Build(), &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
-		"the builder": c.controlPlane.Datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
-		"the recovery of an etcd": c.space.EtcdClient, "the encryption keys": c.encryption.EtcdClient,
+	set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
+	set.Spec.Template.Spec.Volumes = []corev1.Volume{{VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "dev-etcd-client-1"}}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-0", Namespace: "team-a"}, Status: corev1.PodStatus{PodIP: "10.0.0.1"}}
+	for name, dial := range map[string]func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error){
+		"the etcd sampler":        c.sampler.EtcdClient,
+		"the recovery of an etcd": c.space.EtcdClient,
+		"the encryption keys":     c.encryption.EtcdClient,
+		"the members of an etcd":  c.members.Etcd.Connect,
 	} {
-		dialled, err := dial(t.Context(), store)
+		dialled, err := dial(t.Context(), "dev", set, pod)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		_ = dialled.Close()
 	}
 	if got := live.reads.Load(); got != 2 {
-		t.Errorf("6 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
+		t.Errorf("4 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
 	}
 	for key := range secrets {
 		if err := c.health.Secrets.Get(t.Context(), key, &corev1.Secret{}); err != nil {

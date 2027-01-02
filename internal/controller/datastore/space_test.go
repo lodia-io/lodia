@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -30,15 +29,12 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/buildertest"
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
-	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	engine "go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
 )
@@ -76,9 +72,9 @@ func TestAFullEtcdIsNamedAndTheSpecStillRollsOut(t *testing.T) {
 			t.Fatalf("Ready is %+v, want it False with %q", ready, message)
 		}
 	}
-	const named = "Etcd dev-etcd is at its quota of 4Gi and takes only reads and deletes: Lodia frees what is no longer in use; " +
+	const named = "StatefulSet dev-etcd is at its quota of 4Gi and takes only reads and deletes: Lodia frees what is no longer in use; " +
 		"if this stays, make room or raise the quota: https://docs.lodia.io/runbooks/etcd-full/"
-	datastore.TellFull(r.Datastore.Latches, cp, true)
+	serve(t, cp.Namespace, cp.Name, etcdtest.Full())
 	reported(metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
 
 	generation := func() int64 {
@@ -100,111 +96,13 @@ func TestAFullEtcdIsNamedAndTheSpecStillRollsOut(t *testing.T) {
 		t.Error("an edit of the API server did not reach its Deployment while the etcd was full")
 	}
 
-	buildertest.SetQuorum(t, k8s, cp, false)
-	reported(metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "0 of 1 members ready")
-	buildertest.SetQuorum(t, k8s, cp, true)
+	serve(t, cp.Namespace, cp.Name, etcdtest.Full(), etcdtest.QuorumLost())
+	reported(metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "0 of 1 members serving")
+	serve(t, cp.Namespace, cp.Name, etcdtest.Full())
 	reported(metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
 
-	r = operatorAt(k8s, revision)
-	reported(metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
-	datastore.TellFull(r.Datastore.Latches, cp, false)
+	serve(t, cp.Namespace, cp.Name)
 	reported(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum")
-}
-
-func TestARestoredEtcdThatIsFullIsNamedAndTheRestoreGoesOnOnceItIsFreed(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{quota: 1 << 20, preload: func(t *testing.T, e *restoredEtcd) {
-		e.put(t, cleanedKeys...)
-		fillUp(t, e.Client, "/filler/")
-	}})
-	r.copied(t)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for the etcd of b to answer: "+rpctypes.ErrNoSpace.Error())
-	tellManager := func(full bool) {
-		t.Helper()
-		cp := r.controlPlane(t)
-		datastore.TellFull(managerLatches, cp, full)
-		datastore.Send(t.Context(), managerLatches, cp)
-	}
-	tellManager(true)
-	const named = "Etcd b-etcd is at its quota of 2Gi"
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
-	buildertest.SetQuorum(t, k8s, r.controlPlane(t), false)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "0 of 1 members ready")
-	buildertest.SetQuorum(t, k8s, r.controlPlane(t), true)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonSpaceExceeded, named)
-	deleted, err := r.etcd.Delete(t.Context(), "/filler/", clientv3.WithPrefix())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, compacted := r.etcd.Compact(t.Context(), deleted.Header.GetRevision(), clientv3.WithCompactPhysical())
-	_, defragmented := r.etcd.Defragment(t.Context(), r.etcd.Endpoints()[0])
-	_, disarmed := r.etcd.AlarmDisarm(t.Context(), &clientv3.AlarmMember{})
-	if err := errors.Join(compacted, defragmented, disarmed); err != nil {
-		t.Fatal(err)
-	}
-	tellManager(false)
-	r.cleanedUp(t)
-}
-
-func TestARestoreThatFailedSaysSoOverAFullEtcd(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{before: func(r *restore) {
-		if _, err := r.etcd.Delete(t.Context(), contract.BackupSealKey(r.backup.UID)); err != nil {
-			t.Fatal(err)
-		}
-	}})
-	r.copied(t)
-	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, "the restored etcd lacks")
-	o := operatorAt(k8s, revision)
-	datastore.TellFull(o.Datastore.Latches, r.controlPlane(t), true)
-	if _, err := decide(t, o, r.ns, restoredCP); err != nil {
-		t.Fatal(err)
-	}
-	if c := meta.FindStatusCondition(r.controlPlane(t).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRestoreFailed {
-		t.Errorf("over a full etcd DatastoreReady of a restore that failed is %+v, want %s", c, lodiav1alpha1.ReasonRestoreFailed)
-	}
-}
-
-func TestTheSamplerTellsOfAFullEtcdUntilAnAnswerSaysOtherwise(t *testing.T) {
-	t.Parallel()
-	member := testetcd.Start(t, testetcd.Config{QuotaBackendBytes: 1 << 20})
-	c := etcdClient(t, member.ClientURL)
-	fillUp(t, c, "/full/")
-	cp, etcd := sampledControlPlane("told", "uid-told")
-	r, _ := sampler(cp, etcd)
-	cutOff := &etcdserverpb.Member{Name: "cut-off", ClientURLs: []string{(&fakeMember{alarmed: true}).serve(t)}}
-	pass := func(endpoint, recorded string, full, sends bool, listed ...*etcdserverpb.Member) {
-		t.Helper()
-		cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionDatastoreReady, Reason: recorded}}
-		r.Cache, r.EtcdClient = fakeCache(cp, etcd), dialURL(endpoint)
-		if len(listed) > 0 {
-			r.EtcdClient = dialListed(endpoint, listed...)
-		}
-		sent, over := make(chan bool), make(chan struct{})
-		go func() {
-			select {
-			case <-datastore.Told(r.Latches):
-				sent <- true
-			case <-over:
-				sent <- false
-			}
-		}()
-		samplePass(t, r, client.ObjectKeyFromObject(cp))
-		close(over)
-		if got, woke := r.Latches.Full(cp), <-sent; got != full || woke != sends {
-			t.Errorf("under the condition %s a pass at %s told full: %t, and the builder: %t, want %t and %t", recorded, endpoint, got, woke, full, sends)
-		}
-	}
-	pass(member.ClientURL, lodiav1alpha1.ReasonReady, true, true)
-	pass(member.ClientURL, lodiav1alpha1.ReasonReady, true, true)
-	pass(member.ClientURL, lodiav1alpha1.ReasonSpaceExceeded, true, false)
-	pass(member.ClientURL, lodiav1alpha1.ReasonSpaceExceeded, true, false, cutOff)
-	if _, err := c.AlarmDisarm(t.Context(), &clientv3.AlarmMember{}); err != nil {
-		t.Fatal(err)
-	}
-	pass(member.ClientURL, lodiav1alpha1.ReasonSpaceExceeded, false, true)
-	pass(member.ClientURL, lodiav1alpha1.ReasonReady, false, false)
-	pass(member.ClientURL, lodiav1alpha1.ReasonReady, false, false, cutOff)
 }
 
 type fullEtcd struct {
@@ -217,32 +115,21 @@ type fullEtcd struct {
 
 func fullAt(t *testing.T, endpoint, name string) *fullEtcd {
 	t.Helper()
-	cp, etcd := sampledControlPlane(name, uuid.NewUUID())
-	etcd.Spec.Etcd.Quota = resource.NewQuantity(spaceQuota, resource.BinarySI)
-	etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), Prefix: "prod/full", SecretRef: &corev1.SecretReference{Name: name + "-etcd-backup"}}
-	etcd.Status.Conditions = []druidv1alpha1.Condition{druidtest.Ready(true, sampledAt, sampledAt)}
-	cache := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(cp, etcd).WithStatusSubresource(&druidv1alpha1.EtcdOpsTask{}).Build()
-	f := &fullEtcd{client: etcdClient(t, endpoint), cache: cache, clock: clocktesting.NewFakeClock(sampledAt), key: client.ObjectKeyFromObject(cp)}
+	cp, _ := sampledControlPlane(name, uuid.NewUUID())
+	f := &fullEtcd{client: etcdClient(t, endpoint), cache: fakeCache(cp), clock: clocktesting.NewFakeClock(sampledAt), key: client.ObjectKeyFromObject(cp)}
+	runsEtcd(t, f.cache, cp, spaceQuota)
 	f.starts(dialURL(endpoint))
 	f.reports(t, lodiav1alpha1.ReasonSpaceExceeded)
 	return f
 }
 
-func (f *fullEtcd) starts(dial func(context.Context, *etcddruid.Store) (*clientv3.Client, error)) {
-	management := interceptor.NewClient(f.cache, interceptor.Funcs{
-		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			return errors.Join(within(ctx, 0, time.Minute), c.Create(ctx, obj, opts...))
-		},
-		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			return errors.Join(within(ctx, 0, time.Minute), c.Delete(ctx, obj, opts...))
-		},
-	})
+func (f *fullEtcd) starts(dial etcdDial) {
 	live := interceptor.NewClient(f.cache, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			return errors.Join(within(ctx, 0, time.Minute), c.List(ctx, list, opts...))
 		},
 	})
-	f.r = &datastore.SpaceReconciler{Client: management, Reader: live, Druid: newDruid(), EtcdClient: dial, Clock: f.clock}
+	f.r = &datastore.SpaceReconciler{Client: f.cache, Reader: live, EtcdClient: dial, Clock: f.clock}
 }
 
 func (f *fullEtcd) edit(t *testing.T, change func(*lodiav1alpha1.ControlPlane)) {
@@ -318,7 +205,7 @@ func filledCluster(t *testing.T, name string) (*testetcd.Cluster, *fullEtcd) {
 	return cluster, f
 }
 
-func TestAnEtcdFullOfLiveObjectsKeepsItsAlarmAndIsLookedAtAgainWithoutASnapshot(t *testing.T) {
+func TestAnEtcdFullOfLiveObjectsKeepsItsAlarmAndIsLookedAtAgain(t *testing.T) {
 	t.Parallel()
 	cluster, f := filledCluster(t, "live")
 	for _, member := range cluster.Members {
@@ -335,8 +222,8 @@ func TestAnEtcdFullOfLiveObjectsKeepsItsAlarmAndIsLookedAtAgainWithoutASnapshot(
 			t.Fatal("a pass over live objects does not come back")
 		}
 	}
-	if got := f.tasks(t); !f.alarmed(t) || len(got) != 0 {
-		t.Errorf("after the passes the alarm stands: %t, and the EtcdOpsTasks are %v, want the alarm and none under it", f.alarmed(t), got)
+	if !f.alarmed(t) {
+		t.Error("the passes lifted the alarm")
 	}
 }
 
@@ -353,7 +240,7 @@ func TestAFullEtcdIsFreedWithoutAMemberThatIsDownAndAgainOnceItIsBack(t *testing
 		}
 	}
 	f.deleteAll(t)
-	down.Restart(testetcd.Config{QuotaBackendBytes: spaceQuota})
+	whileTheTenantWrites(t, f.client, func() { down.Restart(testetcd.Config{QuotaBackendBytes: spaceQuota}) })
 	alarm(t, etcdClient(t, down.ClientURL))
 	var small int64
 	testenv.Eventually(t, func() error {
@@ -366,6 +253,23 @@ func TestAFullEtcdIsFreedWithoutAMemberThatIsDownAndAgainOnceItIsBack(t *testing
 	if size := dbSize(t, f.client, cluster.Members[0].ClientURL); size < small {
 		t.Errorf("a member far from its quota went from %d to %d bytes, want no second defragmentation", small, size)
 	}
+}
+
+func whileTheTenantWrites(t *testing.T, c *clientv3.Client, do func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var writes sync.WaitGroup
+	writes.Go(func() {
+		for ctx.Err() == nil {
+			if _, err := c.Put(ctx, "/registry/leases/one", "held"); err != nil && ctx.Err() == nil {
+				t.Error(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	defer writes.Wait()
+	defer cancel()
+	do()
 }
 
 type listed struct {
@@ -387,9 +291,9 @@ func within(ctx context.Context, least, most time.Duration) error {
 
 func lasting(ctx context.Context) error { return within(ctx, 9*time.Minute, 10*time.Minute) }
 
-func dialListed(endpoint string, members ...*etcdserverpb.Member) func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-	return func(ctx context.Context, store *etcddruid.Store) (*clientv3.Client, error) {
-		c, err := dialURL(endpoint)(ctx, store)
+func dialListed(endpoint string, members ...*etcdserverpb.Member) etcdDial {
+	return func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
+		c, err := dialURL(endpoint)(ctx, cp, set, pod)
 		if err == nil {
 			c.Cluster = listed{members: members}
 		}
@@ -590,7 +494,7 @@ func TestNeitherALearnerThatIsDownNorAMemberThatLagsHoldsTheRecoveryBack(t *test
 	}
 }
 
-func TestAQuorumIsFreedWithoutAMemberThatIsCutOffAndSavedAfterIt(t *testing.T) {
+func TestAQuorumIsFreedWithoutAMemberThatIsCutOffAndFoundOpenAfterIt(t *testing.T) {
 	t.Parallel()
 	refuses := func(context.Context) error { return rpctypes.ErrGRPCTimeout }
 	for name, cutOff := range map[string]*fakeMember{
@@ -606,9 +510,10 @@ func TestAQuorumIsFreedWithoutAMemberThatIsCutOffAndSavedAfterIt(t *testing.T) {
 			away := cutOff.serve(t)
 			f.r.EtcdClient = dialListed(away, voter(away), voter(cluster.Members[0].ClientURL), voter(cluster.Members[1].ClientURL))
 			f.freed(t, "beside a member that "+name, cluster.Members...)
+			f.reports(t, lodiav1alpha1.ReasonReady)
 			f.pass(t)
-			if got := f.tasks(t); len(got) != 1 {
-				t.Errorf("once the quorum takes writes the EtcdOpsTasks are %v, want one", got)
+			if result := f.pass(t); result.RequeueAfter != 0 {
+				t.Errorf("once the quorum takes writes the recovery goes on: %+v", result)
 			}
 		})
 	}
@@ -630,7 +535,7 @@ func TestAMemberThatIsCutOffWhenItIsToCompactIsNotWaitedFor(t *testing.T) {
 			return err
 		})
 	})
-	dial := func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+	dial := func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
 		return clientv3.New(clientv3.Config{Endpoints: []string{first}, DialTimeout: 5 * time.Second, DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(
 			func(ctx context.Context, method string, request, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 				if strings.HasSuffix(method, "/Compact") {
@@ -672,8 +577,8 @@ func TestAPassWithoutAQuorumThatGoesOnEndsThere(t *testing.T) {
 					t.Error("a member that gave no status was asked to compact")
 				}
 			}
-			if defragmented, disarmed := last.did(); defragmented || disarmed || len(f.tasks(t)) != 0 {
-				t.Errorf("the only member that %s was defragmented: %t, the alarm lifted: %t, and the EtcdOpsTasks are %v, want none of them", name, defragmented, disarmed, f.tasks(t))
+			if defragmented, disarmed := last.did(); defragmented || disarmed {
+				t.Errorf("the only member that %s was defragmented: %t, and the alarm lifted: %t, want neither", name, defragmented, disarmed)
 			}
 		})
 	}
@@ -1159,7 +1064,7 @@ func TestAfterMemoryKilledAMemberAllThatIsInUseHasToFit(t *testing.T) {
 	}
 }
 
-func TestTheRestAndTheRecordOfAKillHoldForARestoredEtcdOnceItsMemberIsBack(t *testing.T) {
+func TestTheRestAndTheRecordOfAKillHoldOnceTheMemberIsBack(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
 		memory string
@@ -1175,14 +1080,11 @@ func TestTheRestAndTheRecordOfAKillHoldForARestoredEtcdOnceItsMemberIsBack(t *te
 				m.locked(func() { m.defrags++ })
 				return m.breakConnections()
 			}
-			f := fakes(t, "restored-"+name, m)
+			f := fakes(t, "back-"+name, m)
 			f.sized(t, "1Gi", row.memory)
-			f.edit(t, func(cp *lodiav1alpha1.ControlPlane) {
-				cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "nightly"}}
-			})
 			f.pass(t)
 			f.saysThatMemoryKilledIt(t, sampledAt)
-			f.reports(t, lodiav1alpha1.ReasonRestoring)
+			f.reports(t, lodiav1alpha1.ReasonQuorumLost)
 			f.pass(t)
 			f.reports(t, lodiav1alpha1.ReasonSpaceExceeded)
 			for _, look := range []struct {
@@ -1285,9 +1187,7 @@ func TestARaisedMemoryLimitCountsOnceAMemberHasIt(t *testing.T) {
 	m := &fakeMember{leader: 1, revision: 1, size: 1024 << 20, used: 700 << 20, objects: 1000, alarmed: true}
 	f := fakes(t, "limit", m)
 	f.sized(t, "1Gi", "2Gi")
-	f.druid(t, func(etcd *druidv1alpha1.Etcd) {
-		etcd.Spec.Etcd.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("4Gi")
-	})
+	f.takesClass(t, "1Gi", "4Gi")
 	for _, has := range []bool{false, true} {
 		if has {
 			f.rolls(t)
@@ -1358,7 +1258,7 @@ func TestAMemberThatIsKilledAfterTheRequestsStartsAgain(t *testing.T) {
 	fillUp(t, f.client, "/registry/events/")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	f.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+	f.r.EtcdClient = func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
 		return clientv3.New(clientv3.Config{Endpoints: []string{member.ClientURL}, DialTimeout: 5 * time.Second, DialOptions: []grpc.DialOption{grpc.WithChainStreamInterceptor(
 			func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, _ grpc.Streamer, _ ...grpc.CallOption) (grpc.ClientStream, error) {
 				member.Kill()
@@ -1377,8 +1277,8 @@ func TestAMemberThatIsKilledAfterTheRequestsStartsAgain(t *testing.T) {
 	}
 }
 
-func dialCutAfter(endpoint, step string, cut func()) func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-	return func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+func dialCutAfter(endpoint, step string, cut func()) etcdDial {
+	return func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
 		return clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second, DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(
 			func(ctx context.Context, method string, request, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 				err := invoke(ctx, method, request, reply, conn, opts...)
@@ -1449,12 +1349,19 @@ func TestOnlyAFullEtcdThatIsNamedAndNeitherPausedNorDeletedIsFreed(t *testing.T)
 			}
 		}},
 		"without-an-etcd": {again: true, change: func(t *testing.T, f *fullEtcd) {
-			if err := f.cache.DeleteAllOf(t.Context(), &druidv1alpha1.Etcd{}, client.InNamespace(f.key.Namespace)); err != nil {
+			if err := f.cache.DeleteAllOf(t.Context(), &appsv1.StatefulSet{}, client.InNamespace(f.key.Namespace)); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		"beside-the-etcd-of-a-predecessor": {again: true, change: func(t *testing.T, f *fullEtcd) {
-			f.druid(t, func(etcd *druidv1alpha1.Etcd) { etcd.OwnerReferences[0].UID = "a-predecessor" })
+			etcd := &appsv1.StatefulSet{}
+			if err := f.cache.Get(t.Context(), types.NamespacedName{Namespace: f.key.Namespace, Name: f.key.Name + "-etcd"}, etcd); err != nil {
+				t.Fatal(err)
+			}
+			etcd.OwnerReferences[0].UID = "a-predecessor"
+			if err := f.cache.Update(t.Context(), etcd); err != nil {
+				t.Fatal(err)
+			}
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1468,174 +1375,71 @@ func TestOnlyAFullEtcdThatIsNamedAndNeitherPausedNorDeletedIsFreed(t *testing.T)
 	}
 }
 
-func (f *fullEtcd) druid(t *testing.T, change func(*druidv1alpha1.Etcd)) {
+func (f *fullEtcd) takesClass(t *testing.T, quota, memory string) {
 	t.Helper()
-	etcd := &druidv1alpha1.Etcd{}
-	if err := f.cache.Get(t.Context(), types.NamespacedName{Namespace: f.key.Namespace, Name: f.key.Name + "-etcd"}, etcd); err != nil {
+	cp := &lodiav1alpha1.ControlPlane{}
+	if err := f.cache.Get(t.Context(), f.key, cp); err != nil {
 		t.Fatal(err)
 	}
-	change(etcd)
-	if err := f.cache.Update(t.Context(), etcd); err != nil {
+	bytes := resource.MustParse(quota)
+	class := etcdClass(bytes.Value(), corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)})
+	if _, err := etcdtest.Apply(t.Context(), f.cache, engine.Inputs{ControlPlane: cp, Class: class}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func (f *fullEtcd) sized(t *testing.T, quota, memory string) {
 	t.Helper()
-	f.druid(t, func(etcd *druidv1alpha1.Etcd) {
-		etcd.Spec.Etcd.Quota = new(resource.MustParse(quota))
-		etcd.Spec.Etcd.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}}
-	})
+	f.takesClass(t, quota, memory)
 	f.rolls(t)
 }
 
 func (f *fullEtcd) rolls(t *testing.T) {
 	t.Helper()
-	f.druid(t, func(etcd *druidv1alpha1.Etcd) {
-		if err := druidtest.RunMembers(t.Context(), f.cache, etcd, true); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
-func (f *fullEtcd) reportsReady(t *testing.T, quorate bool) {
-	t.Helper()
-	f.druid(t, func(etcd *druidv1alpha1.Etcd) {
-		etcd.Status.Conditions = []druidv1alpha1.Condition{druidtest.Ready(quorate, sampledAt, sampledAt)}
-	})
-}
-
-func (f *fullEtcd) tasks(t *testing.T) []string {
-	t.Helper()
-	list := &druidv1alpha1.EtcdOpsTaskList{}
-	if err := f.cache.List(t.Context(), list); err != nil {
+	if err := etcdtest.Serve(t.Context(), f.cache, f.key.Namespace, f.key.Name); err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, task := range list.Items {
-		if task.Spec.Config.OnDemandSnapshot == nil || task.Spec.Config.OnDemandSnapshot.Type != druidv1alpha1.OnDemandSnapshotTypeFull {
-			t.Errorf("EtcdOpsTask %s asks for %+v, want a full snapshot", task.Name, task.Spec.Config)
-		}
-		names = append(names, task.Name)
-	}
-	return names
 }
 
-func TestEachRecoveryIsFollowedByOneFullSnapshot(t *testing.T) {
+func TestARecoveryGoesOnUntilAPassFindsTheEtcdOpen(t *testing.T) {
 	t.Parallel()
-	f := alarmedAlone(t, "saved")
-	asked := func(want int, when string) string {
-		t.Helper()
-		if result := f.pass(t); result.RequeueAfter == 0 {
-			t.Fatalf("%s the pass does not come back", when)
-		}
-		got := f.tasks(t)
-		if len(got) != want {
-			t.Fatalf("%s the EtcdOpsTasks are %v, want %d", when, got, want)
-		}
-		return strings.Join(got, "")
-	}
-	finish := func(name string, state druidv1alpha1.TaskState) {
-		t.Helper()
-		f.clock.Step(10 * time.Second)
-		if err := druidtest.FinishSnapshot(t.Context(), f.cache, f.key.Namespace, name, state, f.clock.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	asked(0, "with the alarm just lifted")
-	alarm(t, f.client)
-	dial := f.r.EtcdClient
-	f.r.EtcdClient = func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
-		f.clock.Step(9 * time.Minute)
-		return dial(ctx, etcd)
-	}
-	asked(0, "found full once more, and freed for nine minutes")
-	f.r.EtcdClient = dial
-	f.reportsReady(t, false)
-	asked(0, "while etcd-druid takes no task")
-	if f.alarmed(t) {
-		t.Fatal("the recovery waits for etcd-druid")
-	}
-	f.reports(t, lodiav1alpha1.ReasonQuorumLost)
-	asked(0, "while the condition says another reason and etcd-druid takes no task")
-	f.reportsReady(t, true)
-	first := asked(1, "once etcd-druid takes a task")
-	asked(1, "while that task goes on")
-	finish(first, druidv1alpha1.TaskStateFailed)
-	f.clock.Step(9 * time.Second)
-	asked(1, "sooner after the failure than the asking took")
-	f.clock.Step(time.Second)
-	asked(0, "as long after the failure as the asking took")
-	if again := asked(1, "after a task that failed"); again != first {
-		t.Errorf("the next task is %s, want %s again", again, first)
-	}
-	f.reports(t, lodiav1alpha1.ReasonSpaceExceeded)
-	finish(first, druidv1alpha1.TaskStateSucceeded)
-	asked(1, "after a snapshot")
-	if err := f.cache.DeleteAllOf(t.Context(), &druidv1alpha1.EtcdOpsTask{}, client.InNamespace(f.key.Namespace)); err != nil {
-		t.Fatal(err)
-	}
-	asked(0, "after a snapshot whose task is gone")
-
-	alarm(t, f.client)
-	asked(0, "full again before the condition moved")
-	if second := asked(1, "after the second recovery"); second == first {
-		t.Errorf("the second recovery takes the task %s of the first for its own", second)
-	} else {
-		finish(second, druidv1alpha1.TaskStateSucceeded)
-	}
-	asked(1, "after the second snapshot")
-	f.reports(t, lodiav1alpha1.ReasonReady)
-	if result := f.pass(t); result.RequeueAfter != 0 {
-		t.Errorf("a pass with nothing left to do comes back after %s", result.RequeueAfter)
-	}
-}
-
-func TestANewProcessAsksForTheSnapshotThatThePredecessorMayNotHave(t *testing.T) {
-	t.Parallel()
-	f := alarmedAlone(t, "taken-over")
-	if _, err := f.client.AlarmDisarm(t.Context(), &clientv3.AlarmMember{}); err != nil {
-		t.Fatal(err)
-	}
-	answers := f.r.EtcdClient
-	f.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errors.New("no answer") }
-	f.pass(t)
-	if got := f.tasks(t); len(got) != 0 {
-		t.Errorf("a pass that got no answer asked for %v, want that left to one that finds the etcd open", got)
-	}
-	f.reports(t, lodiav1alpha1.ReasonQuorumLost)
-	f.r.EtcdClient = answers
-	f.pass(t)
-	if got := f.tasks(t); len(got) != 1 {
-		t.Errorf("after a first pass that got no answer under a condition that said full the EtcdOpsTasks are %v, want one", got)
-	}
-}
-
-func TestARecoveryWithoutUseForASnapshotAsksForNoneAndEnds(t *testing.T) {
-	t.Parallel()
-	for name, change := range map[string]func(*testing.T, *fullEtcd){
-		"without-its-store": func(t *testing.T, f *fullEtcd) {
-			f.pass(t)
-			f.druid(t, func(etcd *druidv1alpha1.Etcd) { etcd.Spec.Backup.Store = nil })
-		},
-		"restoring": func(t *testing.T, f *fullEtcd) {
-			f.edit(t, func(cp *lodiav1alpha1.ControlPlane) {
-				cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "a-1"}}
-			})
-		},
-	} {
+	for name, unanswered := range map[string]bool{"from-the-pass-that-lifts-the-alarm": false, "from-a-pass-without-an-answer": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := alarmedAlone(t, name)
-			change(t, f)
-			f.pass(t)
-			f.edit(t, func(cp *lodiav1alpha1.ControlPlane) { cp.Status.Restore.CompletionTime = metav1.NewTime(sampledAt) })
-			f.pass(t)
-			f.reports(t, lodiav1alpha1.ReasonReady)
-			result := f.pass(t)
-			if got := f.tasks(t); len(got) != 0 || f.alarmed(t) || result.RequeueAfter != 0 {
-				t.Errorf("the EtcdOpsTasks are %v, the alarm stands: %t, and the last pass returned %+v, want none of them", got, f.alarmed(t), result)
+			pass := func(again bool, when string) {
+				t.Helper()
+				if result := f.pass(t); result.RequeueAfter != 0 != again {
+					t.Fatalf("%s the pass returned %+v, want another pass: %t", when, result, again)
+				}
 			}
+			if dial := f.r.EtcdClient; unanswered {
+				f.r.EtcdClient = func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
+					return nil, errors.New("no answer")
+				}
+				pass(true, "without an answer")
+				f.r.EtcdClient = dial
+			} else {
+				pass(true, "with the alarm just lifted")
+				alarm(t, f.client)
+			}
+			f.reports(t, lodiav1alpha1.ReasonQuorumLost)
+			pass(true, "found full under a condition with another reason")
+			if f.alarmed(t) {
+				t.Fatal("once the condition had another reason the alarm stayed")
+			}
+			pass(true, "found open")
+			pass(false, "after the one that found it open")
+
+			alarm(t, f.client)
+			f.reports(t, lodiav1alpha1.ReasonSpaceExceeded)
+			pass(true, "found full a second time")
+			pass(true, "found open while the condition says full")
+			alarm(t, f.client)
+			pass(true, "full again before the condition moved")
+			f.reports(t, lodiav1alpha1.ReasonReady)
+			pass(true, "found open after the third time")
+			pass(false, "with nothing left to do")
 		})
 	}
 }

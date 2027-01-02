@@ -4,9 +4,14 @@
 package versions_test
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/mod/modfile"
 
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -188,6 +193,13 @@ func TestTheKonnectivityPinReplacesTheTagsOfKonnectivityAlone(t *testing.T) {
 	}
 }
 
+func TestTheImageOfEtcdIsThatOfItsVersion(t *testing.T) {
+	want := regexp.MustCompile("^" + regexp.QuoteMeta("gcr.io/etcd-development/etcd:"+versions.EtcdVersion) + "@sha256:[0-9a-f]{64}$")
+	if !want.MatchString(versions.EtcdImage) {
+		t.Errorf("EtcdImage is %s and EtcdVersion %s: move both, the image with the digest of that version's index", versions.EtcdImage, versions.EtcdVersion)
+	}
+}
+
 func TestKonnectivityReloadsFromTheReleaseThatHasTheFlag(t *testing.T) {
 	for tag, want := range map[string]bool{"v0.34.0": false, "v0.36.10": false, "v0.37.2": false, "v0.37.3": true, "v0.37.10": true, "v0.38.0": true} {
 		images := versions.Images{KonnectivityServer: "registry.example:5000/kas-network-proxy/proxy-server:" + tag}
@@ -195,4 +207,25 @@ func TestKonnectivityReloadsFromTheReleaseThatHasTheFlag(t *testing.T) {
 			t.Errorf("konnectivity-server %s reloads its certificate: %t, want %t", tag, got, want)
 		}
 	}
+}
+
+func TestLodiaEtcdReadsALogWithThePackagesOfTheEtcdThatItsTestsRun(t *testing.T) {
+	const server = "go.etcd.io/etcd/server/v3"
+	raw, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := modfile.Parse("go.mod", raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, require := range module.Require {
+		if require.Mod.Path == server {
+			if require.Mod.Version != versions.EtcdVersion {
+				t.Errorf("go.mod has %s %s and versions.EtcdVersion is %s: raise both", server, require.Mod.Version, versions.EtcdVersion)
+			}
+			return
+		}
+	}
+	t.Errorf("go.mod has no %s", server)
 }

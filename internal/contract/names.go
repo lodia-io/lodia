@@ -6,24 +6,23 @@
 package contract
 
 import (
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"k8s.io/apimachinery/pkg/types"
-
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// EtcdCertificateRole is a Secret of one generation of etcd certificates, which the builder writes, and names in the Etcd.
+// EtcdCertificateRole is a Secret of one generation of etcd certificates, which the builder writes, and names in the StatefulSet.
 type EtcdCertificateRole string
 
 const (
-	EtcdCARole            EtcdCertificateRole = "ca"
-	EtcdServerRole        EtcdCertificateRole = "server"
-	EtcdClientRole        EtcdCertificateRole = "client"
-	EtcdPeerRole          EtcdCertificateRole = "peer"
-	EtcdBackupRestoreRole EtcdCertificateRole = "backup-restore"
+	EtcdCARole     EtcdCertificateRole = "ca"
+	EtcdServerRole EtcdCertificateRole = "server"
+	EtcdClientRole EtcdCertificateRole = "client"
+	EtcdPeerRole   EtcdCertificateRole = "peer"
 )
 
 // ClientCAKeySecret is the client CA with its key, a kubernetes.io/tls Secret that the builder writes.
@@ -40,10 +39,8 @@ const (
 	BuilderFieldManager = "lodia/" + Builder
 )
 
-const etcdSuffix = "-etcd"
-
 func EtcdCertificateRoles() []EtcdCertificateRole {
-	return []EtcdCertificateRole{EtcdCARole, EtcdServerRole, EtcdClientRole, EtcdPeerRole, EtcdBackupRestoreRole}
+	return []EtcdCertificateRole{EtcdCARole, EtcdServerRole, EtcdClientRole, EtcdPeerRole}
 }
 
 func EtcdCertificateSecretName(controlPlane string, role EtcdCertificateRole, generation int) string {
@@ -66,21 +63,63 @@ func ParseEtcdCertificateSecretName(controlPlane, name string) (generation int, 
 	return 0, false
 }
 
-func EtcdName(controlPlane string) string { return controlPlane + etcdSuffix }
+func EtcdName(controlPlane string) string { return controlPlane + "-etcd" }
 
-func ControlPlaneOfEtcd(etcd string) (string, bool) { return strings.CutSuffix(etcd, etcdSuffix) }
+// EtcdClientServiceName is the Service of an etcd of one member.
+func EtcdClientServiceName(controlPlane string) string { return EtcdName(controlPlane) + "-client" }
+
+func EtcdPodName(controlPlane string, ordinal int) string {
+	return EtcdName(controlPlane) + "-" + strconv.Itoa(ordinal)
+}
+
+// EtcdClaimTemplate is the name of the volume in the members' pods, too.
+const EtcdClaimTemplate = "data"
+
+// EtcdClaimName is the name that the StatefulSet controller gives a member's claim
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/statefulset/stateful_set_utils.go#L124-L129).
+func EtcdClaimName(controlPlane string, ordinal int) string {
+	return EtcdClaimTemplate + "-" + EtcdPodName(controlPlane, ordinal)
+}
+
+// EtcdClaimOrdinal is the member that a claim of this name belongs to.
+func EtcdClaimOrdinal(controlPlane, claim string) (int, bool) {
+	ordinal, err := strconv.Atoi(strings.TrimPrefix(claim, EtcdClaimTemplate+"-"+EtcdName(controlPlane)+"-"))
+	return ordinal, err == nil && ordinal >= 0 && claim == EtcdClaimName(controlPlane, ordinal)
+}
+
+// EtcdMemberHost is the name of a member's pod under the etcd's headless Service.
+func EtcdMemberHost(namespace, controlPlane, pod string) string {
+	return pod + "." + ServiceHost(namespace, EtcdName(controlPlane))
+}
+
+func ServiceHost(namespace, service string) string { return service + "." + namespace + ".svc" }
+
+// EtcdCertificateNames has each name in every form that the DNS of a pod completes, since an API server dials the shortest.
+func EtcdCertificateNames(namespace, controlPlane string, role EtcdCertificateRole) ([]string, []net.IP) {
+	forms := func(host string) []string {
+		name := strings.TrimSuffix(host, ServiceHost(namespace, ""))
+		return []string{name, name + "." + namespace, host, host + ".cluster.local"}
+	}
+	members := forms(EtcdMemberHost(namespace, controlPlane, "*"))
+	switch role {
+	case EtcdServerRole:
+		client, headless := forms(ServiceHost(namespace, EtcdClientServiceName(controlPlane))), forms(ServiceHost(namespace, EtcdName(controlPlane)))
+		return slices.Concat(client, headless, members, []string{"localhost"}), []net.IP{net.IPv4(127, 0, 0, 1)}
+	case EtcdPeerRole:
+		return members, nil
+	default:
+		return nil, nil
+	}
+}
 
 // OperatorPods are the labels that the chart gives the operator's pods.
 func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }
-
-// BackupSealKey shows in a restored etcd whose data it holds (docs/decisions/backups-are-sealed.md).
-func BackupSealKey(backup types.UID) string { return "/lodia.io/backups/" + string(backup) }
 
 // RehearsalMarkKey holds the UID of the last Job that rehearses a restore of the ControlPlane's snapshots
 // (docs/decisions/rehearse-a-restore.md).
 const RehearsalMarkKey = "/lodia.io/rehearsal"
 
-// A rehearsal of a restore labels its Jobs and their pods so: their NetworkPolicy selects them by it, and the places count the Jobs
+// A rehearsal of a restore labels its Jobs and their pods so, and the places count the Jobs by it
 // (docs/decisions/rehearse-a-restore.md).
 const (
 	RehearsalLabel   = "lodia.io/rehearsal"
@@ -152,7 +191,7 @@ const (
 	ControllerManagerRetryPeriod   = 2 * time.Second
 )
 
-// These keys of the operator's defaults.resources name no container of a Deployment, but etcd and its backup-restore sidecar.
+// These keys of the operator's defaults.resources name no container of a Deployment, but etcd and what saves it.
 const (
 	EtcdResources          = "etcd"
 	BackupRestoreResources = "etcd-backup-restore"

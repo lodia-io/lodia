@@ -53,13 +53,7 @@ spec:
             - --operator-image={{ include "lodia.image" (dict "image" .Values.image "appVersion" .Chart.AppVersion) }}
             - --signer-image={{ include "lodia.image" (dict "image" .Values.signerImage "appVersion" .Chart.AppVersion) }}
             - --exec-image={{ include "lodia.image" (dict "image" .Values.execImage "appVersion" .Chart.AppVersion) }}
-            {{- if .Values.etcdDruid.enabled }}
-            - --etcd-druid-version={{ .Values.etcdDruid.image.tag }}
-            {{- else }}
-            - --etcd-druid-version={{ required "etcdDruidVersion must name the version etcd-druid runs while etcdDruid.enabled is false" .Values.etcdDruidVersion }}
-            {{- end }}
-            - --etcd-druid-namespace={{ include "lodia.etcdDruidNamespace" . }}
-            - --etcd-druid-deployment={{ include "lodia.etcdDruidDeployment" . }}
+            - --etcd-helper-image={{ include "lodia.image" (dict "image" .Values.etcdHelperImage "appVersion" .Chart.AppVersion) }}
             - --operator-namespace={{ .Release.Namespace }}
             - --config=/etc/lodia/config.yaml
             - --metrics-bind-address=:8443

@@ -60,7 +60,7 @@ Route Lodia's alerts in Alertmanager's own configuration.
 ## etcd's own metrics
 
 Lodia reports the size of every etcd, how much of it is in use, and whether it has a leader.
-For more, scrape the members yourself, and open their ports to Prometheus first:
+For more, scrape the pods of etcd yourself, and open their port 2381 to Prometheus first:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -71,9 +71,8 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/managed-by: etcd-druid
-      app.kubernetes.io/part-of: prod-eu-etcd
-      app.kubernetes.io/name: prod-eu-etcd
+      lodia.io/control-plane: prod-eu
+      app.kubernetes.io/name: etcd
   policyTypes: [Ingress]
   ingress:
   - from:
@@ -82,11 +81,8 @@ spec:
       podSelector:
         matchLabels: {app.kubernetes.io/name: prometheus}
     ports:
-    - port: 2379
-    - port: 8080
+    - port: 2381
 ```
 
-Think twice about it.
-Port 2379 asks for a client certificate, such as the one in the Secret `prod-eu-apiserver-etcd-client`.
-Whoever has it can read and change everything in the cluster.
-Port 8080 also lets its callers start snapshots.
+The port is named `metrics`, and the path is `/metrics`, by plain HTTP and without a certificate.
+Nobody can read or change the cluster's data through it.

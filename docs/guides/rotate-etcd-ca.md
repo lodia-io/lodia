@@ -34,9 +34,6 @@ Then [copy the CA keys](../operate/ca-keys.md) again.
 
 With three members, nobody: they restart one after another.
 
-A single etcd restarts twice, or three times if its old key was lost, and takes the API with it, each time for about 20 seconds.
-Lodia waits with each restart until the backups of that etcd work.
+A single etcd restarts twice, or three times if its old key was lost, and each time the API is down for a short while.
 
 If certificates of etcd were lost together with the key, three members may [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.
-
-A Prometheus of your own that [reads etcd](../operate/monitor.md#etcds-own-metrics) with a copy of the Secret `prod-eu-apiserver-etcd-client` is refused from then on: give it the new one.

@@ -530,7 +530,7 @@ func TestTheFirstCredentialIsForNobodyAndAnObjectFromBeforeItGetsAnotherAfterIt(
 			clock.SetTime(clock.Now().Add(time.Minute))
 			withoutEtcd()
 			if begun := len(uidsOn(secretOf(t, cp, c.secret))) > 0; begun != c.withoutEtcd {
-				t.Errorf("before the first Etcd a rotation has begun: %t, want %t", begun, c.withoutEtcd)
+				t.Errorf("before the first etcd a rotation has begun: %t, want %t", begun, c.withoutEtcd)
 			}
 			etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
 			reconcileOnce(t, r, cp)

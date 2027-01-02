@@ -3,7 +3,6 @@ paths:
   - "internal/rehearsal/**"
   - "internal/controller/datastore/cycle*.go"
   - "internal/controller/datastore/backup*.go"
-  - "internal/etcddruid/saved*.go"
 ---
 
 # The rehearsal of a restore

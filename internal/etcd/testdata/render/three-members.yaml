@@ -1,0 +1,243 @@
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  annotations:
+    lodia.io/datastore-class: fast
+    lodia.io/datastore-class-generation: "7"
+    lodia.io/datastore-class-uid: c1a55000-0000-4000-8000-000000000001
+    lodia.io/etcd-birth: '{"from":"empty"}'
+    lodia.io/etcd-members: "3"
+    lodia.io/operator-revision: v0.0.0-test+golden
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-etcd
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+  resourceVersion: "1"
+spec:
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: etcd
+      lodia.io/control-plane: dev
+  serviceName: dev-etcd
+  template:
+    metadata:
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: bin,own
+      labels:
+        app.kubernetes.io/name: etcd
+        lodia.io/control-plane: dev
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - /run/lodia/lodia-etcd
+        - start
+        - --control-plane=5e1f7c3a-0000-4000-8000-000000000001
+        - --pod=$(POD_UID)
+        - --word=/etc/lodia/word/start
+        - --own=/var/lib/lodia
+        - --page=:2381
+        - --members=https://dev-etcd-0.dev-etcd.team-a.svc:2379,https://dev-etcd-1.dev-etcd.team-a.svc:2379,https://dev-etcd-2.dev-etcd.team-a.svc:2379
+        - --
+        - /usr/local/bin/etcd
+        - --name=$(POD_NAME)
+        - --data-dir=/var/lib/etcd/data
+        - --listen-client-urls=https://0.0.0.0:2379
+        - --advertise-client-urls=https://$(POD_NAME).dev-etcd.team-a.svc:2379
+        - --listen-client-http-urls=https://127.0.0.1:2383
+        - --listen-peer-urls=https://0.0.0.0:2380
+        - --initial-advertise-peer-urls=https://$(POD_NAME).dev-etcd.team-a.svc:2380
+        - --listen-metrics-urls=http://127.0.0.1:2386
+        - --cert-file=/etc/lodia/server/tls.crt
+        - --key-file=/etc/lodia/server/tls.key
+        - --trusted-ca-file=/etc/lodia/ca/ca.crt
+        - --client-cert-auth=true
+        - --peer-cert-file=/etc/lodia/peer/tls.crt
+        - --peer-key-file=/etc/lodia/peer/tls.key
+        - --peer-trusted-ca-file=/etc/lodia/ca/ca.crt
+        - --peer-client-cert-auth=true
+        - --snapshot-count=1000
+        - --snapshot-catchup-entries=1000
+        - --feature-gates=InitialCorruptCheck=true
+        - --quota-backend-bytes=8589934592
+        env:
+        - name: GOMEMLIMIT
+          value: "12884901888"
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+        image: registry.example/etcd:test
+        livenessProbe:
+          failureThreshold: 8
+          httpGet:
+            path: /livez
+            port: 2381
+          periodSeconds: 10
+          timeoutSeconds: 15
+        name: etcd
+        ports:
+        - containerPort: 2379
+          name: client
+        - containerPort: 2380
+          name: peer
+        - containerPort: 2381
+          name: metrics
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /readyz
+            port: 2381
+          periodSeconds: 1
+          timeoutSeconds: 15
+        resources:
+          limits:
+            memory: 16Gi
+          requests:
+            cpu: 50m
+            memory: 2Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /var/lib/etcd
+          name: data
+        - mountPath: /var/lib/lodia
+          name: own
+        - mountPath: /run/lodia
+          name: bin
+          readOnly: true
+        - mountPath: /etc/lodia/word
+          name: word
+          readOnly: true
+        - mountPath: /etc/lodia/ca
+          name: ca
+          readOnly: true
+        - mountPath: /etc/lodia/server
+          name: server
+          readOnly: true
+        - mountPath: /etc/lodia/peer
+          name: peer
+          readOnly: true
+      enableServiceLinks: false
+      initContainers:
+      - args:
+        - install
+        - /run/lodia
+        env:
+        - name: GOMEMLIMIT
+          value: "120795948"
+        image: registry.example/lodia-etcd:test
+        name: install
+        resources:
+          limits:
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /run/lodia
+          name: bin
+      nodeSelector:
+        example.com/pool: etcd
+      priorityClassName: tenants
+      securityContext:
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 45
+      tolerations:
+      - effect: NoSchedule
+        key: example.com/etcd
+        operator: Exists
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: etcd
+            lodia.io/control-plane: dev
+        maxSkew: 1
+        minDomains: 3
+        nodeTaintsPolicy: Honor
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: etcd
+            lodia.io/control-plane: dev
+        maxSkew: 1
+        minDomains: 3
+        nodeTaintsPolicy: Honor
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+      volumes:
+      - emptyDir: {}
+        name: bin
+      - emptyDir: {}
+        name: own
+      - downwardAPI:
+          items:
+          - fieldRef:
+              fieldPath: metadata.annotations['lodia.io/etcd-start']
+            path: start
+        name: word
+      - name: ca
+        secret:
+          secretName: dev-etcd-ca-4
+      - name: server
+        secret:
+          secretName: dev-etcd-server-4
+      - name: peer
+        secret:
+          secretName: dev-etcd-peer-4
+  updateStrategy:
+    type: OnDelete
+  volumeClaimTemplates:
+  - metadata:
+      annotations:
+        lodia.io/datastore-class: fast
+      labels:
+        app.kubernetes.io/name: etcd
+        lodia.io/control-plane: dev
+        lodia.io/control-plane-uid: 5e1f7c3a-0000-4000-8000-000000000001
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 28Gi
+      storageClassName: ssd
+    status: {}
+status:
+  availableReplicas: 0
+  replicas: 0

@@ -33,7 +33,6 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/operator"
 )
 
@@ -77,8 +76,6 @@ var fieldWriters = map[string]string{
 	"maintenance":           "lodia/controlplane",
 	"memberRestore":         "lodia/controlplane",
 	"nodes":                 "lodia/health-nodes",
-	"restore":               "lodia/controlplane",
-	"snapshots":             "lodia/controlplane",
 	"target":                "lodia/controlplane",
 	"observedGeneration":    "lodia/controlplane",
 	"operatorRevision":      "lodia/controlplane",
@@ -101,13 +98,6 @@ func TestEveryStatusFieldHasOneWriter(t *testing.T) {
 	}
 	defer updates.Stop()
 	class, gateway, cp := gatewayTenant(ns.Name)
-	class.Spec.Backup = lodiav1alpha1.EtcdBackup{Store: lodiav1alpha1.BackupStore{
-		Provider: "S3", Bucket: "lodia-backups", Prefix: "writers", SecretRef: lodiav1alpha1.SecretReference{Name: "s3", Namespace: ns.Name},
-	}}
-	storeCredentials := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "s3", Namespace: ns.Name},
-		Data:       map[string][]byte{"accessKeyID": []byte("key"), "secretAccessKey": []byte("secret"), "region": []byte("eu-central-1")},
-	}
 	cp.Spec.Version = "v1.38.6"
 	lb := cp.DeepCopy()
 	lb.Name = "lb"
@@ -116,7 +106,7 @@ func TestEveryStatusFieldHasOneWriter(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "dev-backup", Namespace: ns.Name},
 		Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}},
 	}
-	for _, obj := range []client.Object{storeCredentials, class, gateway, cp, lb, backup} {
+	for _, obj := range []client.Object{class, gateway, cp, lb, backup} {
 		if err := k8s.Create(t.Context(), obj); err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +227,7 @@ func gatewayTenant(ns string) (*lodiav1alpha1.DatastoreClass, *gatewayv1.Gateway
 }
 
 func complete(cp *lodiav1alpha1.ControlPlane) bool {
-	if cp.Status.Datastore.DesiredReplicas == nil || cp.Status.Snapshots == (lodiav1alpha1.SnapshotLocation{}) || cp.Status.CertificatesNotAfter == nil || cp.Status.Target == nil || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
+	if cp.Status.Datastore.DesiredReplicas == nil || cp.Status.CertificatesNotAfter == nil || cp.Status.Target == nil || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
 		return false
 	}
 	for conditionType := range conditionWriters {
@@ -309,10 +299,6 @@ func start(t *testing.T) client.WithWatch {
 
 func serve(t *testing.T) (*rest.Config, client.WithWatch) {
 	t.Helper()
-	druid, err := druidtest.CRDs()
-	if err != nil {
-		t.Fatal(err)
-	}
 	gatewayAPI, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +306,6 @@ func serve(t *testing.T) (*rest.Config, client.WithWatch) {
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "api", "crds"), filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard")},
 		ErrorIfCRDPathMissing: true,
-		CRDs:                  druid,
 		UseExistingCluster:    new(false),
 	}
 	cfg, err := env.Start()
@@ -349,7 +334,7 @@ func run(t *testing.T, cfg *rest.Config) func() {
 	}
 	settings := operator.DefaultConfig()
 	settings.Health.Period = metav1.Duration{Duration: time.Second}
-	if _, err := operator.Setup(mgr, operator.Inputs{Config: settings, Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", ExecImage: "registry.example/lodia-exec:test", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "etcd-druid", EtcdDruidDeployment: "etcd-druid", OperatorNamespace: "lodia-system", Served: operator.Served{GatewayAPI: true}}); err != nil {
+	if _, err := operator.Setup(mgr, operator.Inputs{Config: settings, Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", ExecImage: "registry.example/lodia-exec:test", EtcdHelperImage: "registry.example/lodia-etcd:test", OperatorNamespace: "lodia-system", Served: operator.Served{GatewayAPI: true}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

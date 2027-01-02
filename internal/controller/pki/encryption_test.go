@@ -706,7 +706,7 @@ func TestALostFileOfEncryptionKeysIsMadeAnewOnlyWhereThereIsNoEtcd(t *testing.T)
 				attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp)})
 			}
 			if secretsOf(t, cp)[encryptionConfig] != nil {
-				t.Fatal("a file of encryption keys was made beside an Etcd")
+				t.Fatal("a file of encryption keys was made beside an etcd")
 			}
 			if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(c.Message, encryptionConfig) {
 				t.Errorf("CertificatesReady is %s %s: %q, want False %s naming %s", c.Status, c.Reason, c.Message, lodiav1alpha1.ReasonKeyMissing, encryptionConfig)
@@ -714,7 +714,7 @@ func TestALostFileOfEncryptionKeysIsMadeAnewOnlyWhereThereIsNoEtcd(t *testing.T)
 
 			attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
 			if made := secretsOf(t, cp)[encryptionConfig] != nil; made == c.backupGone {
-				t.Errorf("without an Etcd a file of encryption keys was made: %t, want %t", made, !c.backupGone)
+				t.Errorf("without an etcd a file of encryption keys was made: %t, want %t", made, !c.backupGone)
 			}
 		})
 	}

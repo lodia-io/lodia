@@ -27,6 +27,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
@@ -160,7 +161,7 @@ func TestTheEndpointsCertificatesWaitForTheLoadBalancers(t *testing.T) {
 
 func hasRun(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-dev-etcd-0", Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}}}
+	volume := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdClaimName(cp.Name, 0), Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}}}
 	volume.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
 	volume.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}
 	if err := k8s.Create(t.Context(), volume); err != nil {

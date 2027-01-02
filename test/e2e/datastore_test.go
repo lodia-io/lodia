@@ -9,12 +9,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -22,15 +22,18 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcdpage"
+	"go.lodia.io/lodia/internal/versions"
 )
 
 const (
@@ -39,8 +42,12 @@ const (
 )
 
 func TestDatastoreOnKind(t *testing.T) {
-	var k8s client.Client
-	f := features.New("the builder with etcd-druid").
+	var (
+		k8s     client.WithWatch
+		first   *corev1.Pod
+		records etcd.Records
+	)
+	f := features.New("the etcd of a tenant of one member").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenant}})
@@ -59,40 +66,43 @@ func TestDatastoreOnKind(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("DatastoreReady=True with the member running on generation 1 of the etcd certificates", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("DatastoreReady=True: the one member began its cluster by the word empty and serves it on generation 1 of the etcd certificates, without a token and under one NetworkPolicy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 2*time.Minute, "generation 1 of the etcd certificates is issued", func(ctx context.Context) error {
 				return issued(ctx, k8s, 1)
 			})
 			until(ctx, t, 5*time.Minute, "DatastoreReady=True for generation 1", func(ctx context.Context) error {
 				return conditionIs(ctx, k8s, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 			})
-			pod := &corev1.Pod{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd-0"}, pod); err != nil {
+			var set *appsv1.StatefulSet
+			set, first, records = memberOn(ctx, t, k8s, 1)
+			birth, err := etcd.BirthOf(set)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if err := running(pod); err != nil {
-				t.Fatal(err)
+			minor, _ := versions.Minor(versions.EtcdVersion)
+			if formed := records.Formed; birth == nil || birth.From != etcdpage.FromEmpty || formed.From != etcdpage.FromEmpty || *records.Born != formed.Cluster || formed.Minor != minor {
+				t.Errorf("StatefulSet %s was created to begin from %+v and has born %s and the cluster %+v on record, want a first cluster from empty on etcd %s", set.Name, birth, *records.Born, formed, minor)
 			}
-			if err := mountsGeneration(pod, 1); err != nil {
-				t.Fatal(err)
+			if started := records.Says.Started; started == nil || started.Cluster != records.Formed.Cluster || started.From != etcdpage.FromEmpty || started.Member != first.Name || started.Word == "" {
+				t.Errorf("the start on record is %+v, want that of the cluster %s in pod %s by a word", started, records.Formed.Cluster, first.Name)
 			}
-			t.Logf("pod %s is %s and mounts %s", pod.Name, pod.Status.Phase, strings.Join(secretVolumes(pod), ", "))
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, &networkingv1.NetworkPolicy{}); err != nil {
-				t.Fatalf("the etcd's NetworkPolicy: %v", err)
+			expectEtcdVersion(ctx, t, cfg, k8s)
+			if quota := etcd.Quota(set); quota == nil || quota.String() != "4Gi" {
+				t.Errorf("etcd's quota is %v, want 4Gi", quota)
 			}
-			etcd := &druidv1alpha1.Etcd{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, etcd); err != nil {
-				t.Fatal(err)
+			if slices.ContainsFunc(first.Spec.Volumes, func(v corev1.Volume) bool {
+				return v.Projected != nil && slices.ContainsFunc(v.Projected.Sources, func(s corev1.VolumeProjection) bool { return s.ServiceAccountToken != nil })
+			}) {
+				t.Errorf("pod %s has a token of its ServiceAccount", first.Name)
 			}
-			if quota := etcd.Spec.Etcd.Quota; quota == nil || quota.String() != "4Gi" {
-				t.Fatalf("the Etcd's spec.etcd.quota is %v, want 4Gi", quota)
+			if policies := policiesOf(ctx, t, k8s, first); !slices.Equal(policies, []string{set.Name}) {
+				t.Errorf("the NetworkPolicies of pod %s are %v, want %s alone", first.Name, policies, set.Name)
 			}
-			logEtcd(ctx, t, k8s)
 			return ctx
 		}).
-		Assess("a member Secret deleted, generation 2 is issued under the same CA and the member rolls onto it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			first := &corev1.Secret{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: contract.EtcdCertificateSecretName(controlPlane, contract.EtcdCARole, 1)}, first); err != nil {
+		Assess("a member Secret deleted, generation 2 is issued under the same CA, and the members' controller moves the member onto it by a new pod, which serves the same cluster", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			ca := &corev1.Secret{}
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: contract.EtcdCertificateSecretName(controlPlane, contract.EtcdCARole, 1)}, ca); err != nil {
 				t.Fatal(err)
 			}
 			member := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: contract.EtcdCertificateSecretName(controlPlane, contract.EtcdClientRole, 1)}}
@@ -107,53 +117,26 @@ func TestDatastoreOnKind(t *testing.T) {
 			if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: contract.EtcdCertificateSecretName(controlPlane, contract.EtcdCARole, 2)}, second); err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(first.Data[lodiav1alpha1.CACertKey], second.Data[lodiav1alpha1.CACertKey]) {
+			if !bytes.Equal(ca.Data[lodiav1alpha1.CACertKey], second.Data[lodiav1alpha1.CACertKey]) {
 				t.Fatalf("generation 2 is not under the CA of generation 1")
 			}
 			t.Logf("generation 2 is under the CA of generation 1")
-			until(ctx, t, 2*time.Minute, "the Etcd names generation 2 in clientUrlTls, peerUrlTls and backup.tls", func(ctx context.Context) error {
-				etcd := &druidv1alpha1.Etcd{}
-				if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, etcd); err != nil {
-					return err
-				}
-				for _, ref := range []string{
-					etcd.Spec.Etcd.ClientUrlTLS.TLSCASecretRef.Name, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name, etcd.Spec.Etcd.ClientUrlTLS.ClientTLSSecretRef.Name,
-					etcd.Spec.Etcd.PeerUrlTLS.TLSCASecretRef.Name, etcd.Spec.Etcd.PeerUrlTLS.ServerTLSSecretRef.Name,
-					etcd.Spec.Backup.TLS.TLSCASecretRef.Name, etcd.Spec.Backup.TLS.ServerTLSSecretRef.Name, etcd.Spec.Backup.TLS.ClientTLSSecretRef.Name,
-				} {
-					if !strings.HasSuffix(ref, "-2") {
-						return fmt.Errorf("%s is not of generation 2", ref)
-					}
-				}
-				return nil
-			})
-			until(ctx, t, 2*time.Minute, "DatastoreReady reports the single member's roll as a quorum lost", func(ctx context.Context) error {
-				return conditionIs(ctx, k8s, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost)
-			})
-			until(ctx, t, 5*time.Minute, "the member runs with generation 2 mounted", func(ctx context.Context) error {
-				pod := &corev1.Pod{}
-				if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd-0"}, pod); err != nil {
-					return err
-				}
-				if err := mountsGeneration(pod, 2); err != nil {
-					return err
-				}
-				return running(pod)
-			})
+			set, newer, after := memberOn(ctx, t, k8s, 2)
 			until(ctx, t, 3*time.Minute, "DatastoreReady=True for generation 2", func(ctx context.Context) error {
-				etcd := &druidv1alpha1.Etcd{}
-				if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, etcd); err != nil {
-					return err
-				}
-				if ptr.Deref(etcd.Status.ObservedGeneration, 0) != etcd.Generation {
-					return fmt.Errorf("etcd-druid observed generation %d of %d", ptr.Deref(etcd.Status.ObservedGeneration, 0), etcd.Generation)
-				}
 				return conditionIs(ctx, k8s, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 			})
-			logEtcd(ctx, t, k8s)
+			if set.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
+				t.Errorf("StatefulSet %s has the update strategy %s, so its controller and not the members' one replaces a pod", set.Name, set.Spec.UpdateStrategy.Type)
+			}
+			if *after.Born != *records.Born || !reflect.DeepEqual(after.Formed, records.Formed) {
+				t.Errorf("the roll moved the record from %s with %+v to %s with %+v", *records.Born, records.Formed, *after.Born, after.Formed)
+			}
+			if newer.UID == first.UID {
+				t.Errorf("pod %s is still the one of generation 1", newer.Name)
+			}
 			return ctx
 		}).
-		Assess("deleting the ControlPlane whose etcd is down waits for no API server, and removes the Etcd, the member's claim and the etcd's NetworkPolicies", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("deleting the ControlPlane whose etcd is down waits for no API server, and removes etcd's StatefulSet, the member's claim and etcd's NetworkPolicy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: controlPlane, Namespace: tenant}}
 			until(ctx, t, 5*time.Minute, "the API server runs", func(ctx context.Context) error {
 				pods, err := listAPIServerPods(ctx, k8s, client.ObjectKeyFromObject(cp))
@@ -165,18 +148,18 @@ func TestDatastoreOnKind(t *testing.T) {
 				}
 				return running(&pods[0])
 			})
-			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: controlPlane + "-etcd"}}
-			if err := k8s.Patch(ctx, sts, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":0}}`))); err != nil {
+			set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: contract.EtcdName(controlPlane)}}
+			if err := k8s.Patch(ctx, set, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":0}}`))); err != nil {
 				t.Fatal(err)
 			}
 			until(ctx, t, 2*time.Minute, "DatastoreReady=False without a member", func(ctx context.Context) error {
-				if err := k8s.Get(ctx, client.ObjectKeyFromObject(cp), cp); err != nil {
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(set), set); err != nil {
 					return err
 				}
-				if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionFalse {
-					return fmt.Errorf("DatastoreReady is %+v", c)
+				if set.Status.ReadyReplicas != 0 {
+					return fmt.Errorf("StatefulSet %s still counts %d members ready", set.Name, set.Status.ReadyReplicas)
 				}
-				return nil
+				return conditionIs(ctx, k8s, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost)
 			})
 			if err := deleteControlPlane(ctx, k8s, client.ObjectKeyFromObject(cp)); err != nil {
 				t.Fatal(err)
@@ -191,17 +174,15 @@ func TestDatastoreOnKind(t *testing.T) {
 			if len(left) != 1 || containerStateOf(&left[0]).Running == nil {
 				t.Errorf("%d API server pods are left once the ControlPlane is gone, want the one whose kube-apiserver still runs", len(left))
 			}
-			if err := gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, &druidv1alpha1.Etcd{})); err != nil {
-				t.Errorf("the Etcd: %v", err)
+			if err := gone(k8s.Get(ctx, client.ObjectKeyFromObject(set), &appsv1.StatefulSet{})); err != nil {
+				t.Errorf("StatefulSet %s: %v", set.Name, err)
 			}
 			until(ctx, t, 2*time.Minute, "the member's claim is gone", func(ctx context.Context) error {
-				return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd-" + controlPlane + "-etcd-0"}, &corev1.PersistentVolumeClaim{}))
+				return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: contract.EtcdClaimName(controlPlane, 0)}, &corev1.PersistentVolumeClaim{}))
 			})
-			for _, policy := range []string{controlPlane + "-etcd", controlPlane + "-etcd-compaction", controlPlane + "-etcd-copy", controlPlane + "-etcd-rehearsal"} {
-				until(ctx, t, 2*time.Minute, "the garbage collector deleted NetworkPolicy "+policy, func(ctx context.Context) error {
-					return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: policy}, &networkingv1.NetworkPolicy{}))
-				})
-			}
+			until(ctx, t, 2*time.Minute, "the garbage collector deleted NetworkPolicy "+set.Name, func(ctx context.Context) error {
+				return gone(k8s.Get(ctx, client.ObjectKeyFromObject(set), &networkingv1.NetworkPolicy{}))
+			})
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -311,14 +292,70 @@ func secretVolumes(pod *corev1.Pod) []string {
 	return slices.Compact(names)
 }
 
-func mountsGeneration(pod *corev1.Pod, generation int) error {
-	mounted := secretVolumes(pod)
-	for _, certificate := range contract.EtcdCertificateRoles() {
-		if name := contract.EtcdCertificateSecretName(controlPlane, certificate, generation); !slices.Contains(mounted, name) {
-			return fmt.Errorf("pod %s does not mount %s; it mounts %s", pod.Name, name, strings.Join(mounted, ", "))
+func expectEtcdVersion(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client) {
+	t.Helper()
+	c, hangUp := dialEtcd(ctx, t, cfg, k8s, client.ObjectKey{Namespace: tenant, Name: controlPlane})
+	defer hangUp()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	said, err := c.Status(ctx, c.Endpoints()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the member's etcd is v%s", said.Version)
+	if "v"+said.Version != versions.EtcdVersion {
+		t.Errorf("the member's etcd is v%s and versions.EtcdVersion %s: give versions.EtcdImage the digest of that version's index", said.Version, versions.EtcdVersion)
+	}
+}
+
+func memberOn(ctx context.Context, t *testing.T, k8s client.Client, generation int) (*appsv1.StatefulSet, *corev1.Pod, etcd.Records) {
+	t.Helper()
+	set, pod := &appsv1.StatefulSet{}, &corev1.Pod{}
+	var records etcd.Records
+	until(ctx, t, 5*time.Minute, fmt.Sprintf("the member serves the cluster on record with generation %d of the certificates, and holds no word any more", generation), func(ctx context.Context) error {
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: contract.EtcdName(controlPlane)}, set); err != nil {
+			return err
+		}
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: contract.EtcdPodName(controlPlane, 0)}, pod); err != nil {
+			return err
+		}
+		var err error
+		if records, err = etcdAtRest(set, 1); err != nil {
+			return err
+		}
+		word, given := pod.Annotations[lodiav1alpha1.EtcdStartAnnotation]
+		switch mounted := secretVolumes(pod); {
+		case etcd.CertificateGeneration(controlPlane, set) != generation || !slices.Equal(mounted, etcd.Secrets(set)):
+			return fmt.Errorf("pod %s mounts %s, and the template names %s", pod.Name, strings.Join(mounted, ", "), strings.Join(etcd.Secrets(set), ", "))
+		case pod.Labels[appsv1.ControllerRevisionHashLabelKey] != set.Status.UpdateRevision:
+			return fmt.Errorf("pod %s is of the revision %s, and the newest is %s", pod.Name, pod.Labels[appsv1.ControllerRevisionHashLabelKey], set.Status.UpdateRevision)
+		case given:
+			return fmt.Errorf("pod %s still holds the word %s", pod.Name, word)
+		}
+		return running(pod)
+	})
+	t.Logf("pod %s is %s and mounts %s; StatefulSet %s has the cluster %s of etcd %s from %s on record, with the voters %+v",
+		pod.Name, pod.Status.Phase, strings.Join(secretVolumes(pod), ", "), set.Name, records.Formed.Cluster, records.Formed.Minor, records.Formed.From, records.Formed.Voters)
+	return set, pod, records
+}
+
+func policiesOf(ctx context.Context, t *testing.T, k8s client.Client, pod *corev1.Pod) []string {
+	t.Helper()
+	policies := &networkingv1.NetworkPolicyList{}
+	if err := k8s.List(ctx, policies, client.InNamespace(pod.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range policies.Items {
+		selects, err := metav1.LabelSelectorAsSelector(&p.Spec.PodSelector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if selects.Matches(labels.Set(pod.Labels)) {
+			names = append(names, p.Name)
 		}
 	}
-	return nil
+	return names
 }
 
 func gone(err error) error {
@@ -330,19 +367,4 @@ func gone(err error) error {
 	default:
 		return err
 	}
-}
-
-func logEtcd(ctx context.Context, t *testing.T, k8s client.Client) {
-	t.Helper()
-	etcd := &druidv1alpha1.Etcd{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, etcd); err != nil {
-		t.Fatal(err)
-	}
-	var members []string
-	for _, member := range etcd.Status.Members {
-		members = append(members, fmt.Sprintf("%s %s %s", member.Name, ptr.Deref(member.Role, ""), member.Status))
-	}
-	t.Logf("Etcd %s generation %d: observedGeneration %d, ready %t, %d of %d replicas ready, members [%s], server certificate %s",
-		etcd.Name, etcd.Generation, ptr.Deref(etcd.Status.ObservedGeneration, 0), ptr.Deref(etcd.Status.Ready, false),
-		etcd.Status.ReadyReplicas, etcd.Spec.Replicas, strings.Join(members, "; "), etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
 }

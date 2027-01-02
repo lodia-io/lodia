@@ -43,7 +43,7 @@ const (
 	// partTimeout is for each part, so that one that hangs leaves the others their time, and the status its write.
 	partTimeout = 40 * time.Second
 	// pkiTimeout is for a run of PKI instead.
-	// A generation of etcd's certificates counts only once all five of its Secrets are written, and a webhook that hangs takes ten seconds of each write by default.
+	// A generation of etcd's certificates counts only once each of its Secrets is written, and a webhook that hangs takes ten seconds of each write by default.
 	pkiTimeout = time.Minute
 )
 
@@ -75,14 +75,12 @@ type tenant struct {
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations,verbs=get;list;watch
 // +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations/status,verbs=patch
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get,resourceNames=credentialrotations.lodia.io
 // +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks;etcdcopybackupstasks,verbs=get;list;watch;create;delete
-// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;patch;delete
 // No code deletes a Deployment: OwnerReferencesPermissionEnforcement asks for the right when an ownerless one is adopted
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/plugin/pkg/admission/gc/gc_admission.go#L103-L118).
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
@@ -91,17 +89,13 @@ type tenant struct {
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
-// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=list
-// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=tlsroutes,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=list;watch
 // +kubebuilder:rbac:groups=gateway.envoyproxy.io,resources=backendtrafficpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
-// The chart writes the get on etcd-druid's Deployment as a Role in its namespace, which no marker can name.
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Decider.Client, r.Decider.Reader = r.Client, r.Reader
@@ -147,7 +141,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 // It writes none where a read of the cache fails, a pause or a deletion has come or gone, or the object is gone by then or let go.
 func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
 	t := r.tenant(record)
-	record, seen, err := r.look(ctx, record, t)
+	record, seen, err := r.look(ctx, record)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -158,11 +152,11 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 			untold = r.PKI.Wait(ctx, record)
 		})
 	}
-	d, err := r.Decider.Decide(ctx, record, seen.rollouts, seen.lay)
+	d, err := r.Decider.Decide(ctx, record, seen.rollouts)
 	ends := d == nil
 	if !ends && (paused || d.Moves(record)) {
 		read := record
-		record, d, err = r.Decider.Write(ctx, read, seen.rollouts, seen.lay, nil)
+		record, d, err = r.Decider.Write(ctx, read, seen.rollouts, func(*lodiav1alpha1.ControlPlane) {}, nil)
 		// What moves by the look may have to wait after all, as for a slot that another tenant has taken since: that holds up no part.
 		ends = d == nil || paused || d.Moves(read)
 	}
@@ -183,21 +177,14 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 
 // seen is what a pass finds before its first decision, and empty for a tenant that is paused or deleted, where nothing is looked at.
 type seen struct {
-	told     *lodiav1alpha1.MemberRestoreStatus
 	etcd     *datastore.Look
 	rollouts map[string]workloads.Rollout
 	issuers  pki.Issuers
 	secrets  []metav1.PartialObjectMetadata
 }
 
-func (s *seen) lay(next *lodiav1alpha1.ControlPlane) {
-	if s.told != nil {
-		next.Status.MemberRestore = *s.told
-	}
-}
-
 // look returns the copy that the pass goes on with: the datastore's finalizer stands before anything is created.
-func (r *Reconciler) look(ctx context.Context, record *lodiav1alpha1.ControlPlane, t *tenant) (*lodiav1alpha1.ControlPlane, *seen, error) {
+func (r *Reconciler) look(ctx context.Context, record *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, *seen, error) {
 	ctx, cancel := context.WithTimeout(ctx, partTimeout)
 	defer cancel()
 	record, err := r.Datastore.Hold(ctx, record)
@@ -207,8 +194,8 @@ func (r *Reconciler) look(ctx context.Context, record *lodiav1alpha1.ControlPlan
 	if ptr.Deref(record.Spec.Paused, false) || !record.DeletionTimestamp.IsZero() {
 		return record, &seen{}, nil
 	}
-	out := &seen{told: new(r.Datastore.Latches.Record(record))}
-	if out.etcd, err = r.Datastore.Look(ctx, record, &t.datastore); err != nil {
+	out := &seen{}
+	if out.etcd, err = r.Datastore.Look(ctx, record); err != nil {
 		return nil, nil, err
 	}
 	rollouts, err := r.Parts.Rollouts(ctx, record)
@@ -285,7 +272,7 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	within(ctx, partTimeout, func(ctx context.Context) {
 		out.exposed = r.Parts.Expose(ctx, record, out.writes, &t.workloads)
 	})
-	before := pki.Seen{Secrets: seen.secrets, NoEtcdYet: !seen.etcd.HadEtcd(record), Etcd: r.Datastore.Members(record, seen.etcd), Issuers: seen.issuers}
+	before := pki.Seen{Secrets: seen.secrets, NoEtcdYet: !seen.etcd.HadEtcd(record), Etcd: seen.etcd.Members(record), Issuers: seen.issuers}
 	for _, rollout := range seen.rollouts {
 		if rollout.RestartTime.After(before.TemplateTime) {
 			before.TemplateTime = rollout.RestartTime
@@ -357,16 +344,15 @@ func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	r.written.Forget(key)
 	ctx, cancel := context.WithTimeout(ctx, partTimeout)
 	defer cancel()
-	copied, err := r.Datastore.KeptCopy(ctx, r.Client, key)
 	docs, unlisted := r.Parts.Documents(ctx, key)
 	untold, unheard := r.PKI.Untold(ctx, key)
-	unread := errors.Join(err, unlisted, unheard)
-	if copied == nil && len(docs) == 0 && len(untold) == 0 {
+	unread := errors.Join(unlisted, unheard)
+	if len(docs) == 0 && len(untold) == 0 {
 		return unread
 	}
 	// Live: the cache can lack a ControlPlane that was made again, whose event brings another pass.
 	if err := r.Reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{}); !apierrors.IsNotFound(err) {
 		return errors.Join(unread, err)
 	}
-	return errors.Join(unread, r.Datastore.ReleaseCopy(ctx, copied), r.Parts.Unpublish(ctx, docs), r.PKI.Tell(ctx, key, untold))
+	return errors.Join(unread, r.Parts.Unpublish(ctx, docs), r.PKI.Tell(ctx, key, untold))
 }

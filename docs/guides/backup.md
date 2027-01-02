@@ -4,7 +4,7 @@ description: "Take a sealed etcd backup of one hosted Kubernetes cluster with a 
 
 # Back up a cluster
 
-With a [bucket](../install/backups.md), Lodia saves every cluster by itself, [proves once a day that it restores](../concepts/rehearsed-restores.md), and an etcd that loses its disk [comes back from there](../concepts/etcd.md#when-a-member-is-lost).
+With a [bucket](../install/backups.md), Lodia saves every cluster by itself and [proves once a day that it restores](../concepts/rehearsed-restores.md).
 A `Backup` is something else: a sealed copy of a moment you choose, from which [a new cluster can start](replace.md).
 Lodia takes one before every minor upgrade.
 
@@ -48,7 +48,7 @@ kubectl -n team-a delete backup prod-eu-before-migration
 
 To keep the copy, annotate it with `lodia.io/keep-snapshots=true` first, and save the Secret `<backup>.encryption-config`, which goes with the `Backup`.
 Lodia starts no cluster from such a copy.
-On `GCS`, `ABS` and `Swift` the copy always stays, and you delete it yourself.
+On `GCS` the copy always stays, and you delete it yourself.
 
 The deletion waits for a cluster that still starts from the `Backup`, and the conditions name that cluster.
 

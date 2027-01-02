@@ -24,12 +24,11 @@ import (
 
 func revisionInputs() operator.Inputs {
 	return operator.Inputs{
-		Version:            "v1.2.3",
-		SignerImage:        "registry.example/lodia-signer:v1.2.3",
-		ExecImage:          "registry.example/lodia-exec:v1.2.3",
-		EtcdDruidVersion:   "v0.40.1@sha256:fb99e17f9ad8cf5be41cd550e7c64b96e1a8648c0f93a9d7c4b605b0454987bf",
-		EtcdDruidNamespace: "lodia-system",
-		OperatorNamespace:  "lodia-system",
+		Version:           "v1.2.3",
+		SignerImage:       "registry.example/lodia-signer:v1.2.3",
+		ExecImage:         "registry.example/lodia-exec:v1.2.3",
+		EtcdHelperImage:   "registry.example/lodia-etcd:v1.2.3",
+		OperatorNamespace: "lodia-system",
 	}
 }
 
@@ -73,8 +72,7 @@ func TestTheRevisionChangesWithEachInputAndWithTheVersion(t *testing.T) {
 	}{
 		{"the signer image", func(in *operator.Inputs) { in.SignerImage += "x" }},
 		{"the lodia-exec image", func(in *operator.Inputs) { in.ExecImage += "x" }},
-		{"etcd-druid's version", func(in *operator.Inputs) { in.EtcdDruidVersion += "x" }},
-		{"etcd-druid's namespace", func(in *operator.Inputs) { in.EtcdDruidNamespace += "x" }},
+		{"the lodia-etcd image", func(in *operator.Inputs) { in.EtcdHelperImage += "x" }},
 		{"the operator's namespace", func(in *operator.Inputs) { in.OperatorNamespace += "x" }},
 		{"the DNS ports", func(in *operator.Inputs) { in.Config.Network.DNSPorts = []int32{5353} }},
 		{"the blocked CIDRs", func(in *operator.Inputs) {
@@ -131,7 +129,7 @@ func TestEqualNetworkSectionsGiveOneRevision(t *testing.T) {
 
 func TestTheDigestTellsWhereOneInputEndsAndTheNextBegins(t *testing.T) {
 	inputs := func(in *operator.Inputs) []*string {
-		return []*string{&in.SignerImage, &in.ExecImage, &in.EtcdDruidVersion, &in.EtcdDruidNamespace, &in.OperatorNamespace}
+		return []*string{&in.SignerImage, &in.ExecImage, &in.EtcdHelperImage, &in.OperatorNamespace}
 	}
 	for i := range len(inputs(&operator.Inputs{})) - 1 {
 		in := revisionInputs()

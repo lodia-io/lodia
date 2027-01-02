@@ -21,8 +21,6 @@ import (
 	"time"
 )
 
-const druidArchive = "etcd-druid-v0.40.1.tgz"
-
 const (
 	yqTool = `#!/bin/sh
 key="${1#.}"
@@ -32,9 +30,6 @@ awk -v key="$key:" '/^[^ #]/ { inside = ($1 == key) } inside && $1 == "digest:" 
 
 	helmTool = `#!/bin/sh
 case "$1" in
-dependency)
-	mkdir -p "$3/charts" && cp "$DEPENDENCY" "$3/charts/etcd-druid-v0.40.1.tgz"
-	;;
 push)
 	{ printf 'helm'; printf ' %s' "$@"; echo; } >> "$CALLS"
 	echo "${TZ-unset}" >> "$CALLS.tz"
@@ -53,50 +48,17 @@ esac
 
 func chartToolbox(t *testing.T) (*toolbox, []string) {
 	t.Helper()
-	box, vendored := chartTools(t)
-	return box, []string{"release-chart", "TAG=" + releaseTag, "YQ=" + box.tool("yq"), vendored}
+	box := chartTools(t)
+	return box, []string{"release-chart", "TAG=" + releaseTag, "YQ=" + box.tool("yq")}
 }
 
-func chartTools(t *testing.T) (*toolbox, string) {
+func chartTools(t *testing.T) *toolbox {
 	t.Helper()
 	realHelm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive := druidTarball(t)
-	sum := sha256.Sum256(archive)
-	dependency := filepath.Join(t.TempDir(), druidArchive)
-	if err := os.WriteFile(dependency, archive, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	box := newToolbox(t, map[string]string{"helm": helmTool, "yq": yqTool, "ko": koTool}, "REAL_HELM="+realHelm, "DEPENDENCY="+dependency)
-	vendored := box.write("etcd-druid.sha256", hex.EncodeToString(sum[:])+"  "+druidArchive+"\n")
-	return box, "DRUID_SUM=" + vendored
-}
-
-func druidTarball(t *testing.T) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zipper := gzip.NewWriter(&buf)
-	archive := tar.NewWriter(zipper)
-	for _, file := range [][2]string{
-		{"etcd-druid/Chart.yaml", "apiVersion: v2\nname: etcd-druid\nversion: v0.40.1\n"},
-		{"etcd-druid/values.yaml", "{}\n"},
-	} {
-		if err := archive.WriteHeader(&tar.Header{Name: file[0], Mode: 0o644, Size: int64(len(file[1])), ModTime: time.Unix(1, 0)}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := archive.Write([]byte(file[1])); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := archive.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := zipper.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
+	return newToolbox(t, map[string]string{"helm": helmTool, "yq": yqTool, "ko": koTool}, "REAL_HELM="+realHelm)
 }
 
 func chartWithFile(t *testing.T, name string, edit func(string) string) string {
@@ -127,9 +89,6 @@ func TestReleaseChartRefusesWhatItWasNotToldToPackage(t *testing.T) {
 		prepare func(*toolbox) []string
 		wantErr string
 	}{
-		{name: "a vendored etcd-druid chart that is not the one the sum names", prepare: func(b *toolbox) []string {
-			return []string{"DRUID_SUM=" + b.write("other.sha256", strings.Repeat("0", 64)+"  "+druidArchive+"\n")}
-		}, wantErr: "is not the one charts/etcd-druid.sha256 names"},
 		{name: "a values.yaml whose digest line is not empty", prepare: func(b *toolbox) []string {
 			return []string{"CHART=" + chartWithFile(b.t, "values.yaml", func(values string) string {
 				return strings.Replace(values, emptyDigest, strings.TrimSuffix(emptyDigest, `""`)+`"sha256:`+strings.Repeat("9", 64)+`"`, 1)
@@ -328,9 +287,9 @@ func TestVerifyReleaseChecksTheRenderOfTheChartItPackaged(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			box, vendored := chartTools(t)
-			printed := box.write("ko-out", lines(references[0], references[1], references[2]))
-			args := []string{"verify-release", "KO=" + box.tool("ko"), vendored}
+			box := chartTools(t)
+			printed := box.write("ko-out", lines(references[:4]...))
+			args := []string{"verify-release", "KO=" + box.tool("ko")}
 			if tt.edit != nil {
 				args = append(args, "CHART="+chartWithFile(t, "templates/deployment.yaml", tt.edit))
 			}
@@ -339,8 +298,8 @@ func TestVerifyReleaseChecksTheRenderOfTheChartItPackaged(t *testing.T) {
 
 			archive := filepath.Join(box.release, "lodia-0.0.0-verify.tgz")
 			want := lines(
-				"VERSION=v0.0.0-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.0-verify ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec",
-				"VERSION=v0.0.1-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.1-verify ./cmd/lodia-signer ./cmd/lodia-exec",
+				"VERSION=v0.0.0-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.0-verify ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec ./cmd/lodia-etcd",
+				"VERSION=v0.0.1-verify KO_DOCKER_REPO="+imageRegistry+" ko build --push=false --base-import-paths --platform=linux/amd64,linux/arm64 --tags=0.0.1-verify ./cmd/lodia-signer ./cmd/lodia-exec ./cmd/lodia-etcd",
 				"helm template lodia "+archive+" --namespace lodia-system",
 			)
 			if calls != want {

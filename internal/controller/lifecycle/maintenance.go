@@ -227,8 +227,7 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, reason, p.describe(f)+" until the ControlPlane is Ready: "+why)
 		return
 	}
-	// A roll that begins while a member is away, or between two members of another roll, can take a second one, and the quorum with it
-	// (docs/decisions/etcd-druid-assumptions.md).
+	// A roll that begins while a member is away, or between two members of another roll, can take a second one, and the quorum with it.
 	// Only a ready member counts as updated, and while the count is unknown a roll may be about to begin.
 	// One member alone has no quorum to lose, and the pod of a removed one that cannot end would keep it from counting as updated.
 	etcd := f.rollouts[Etcd].Count
@@ -294,7 +293,7 @@ func (f facts) atOnce(c change) bool {
 	return true
 }
 
-// aloneWithoutBucket says that a restart may stop etcd: one member alone starts only while its bucket answers (docs/decisions/etcd-druid-assumptions.md).
+// aloneWithoutBucket says that a restart may stop etcd for good: one member alone could not start again, since its bucket does not answer.
 func (f facts) aloneWithoutBucket() bool {
 	return ptr.Deref(f.rollouts[Etcd].Count.DesiredReplicas, 0) == 1 && contract.BucketFails(f.cp)
 }

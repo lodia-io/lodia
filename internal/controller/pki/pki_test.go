@@ -38,7 +38,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
@@ -74,7 +73,7 @@ var (
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the certificates' tests")
-	env := buildertest.Start(testenv.Options{EnforceOwnerReferences: true})
+	env := testenv.Start(testenv.Options{EnforceOwnerReferences: true})
 	k8s, scheme, kubeconfig = env.Client, env.Scheme, env.Kubeconfig()
 	controllerCfg, pkiCfg = env.AsController(controlplane.Name), env.AsController("pki")
 	clients := func(cfg *rest.Config) (client.Client, client.Reader) {
@@ -145,9 +144,8 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		{"dev-controller-manager-kubeconfig", clientCA, "system:kube-controller-manager", nil, nil, nil, clientAuth, false},
 		{"dev-scheduler-kubeconfig", clientCA, "system:kube-scheduler", nil, nil, nil, clientAuth, false},
 		{"dev-lodia-kubeconfig", clientCA, "lodia:operator", nil, nil, nil, clientAuth, false},
-		{"dev-etcd-server-1", etcd, n, nil, slices.Concat([]string{n + "-local"}, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), []string{"127.0.0.1"}, serverClientAuth, false},
-		{"dev-etcd-peer-1", etcd, n + "-peer", nil, forms(n+"-peer", "*."+n+"-peer"), nil, serverClientAuth, false},
-		{"dev-etcd-backup-restore-1", etcd, n + "-backup-restore", nil, slices.Concat([]string{n + "-local"}, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), []string{"127.0.0.1"}, serverAuth, false},
+		{"dev-etcd-server-1", etcd, n, nil, append(forms(n+"-client", n, "*."+n), "localhost"), []string{"127.0.0.1"}, serverClientAuth, false},
+		{"dev-etcd-peer-1", etcd, n + "-peer", nil, forms("*." + n), nil, serverClientAuth, false},
 		{"dev-etcd-client-1", etcd, n + "-client", nil, nil, nil, clientAuth, false},
 	}
 	for _, row := range rows {
@@ -331,7 +329,7 @@ func TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey(t *testing.T) {
 			}
 		}
 	}
-	if keys < 20 {
+	if keys < 19 {
 		t.Errorf("found %d private keys, expected one per CA, leaf and kubeconfig", keys)
 	}
 }
@@ -720,7 +718,7 @@ func expectGenerations(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...int
 	}
 	for _, g := range want {
 		var names []string
-		for _, role := range []string{"backup-restore", "ca", "client", "peer", "server"} {
+		for _, role := range []string{"ca", "client", "peer", "server"} {
 			names = append(names, "dev-etcd-"+role+"-"+strconv.Itoa(g))
 		}
 		if slices.Sort(got[g]); !slices.Equal(got[g], names) {
@@ -769,7 +767,7 @@ func secretTable(cp string) []secretRow {
 		{cp + "-encryption-config", corev1.SecretTypeOpaque, []string{lodiav1alpha1.EncryptionConfigKey}, false},
 	}
 	rows = append(rows, secretRow{cp + "-etcd-ca-1", corev1.SecretTypeOpaque, []string{lodiav1alpha1.CACertKey}, true})
-	for _, role := range []string{"server", "client", "peer", "backup-restore"} {
+	for _, role := range []string{"server", "client", "peer"} {
 		rows = append(rows, secretRow{cp + "-etcd-" + role + "-1", corev1.SecretTypeTLS, tls, true})
 	}
 	return rows

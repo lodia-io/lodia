@@ -7,12 +7,9 @@ description: "How much CPU, memory and disk a hosted control plane with its etcd
 | One cluster | Single | Highly available |
 |---|---|---|
 | Pods | 4 | 9, on three nodes or more |
-| CPU requests | 300m | 700m |
-| Memory requests | 656 MiB | 1,568 MiB |
+| CPU requests | 250m | 550m |
+| Memory requests | 528 MiB | 1,184 MiB |
 | Volumes | 1 | 3 |
-
-An idle single cluster really uses about 60m of CPU and 330 MiB of memory.
-Under Kubernetes' whole conformance suite it takes up to 750 MiB.
 
 Two options add to every API server pod:
 
@@ -26,7 +23,7 @@ A node holds as many single clusters as the smallest of these allows:
 
 - **Pods.** The kubelet runs 110 pods by default, so 27 clusters.
 - **Volumes.** Every etcd member takes one, and a cloud machine attaches only so many.
-- **CPU requests.** Four vCPUs hold about 13 clusters.
+- **CPU requests.** Four vCPUs hold about 15 clusters.
 - **inotify instances.** A cluster takes 11 to 14, and by default a node has 128 for each user, so about ten clusters.
   Clusters past that still run, but may take up a new certificate a minute late.
   Set `fs.inotify.max_user_instances` to 8192, as the images of EKS and Cluster API do.
@@ -53,12 +50,10 @@ For highly available clusters, divide the pods of all nodes by 9 and their volum
   It has the larger of the requests of etcd and its `backup-restore`, and needs twice the database on the node's disk.
   `fleet.maxConcurrentRestoreRehearsals` of them run at a time, five by default, and one place stays free for a `Backup`.
   At five minutes each, the other four serve about 1,100 clusters a day.
-- **etcd's compaction** is a job that requests 600m and 3 GiB for up to three hours.
-  It starts after a million changes since the last full snapshot.
 
 ## Disks for etcd
 
-etcd waits for every write to reach the disk, so give it [a fast one](https://etcd.io/docs/v3.5/op-guide/hardware/#disks).
+etcd waits for every write to reach the disk, so give it [a fast one](https://etcd.io/docs/v3.7/op-guide/hardware/#disks).
 A local disk is the fastest, but it ties the member to its node: when that node is gone, so is the member.
 
 ## Lodia itself

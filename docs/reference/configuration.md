@@ -11,28 +11,14 @@ Any other misspelt name is ignored without a word.
 
 A change of `fleet` or `health` takes effect at once.
 One of `network`, `defaults` or `discovery.url` reaches each cluster in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows).
+`network.managementAPIPorts` concerns no cluster, and takes effect at once.
 
 ## Images and CRDs
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image`, `signerImage`, `execImage` | the release's own, by digest | `repository`, `tag` and `digest`; a digest wins over a tag |
+| `image`, `signerImage`, `execImage`, `etcdHelperImage` | the release's own, by digest | `repository`, `tag` and `digest`; a digest wins over a tag |
 | `crds.enabled` | `true` | install and update Lodia's CRDs; they stay when the chart goes |
-
-## etcd-druid
-
-The chart brings etcd-druid with it.
-
-| Value | Default | Meaning |
-|---|---|---|
-| `etcdDruid.enabled` | `true` | `false` if you run etcd-druid already |
-| `etcdDruidNamespace` | | the namespace of your own etcd-druid |
-| `etcdDruidVersion` | | its image tag, with the digest if it has one |
-| `etcdDruidDeployment` | | its Deployment |
-
-Your own etcd-druid has to run with leader election and without `enableEtcdSpecAutoReconcile`, or its upgrade restarts every etcd at once.
-Its pods need the label `gardener.cloud/role: etcd-druid`.
-Run the version that the chart brings: Lodia is tested with that one.
 
 ## Clusters
 
@@ -54,7 +40,7 @@ Run the version that the chart brings: Lodia is tested with that one.
 | Value | Default | Meaning |
 |---|---|---|
 | `network.dnsPorts` | `[53]` | the ports of the management cluster's DNS pods |
-| `network.managementAPIPorts` | `[443, 6443]` | the ports of the management cluster's API |
+| `network.managementAPIPorts` | `[443, 6443]` | the ports of the management cluster's API, for the server of [public issuers](../guides/workload-identity.md) |
 | `network.storeEgress` | `[]` | where etcd's pods, and the Jobs that copy and restore their snapshots, may go besides public addresses |
 | `network.apiServerEgress` | `[]` | where API servers may go besides public addresses |
 | `network.blockCIDRs` | `[]` | addresses that are taken out of the public ones, such as your nodes' own |
@@ -68,7 +54,7 @@ What you leave out keeps its default, and `null` takes a container's limits away
 A `ControlPlane` and a `DatastoreClass` can [set their own](../guides/components.md#memory-and-cpu).
 
 The containers are `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`, `konnectivity-server`, `konnectivity-gate`, `lodia-signer`, `tunnel`, `audit`, `etcd` and `etcd-backup-restore`.
-The init containers `install`, of the API server and the scheduler, and `wait-secrets`, of the controller manager, always request 10m and 16Mi, with a limit of 128Mi.
+The init containers `install`, of the API server, the scheduler and etcd, and `wait-secrets`, of the controller manager, always request 10m and 16Mi, with a limit of 128Mi.
 An API server whose konnectivity is older than v0.37.3 has a `wait-secrets`, too.
 That adds nothing to the default requests of their pods.
 Behind a Gateway the limit of `tunnel` also sets how many connections to its hostname each API server takes, strangers' included: 1,600 with the default 1Gi, and 3,200 with 2Gi.
@@ -85,11 +71,11 @@ A CPU limit is refused, since it would slow the component down for nothing.
 | Value | Default | Meaning |
 |---|---|---|
 | `resources`, `goMemLimit` | for 100 clusters | change both together [for more clusters](../operate/sizing.md#lodia-itself) |
-| `nodeSelector`, `affinity`, `tolerations` | | where Lodia's pods run; etcd-druid's are under `etcdDruid` |
+| `nodeSelector`, `affinity`, `tolerations` | | where Lodia's pods run |
 | `logLevel` | `info` | how much Lodia writes into its log: `error`, `info` or `debug`, which adds each failed check of a cluster |
 
 There is no setting for a registry mirror or a pull secret.
-Kubernetes' images come from `registry.k8s.io`, Lodia's from `ghcr.io`, and etcd's from `europe-docker.pkg.dev` and, for a rehearsal, `gcr.io`.
+Kubernetes' images come from `registry.k8s.io`, Lodia's from `ghcr.io`, and etcd's from `gcr.io`.
 Mirror them in the container runtime of your nodes.
 
 ## Metrics and discovery

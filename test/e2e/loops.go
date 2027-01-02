@@ -19,9 +19,9 @@ const (
 	apiLoopTimeout = 5 * time.Second
 )
 
-// endedWithoutStatus are the errors that the API server's etcd client has for a call that etcd ended without a gRPC status (gate G2, todo.md).
-// Over TLS etcd serves gRPC under its HTTP server, and so stops it without grace
-// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/etcd.go#L482-L488).
+// endedWithoutStatus are the errors that the API server's etcd client has for a call that etcd ended without a gRPC status (gate G2).
+// Where gRPC shares a port with HTTP over TLS, etcd stops it without grace
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/etcd.go#L496-L502).
 // The HTTP server then ends the open calls, after gRPC's headers or with a bare 200, for which grpc-go has these words
 // (https://github.com/grpc/grpc-go/blob/v1.82.1/internal/transport/http2_client.go#L1264-L1271,
 // https://github.com/grpc/grpc-go/blob/v1.82.1/internal/transport/http2_client.go#L1562-L1611).

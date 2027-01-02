@@ -8,33 +8,30 @@ metadata:
   annotations:
     lodia.io/is-default-class: "true"
 spec:
-  etcd:                                   # rendered into an etcd-druid Etcd resource
+  etcd:
     quotaBackendBytes: 4Gi
-    autoCompactionMode: periodic
-    autoCompactionRetention: 15m
-    defragmentationSchedule: "0 3 * * *"  # followers first, leader last
     resources:                            # merged by name over the operator's defaults.resources.etcd
       requests: {cpu: 30m, memory: 150M}  # Gardener's shoot defaults
       limits: {memory: 8Gi}
-    sidecarResources:                     # the backup sidecar's in every member, merged over defaults.resources.etcd-backup-restore
+    sidecarResources:                     # of what saves each etcd to the store, merged over defaults.resources.etcd-backup-restore
       requests: {memory: 256Mi}
       limits: {memory: 8Gi}
   storage:
     storageClassName: local-nvme
-    size: 20Gi
+    size: 20Gi                            # at least three times the quota, and 4Gi more
     reclaimPolicy: Retain                 # Delete | Retain, for the volumes and the continuous snapshots of a deleted ControlPlane
   backup:
     store:
-      provider: S3                        # S3 | GCS | ABS | Swift, as etcd-druid supports
+      provider: S3                        # S3 | GCS
       bucket: lodia-backups
       # a tenant's snapshots go under prod/<namespace UID>/controlplanes/<ControlPlane UID>
-      prefix: prod                        # neither containing v1/ nor ending in v1, nor beginning with /, with no .. segment and no control character, U+FFFE or U+FFFF
+      prefix: prod                        # not beginning with /, with no .. segment and no control character, U+FFFE or U+FFFF
       region: eu-central-1
       endpoint: https://s3.eu-central-1.amazonaws.com
       secretRef: {name: s3-backups, namespace: lodia-system}
-    fullSnapshotSchedule: "0 */24 * * *"  # passed to etcd-druid as written; "0 0 * * *" by default
+    fullSnapshotSchedule: "0 */24 * * *"  # "0 0 * * *" by default
     deltaSnapshotPeriodSeconds: 300
     retention:
-      fullSnapshots: 30                   # the newest 30 full snapshots, each Backup's included; deltas only after the newest
+      fullSnapshots: 30                   # the newest 30 full snapshots
   placement:
     nodeSelector: {node-role.example.com/control-planes: "true"}

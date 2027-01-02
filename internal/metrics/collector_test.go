@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/expfmt"
@@ -28,8 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
@@ -48,12 +45,7 @@ func TestMain(m *testing.M) {
 	if !testenv.Available() {
 		os.Exit(m.Run())
 	}
-	druid, err := druidtest.CRDs()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "etcd-druid CRDs:", err)
-		os.Exit(1)
-	}
-	env = testenv.Start(testenv.Options{Scheme: testenv.Scheme(druidv1alpha1.AddToScheme), CRDs: druid})
+	env = testenv.Start(testenv.Options{})
 	role = env.AsController("datastore", "controlplane")
 	os.Exit(env.Finish(m.Run()))
 }
@@ -74,7 +66,7 @@ func collectorOf(reader client.Reader) *metrics.Collector {
 	failures := metrics.NewProbeFailures()
 	failures.WithLabelValues(lodiav1alpha1.MetricProbeAPI).Add(3)
 	failures.WithLabelValues(lodiav1alpha1.MetricProbeTunnel).Inc()
-	return &metrics.Collector{Reader: reader, Druid: &etcddruid.Engine{}, Elected: elected, Revision: running, MaxConcurrentRollouts: 3, NodeLeaseFailureFraction: 750, EtcdSample: samplesOf(nil), NodeCounts: goldenCounts, SampleLag: lag, ProbeFailures: failures,
+	return &metrics.Collector{Reader: reader, Elected: elected, Revision: running, MaxConcurrentRollouts: 3, NodeLeaseFailureFraction: 750, EtcdSample: samplesOf(nil), NodeCounts: goldenCounts, SampleLag: lag, ProbeFailures: failures,
 		CacheBehind: func() time.Duration { return 1500 * time.Millisecond }}
 }
 

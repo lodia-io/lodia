@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -72,6 +71,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/etcd"
 )
 
 const (
@@ -306,13 +306,12 @@ func TestPhase1Gate(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("deleting the ControlPlane, its API server ends by itself within "+apiServerEndsWithin.String()+" and before the Etcd is deleted, and nothing stays in the namespace but the claim the class retains", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("deleting the ControlPlane, its API server ends by itself within "+apiServerEndsWithin.String()+" and before etcd's StatefulSet is deleted, and nothing stays in the namespace but the claim the class retains", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			deleteInOrder(ctx, t, cfg, k8s, key, 1)
 			until(ctx, t, controlPlaneGoneIn, "the ControlPlane is gone", func(ctx context.Context) error {
 				return gone(k8s.Get(ctx, key, &lodiav1alpha1.ControlPlane{}))
 			})
-			etcd := contract.EtcdName(controlPlane)
-			kept := []string{"PersistentVolumeClaim " + etcd + "-" + etcd + "-0"}
+			kept := []string{"PersistentVolumeClaim " + contract.EtcdClaimName(controlPlane, 0)}
 			unthrottled := rest.CopyConfig(cfg.Client().RESTConfig())
 			unthrottled.QPS = -1
 			served, err := discovery.NewDiscoveryClientForConfig(unthrottled)
@@ -353,7 +352,7 @@ func logStages(ctx context.Context, t *testing.T, k8s client.Client, cp *lodiav1
 	for _, pod := range pods.Items {
 		stages = append(stages, stage{pod.CreationTimestamp.Time, "pod " + pod.Name + " created"})
 		for _, c := range pod.Status.ContainerStatuses {
-			if c.Name == "etcd" && c.State.Running != nil {
+			if c.Name == etcd.ContainerName && c.State.Running != nil {
 				stages = append(stages, stage{c.State.Running.StartedAt.Time, "pod " + pod.Name + ": container etcd started"})
 			}
 		}
@@ -363,13 +362,17 @@ func logStages(ctx context.Context, t *testing.T, k8s client.Client, cp *lodiav1
 			}
 		}
 	}
-	etcd := &druidv1alpha1.Etcd{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, etcd); err != nil {
+	set := &appsv1.StatefulSet{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, set); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range etcd.Status.Conditions {
-		if c.Type == druidv1alpha1.ConditionTypeReady && c.Status == druidv1alpha1.ConditionTrue {
-			stages = append(stages, stage{c.LastTransitionTime.Time, "Etcd " + etcd.Name + " Ready, as etcd-druid's condition"})
+	records, err := etcd.RecordsOf(set)
+	if err != nil || records.Formed == nil {
+		t.Fatalf("StatefulSet %s has no cluster on record at Ready: %v", set.Name, err)
+	}
+	for _, m := range set.ManagedFields {
+		if m.FieldsV1 != nil && strings.Contains(m.FieldsV1.GetRawString(), `"f:`+lodiav1alpha1.EtcdFormedAnnotation+`"`) {
+			stages = append(stages, stage{m.Time.Time, fmt.Sprintf("StatefulSet %s has the cluster %s on record, by the last write of its records", set.Name, records.Formed.Cluster)})
 		}
 	}
 	for _, c := range cp.Status.Conditions {

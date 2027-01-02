@@ -25,7 +25,7 @@ func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	const name = "untried-held"
-	const quorum = "Etcd untried-held-etcd has quorum, 1 of 1 members ready"
+	const quorum = "StatefulSet untried-held-etcd has quorum, 1 of 1 members serving"
 	createClass(t, newClass("untrying-held", "Retain"))
 	heldTenant(t, ns, name, "untrying-held", nil)
 	waitPolicy(t, ns, name, nil)
@@ -49,7 +49,7 @@ func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 			return err
 		}
 		c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-		if want := quorum + "; the next write of NetworkPolicy untried-held-etcd, NetworkPolicy untried-held-etcd-compaction, NetworkPolicy untried-held-etcd-copy, NetworkPolicy untried-held-etcd-rehearsal cannot be tried: " + apistatus.Unsupported(testenv.Webhook); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefusedBeforeHold || c.Message != want || c.ObservedGeneration != described {
+		if want := quorum + "; the next write of NetworkPolicy untried-held-etcd cannot be tried: " + apistatus.Unsupported(testenv.Webhook); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefusedBeforeHold || c.Message != want || c.ObservedGeneration != described {
 			return fmt.Errorf("DatastoreReady is %+v, want True RefusedBeforeHold %q", c, want)
 		}
 		return nil

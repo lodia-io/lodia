@@ -9,7 +9,7 @@ description: "How hosted control planes are isolated from each other: who is tru
 | Who | Trusted with |
 |---|---|
 | The platform's administrators | the management cluster, and so every cluster |
-| Lodia and etcd-druid | every Secret of the management cluster |
+| Lodia | every Secret of the management cluster |
 | A cluster's administrator | their own cluster, and nothing outside it |
 
 A cluster's administrator may be a stranger, and Lodia treats them as one.
@@ -18,7 +18,7 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
 ## What you have to do
 
 - **Run nothing else in the management cluster but what serves its clusters,** such as Cluster API, or a cluster's cloud controller with [a credential of its own](../guides/access.md#for-a-component).
-  Lodia and etcd-druid can read every Secret in it.
+  Lodia can read every Secret in it.
 - **Keep Lodia's namespace for Lodia alone.**
   A pod that someone else starts there can get past the network policy of every etcd.
   Then only the client certificate stands in its way.
@@ -44,8 +44,7 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
 
 - Every pod of a control plane may reach only what it needs, and only the pods that need it may reach it.
   The API server alone is open to everybody, since it is the endpoint.
-- Its containers run without root, on a read-only disk.
-  etcd's pods are an exception for now, so a namespace can enforce Pod Security `baseline` but not `restricted`.
+- Its containers run without root, on a read-only disk, so a namespace can enforce Pod Security `restricted`.
 - People get [kubeconfigs that expire](../guides/access.md), and if one leaks, a [rotation](../guides/rotate-credentials.md#a-leaked-kubeconfig) with `gracePeriodSeconds: 0` ends them all.
 - Secrets are encrypted in each cluster's etcd, with a key that never goes into the bucket.
   Only `encryption.provider: identity` turns that off.

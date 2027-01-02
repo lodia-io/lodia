@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package buildertest drives the builder of internal/controller/controlplane for the tests of its parts, and does what the other controllers and etcd-druid do.
+// Package buildertest drives the builder of internal/controller/controlplane for the tests of its parts, and does what the other controllers do.
 // Only test files import it, so that none of it reaches a binary.
 package buildertest
 
@@ -10,11 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"testing"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -36,37 +34,21 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
+	"go.lodia.io/lodia/internal/versions"
 )
 
 const (
 	SignerImage       = "registry.example/lodia-signer:test"
 	ExecImage         = "registry.example/lodia-exec:test"
+	HelperImage       = "registry.example/lodia-etcd:test"
 	OperatorNamespace = "lodia-system"
 
 	year = 365 * 24 * time.Hour
 )
-
-// Start starts an API server for a suite that runs the builder, with etcd-druid's Deployment.
-func Start(opts testenv.Options) *testenv.Env {
-	druid, err := druidtest.CRDs()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "etcd-druid's CRDs:", err)
-		os.Exit(1)
-	}
-	opts.CRDs = append(opts.CRDs, druid...)
-	if opts.Scheme == nil {
-		opts.Scheme = testenv.Scheme(etcddruid.AddToScheme)
-	}
-	env := testenv.Start(opts)
-	if err := druidtest.Install(context.Background(), env.Client, "lodia-"+controlplane.Name); err != nil {
-		env.Fatal("etcd-druid's Deployment", err)
-	}
-	return env
-}
 
 // Components are those that a Deployment of its own runs.
 var Components = []string{lodiav1alpha1.APIServerComponent, lodiav1alpha1.ControllerManagerComponent, lodiav1alpha1.SchedulerComponent}
@@ -83,22 +65,13 @@ func Builder(c client.Client, reader client.Reader, revision string) *controlpla
 			Clock: clock.RealClock{},
 		},
 		Datastore: &datastore.Part{
-			Druid: Druid(), Revision: revision, OperatorNamespace: OperatorNamespace, Network: network, Resources: resources,
-			EtcdClient: silent, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), RestoreLooks: 1000,
+			HelperImage: HelperImage, Revision: revision, OperatorNamespace: OperatorNamespace, Network: network, Resources: resources,
+			Clock: clock.RealClock{},
 		},
 		Parts: &workloads.Parts{
 			SignerImage: SignerImage, ExecImage: ExecImage, GatewayAPI: true, Revision: revision, Network: network, Resources: resources,
 		},
 	}
-}
-
-func silent(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-	return nil, errors.New("no etcd runs behind an Etcd of these tests")
-}
-
-// Druid runs etcds through the etcd-druid that druidtest.Install puts there.
-func Druid() *etcddruid.Engine {
-	return &etcddruid.Engine{Namespace: druidtest.Namespace, Deployment: druidtest.Deployment, Version: druidtest.Version, Poll: 50 * time.Second}
 }
 
 // Drive gives b what SetupWithManager gives it, for a test that calls its passes itself.
@@ -164,7 +137,7 @@ func running(b *controlplane.Reconciler) func(context.Context, *lodiav1alpha1.Co
 		if err != nil {
 			return nil, err
 		}
-		look, err := b.Datastore.Look(ctx, cp, &datastore.Memory{})
+		look, err := b.Datastore.Look(ctx, cp)
 		if err != nil {
 			return nil, err
 		}
@@ -256,7 +229,7 @@ func EtcdGeneration(ctx context.Context, c client.Client, cp *lodiav1alpha1.Cont
 	newest, roles := 0, map[int]int{}
 	for i := range secrets.Items {
 		g, ok := contract.ParseEtcdCertificateSecretName(cp.Name, secrets.Items[i].Name)
-		if !ok || !secrets.Items[i].DeletionTimestamp.IsZero() {
+		if !ok {
 			continue
 		}
 		if roles[g]++; roles[g] == len(contract.EtcdCertificateRoles()) {
@@ -282,11 +255,8 @@ func DeleteSecret(t *testing.T, c client.Client, cp *lodiav1alpha1.ControlPlane,
 // Every member runs it, on the certificates that the builder has written by then.
 func SetDatastore(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, revision string, class ...*lodiav1alpha1.DatastoreClass) {
 	t.Helper()
-	apply := func() error { return applyEtcd(t.Context(), c, cp, revision, class...) }
-	testenv.Eventually(t, apply)
-	testenv.Eventually(t, func() error { return druidtest.Serve(t.Context(), c, cp.Namespace, cp.Name) })
-	// The first apply that finds a member ready marks the Etcd as formed.
-	testenv.Eventually(t, apply)
+	testenv.Eventually(t, func() error { return applyEtcd(t.Context(), c, cp, revision, class...) })
+	testenv.Eventually(t, func() error { return etcdtest.Serve(t.Context(), c, cp.Namespace, cp.Name) })
 }
 
 func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, revision string, classes ...*lodiav1alpha1.DatastoreClass) error {
@@ -294,65 +264,32 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if err := c.Get(ctx, client.ObjectKeyFromObject(cp), fresh); err != nil {
 		return err
 	}
-	druid, memory := Druid(), &etcddruid.Memory{}
-	current, err := druid.Get(ctx, c, fresh)
-	if err != nil {
-		return err
-	}
-	rollout, err := druid.Rollout(ctx, c, c, memory, current)
-	if err != nil {
-		return err
-	}
 	generation, err := EtcdGeneration(ctx, c, fresh)
 	if err != nil {
 		return err
 	}
-	namespace := &corev1.Namespace{}
-	if err := c.Get(ctx, client.ObjectKey{Name: cp.Namespace}, namespace); err != nil {
-		return err
+	class := &lodiav1alpha1.DatastoreClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "gone", UID: "gone", Generation: 1},
+		Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")}},
 	}
-	class := &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")}}}
 	if len(classes) > 0 {
 		class = classes[0]
 	}
-	members := int32(1)
-	if fresh.Spec.HighAvailability != (lodiav1alpha1.HighAvailability{}) {
-		members = 3
-	}
-	etcd, _ := druid.Render(fresh, class, namespace.UID, generation, current, nil, rollout, members, operator.DefaultConfig().Defaults.Resources)
-	etcd.Stamp(revision)
-	content, err := etcd.Content()
-	if err != nil {
-		return err
-	}
-	if len(classes) == 0 {
-		for _, annotation := range []string{lodiav1alpha1.DatastoreClassAnnotation, lodiav1alpha1.DatastoreClassUIDAnnotation, lodiav1alpha1.DatastoreClassGenerationAnnotation} {
-			unstructured.RemoveNestedField(content.Object, "metadata", "annotations", annotation)
-		}
-	}
-	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(content), client.FieldOwner(contract.BuilderFieldManager), client.ForceOwnership); err != nil {
-		return err
-	}
-	applied, err := druid.Get(ctx, c, fresh)
-	if err != nil {
-		return err
-	}
-	_, waiting, err := druid.RequestReconcile(ctx, c, c, clock.RealClock{}, memory, applied)
-	if err == nil && waiting != "" {
-		err = errors.New(waiting)
-	}
+	_, err = etcdtest.Apply(ctx, c, etcd.Inputs{
+		ControlPlane: fresh, Class: class, Defaults: operator.DefaultConfig().Defaults.Resources,
+		Generation: generation, HelperImage: HelperImage, EtcdImage: versions.EtcdImage, Revision: revision,
+	})
 	return err
 }
 
-// SetQuorum has the only member of cp's etcd ready or not.
+// SetQuorum has the only member of cp's etcd serve or not.
 func SetQuorum(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, holds bool) {
 	t.Helper()
-	ready := int32(0)
-	if holds {
-		ready = 1
+	var options []etcdtest.Option
+	if !holds {
+		options = append(options, etcdtest.Down(0))
 	}
-	now := time.Now()
-	if err := druidtest.SetStatus(t.Context(), c, cp.Namespace, cp.Name, druidtest.Members(1, ready), druidtest.Condition(druidtest.Ready(holds, now, now))); err != nil {
+	if err := etcdtest.Serve(t.Context(), c, cp.Namespace, cp.Name, options...); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -436,7 +373,7 @@ func Run(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, versi
 func Settle(t *testing.T, c client.WithWatch, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	for range 20 {
-		testenv.Eventually(t, func() error { return druidtest.Serve(t.Context(), c, cp.Namespace, cp.Name) })
+		testenv.Eventually(t, func() error { return etcdtest.Serve(t.Context(), c, cp.Namespace, cp.Name) })
 		before := versionsOf(t, c, cp)
 		for name := range before {
 			if name != "" {
@@ -480,16 +417,4 @@ func Node(ctx context.Context, c client.WithWatch, name, address string) error {
 	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 	node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeHostName, Address: name}, {Type: corev1.NodeInternalIP, Address: address}}
 	return c.Status().Update(ctx, node)
-}
-
-// Unpaused reads ControlPlanes as if none were paused.
-// So a test drives a builder over one that the builder of the suite's manager leaves alone.
-type Unpaused struct{ client.WithWatch }
-
-func (u Unpaused) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	err := u.WithWatch.Get(ctx, key, obj, opts...)
-	if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-		cp.Spec.Paused = nil
-	}
-	return err
 }

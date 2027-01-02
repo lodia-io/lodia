@@ -20,12 +20,6 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - namespaces
-  verbs:
-  - get
-- apiGroups:
-  - ""
-  resources:
   - nodes
   - pods
   verbs:
@@ -37,7 +31,6 @@ rules:
   verbs:
   - delete
   - list
-  - patch
 - apiGroups:
   - admissionregistration.k8s.io
   resourceNames:
@@ -51,6 +44,7 @@ rules:
   - apps
   resources:
   - deployments
+  - statefulsets
   verbs:
   - create
   - delete
@@ -64,48 +58,6 @@ rules:
   - replicasets
   verbs:
   - list
-- apiGroups:
-  - apps
-  resources:
-  - statefulsets
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - batch
-  resources:
-  - jobs
-  verbs:
-  - list
-- apiGroups:
-  - coordination.k8s.io
-  resources:
-  - leases
-  verbs:
-  - get
-- apiGroups:
-  - druid.gardener.cloud
-  resources:
-  - etcdcopybackupstasks
-  - etcdopstasks
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - watch
-- apiGroups:
-  - druid.gardener.cloud
-  resources:
-  - etcds
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - watch
 - apiGroups:
   - events.k8s.io
   resources:
@@ -150,7 +102,6 @@ rules:
   - create
   - get
   - list
-  - patch
   - watch
 - apiGroups:
   - lodia.io

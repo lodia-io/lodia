@@ -37,7 +37,7 @@ At most `fleet.maxConcurrentRehearsals` copies run at a time, five by default, a
 ## Rejected
 
 - **A rehearsal after the `Backup`:** after one that fails for days the `Backup` is stale.
-- **An `Etcd` of etcd-druid's for the copy:** volumes, certificates and a policy for a pod that lives a minute.
+- **An etcd as a tenant's for the copy:** volumes, certificates and a policy for a pod that lives a minute.
 - **The snapshot of the pre-upgrade `Backup`:** a class without a store would have no rehearsal.
 - **A snapshot that the operator takes:** the tenant's data would pass through the operator.
 - **Counting the objects on both sides:** the copy's own first writes make the counts differ, and an object that cannot be read fails its list anyway.
@@ -51,7 +51,7 @@ At most `fleet.maxConcurrentRehearsals` copies run at a time, five by default, a
 
 ## Code
 
-- `internal/controller/workloads/rehearsalcopy.go` — the copy, locked down by `internal/podsecurity`, as the [rehearsal of a restore](rehearse-a-restore.md) is.
+- `internal/controller/workloads/rehearsalcopy.go` — the copy, locked down by `internal/podsecurity`.
   `TestTheCopyChangesOnlyWhatTheDecisionLists` holds the list above.
 - `internal/controller/workloads/rehearsal.go` — when a copy runs and what its pod says; `rehearsalsweep.go`, what it can read.
 - `rehearse` in `internal/controller/lifecycle/decide.go` — the step.

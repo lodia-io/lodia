@@ -56,9 +56,8 @@ type memory struct {
 }
 
 type object struct {
-	kind schema.GroupKind
-	key  types.NamespacedName
-	// apart is Object.Apart.
+	kind  schema.GroupKind
+	key   types.NamespacedName
 	apart bool
 }
 
@@ -105,14 +104,14 @@ type Object struct {
 	Grant client.Object
 	// Named is what a message calls the object where its kind and name do not say enough.
 	Named string
-	// Apart says that Judge is told of another write of the object than its apply, whose verdict stands beside that on the apply.
-	Apart bool
+	// apart says that the write of the object is its Repair alone, whose verdict stands beside that on the apply.
+	apart bool
 }
 
 // id is what the verdict on o is kept under.
 func (o Object) id() object {
 	id := objectOf(o.Render)
-	id.apart = o.Apart
+	id.apart = o.apart
 	return id
 }
 
@@ -214,7 +213,7 @@ func (p *Pass) Repair(ctx context.Context, objects ...Object) []Result {
 		default:
 			results[i].Failed = err
 		}
-		o.Named, o.Apart = "the restart of "+results[i].Name, true
+		o.Named, o.apart = "the restart of "+results[i].Name, true
 		p.Judge(o, results[i])
 	}
 	return results

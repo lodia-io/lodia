@@ -3,6 +3,15 @@
 
 package datastore
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 const etcdRequestTimeout = 10 * time.Second
+
+func request(ctx context.Context, call func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, etcdRequestTimeout)
+	defer cancel()
+	return call(ctx)
+}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -16,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -30,8 +28,6 @@ import (
 const (
 	markKey   = "/lodia.io/backups/5e1f7c3a-0000-4000-8000-0000000000b1"
 	markValue = "5e1f7c3a-0000-4000-8000-0000000000b1"
-	restoreAs = "REHEARSAL_TEST_RESTORE"
-	triesFile = "REHEARSAL_TEST_TRIES"
 	etcdAs    = "REHEARSAL_TEST_ETCD"
 	liveAt    = "REHEARSAL_TEST_LIVE"
 )
@@ -45,9 +41,6 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Hour)
 	case "ends-on-the-live-dial":
 		os.Exit(etcdThatEndsOnTheLiveDial())
-	}
-	if mode := os.Getenv(restoreAs); mode != "" {
-		os.Exit(fakeRestore(mode, os.Args[1]))
 	}
 	os.Exit(m.Run())
 }
@@ -80,76 +73,9 @@ func etcdThatEndsOnTheLiveDial() int {
 	return 2
 }
 
-func fakeRestore(mode, data string) int {
-	tries := 1
-	if file := os.Getenv(triesFile); file != "" {
-		raw, _ := os.ReadFile(file)
-		tries, _ = strconv.Atoi(string(raw))
-		tries++
-		_ = os.WriteFile(file, []byte(strconv.Itoa(tries)), 0o600)
-	}
-	if _, err := os.Stat(data); err == nil {
-		fmt.Println(`level=fatal msg="the data directory was not emptied"`)
-		return 7
-	}
-	restoring := `level=info msg="Restoring from base snapshot: Backup-1765000000/Full-00000000-00000042-1765000000.gz"`
-	switch {
-	case mode == "killed":
-		fmt.Println(restoring)
-		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
-		time.Sleep(time.Hour)
-	case mode == "slow":
-		fmt.Println(restoring)
-		time.Sleep(time.Hour)
-	case mode == "restores", mode == "late" && tries >= 3:
-		fmt.Println(restoring)
-		_ = os.MkdirAll(filepath.Join(data, "member"), 0o700)
-		return 0
-	case mode == "nothing":
-		fmt.Println(`level=info msg="No base snapshot found. Will do nothing."`)
-		return 0
-	case mode == "broken", mode == "late", mode == "mixed" && tries%2 == 0:
-		fmt.Println(restoring)
-		_ = os.MkdirAll(filepath.Join(data, "member"), 0o700)
-		fmt.Println(`level=fatal msg="Failed to restore snapshot: failed to apply delta Incr-00000043-00000051-1765000300.gz: unexpected EOF"`)
-		fmt.Print("goroutine 1 [running]")
-		return 1
-	case mode == "full":
-		fmt.Println(restoring)
-		_ = os.MkdirAll(filepath.Join(data, "member"), 0o700)
-		fmt.Println(`level=fatal msg="Failed to restore snapshot: write /rehearsal/data/member/snap/db: no space left on device"`)
-		fmt.Println("goroutine 1 [running]")
-		return 1
-	case mode == "sparse" && tries%2 == 1:
-		fmt.Println(`level=info msg="No base snapshot found. Will do nothing."`)
-		return 0
-	case mode == "away", mode == "mixed", mode == "sparse":
-		fmt.Println(`level=info msg="Finding latest set of snapshot to recover from..."`)
-		fmt.Println(`level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`)
-		return 1
-	}
-	return 2
-}
-
-var nextPort = func() *atomic.Int32 {
-	var n atomic.Int32
-	n.Store(rand.Int32N(10000))
-	return &n
-}()
-
 func freeURL(t *testing.T) string {
 	t.Helper()
-	for range 100 {
-		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(20000+int(nextPort.Add(1)%10000)))
-		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
-		if err != nil {
-			continue
-		}
-		_ = l.Close()
-		return "http://" + address
-	}
-	t.Fatal("no free port in 20000-29999")
-	return ""
+	return "http://127.0.0.1:" + testetcd.Port(t, "127.0.0.1")
 }
 
 func testProgram(t *testing.T) program {
@@ -163,7 +89,6 @@ func testProgram(t *testing.T) program {
 		terminationLog: filepath.Join(t.TempDir(), "termination-log"),
 		etcd:           binary,
 		client:         freeURL(t), peer: freeURL(t), metrics: freeURL(t),
-		every:       20 * time.Millisecond,
 		startWithin: 30 * time.Second,
 	}
 }
@@ -181,38 +106,6 @@ func (p program) ranIn(ctx context.Context, t *testing.T, args ...string) (int, 
 		t.Fatal(err)
 	}
 	return code, string(words)
-}
-
-func TestFetchTellsABrokenSetFromAStoreAwayAndFromNothing(t *testing.T) {
-	for _, c := range []struct {
-		mode, within string
-		want         int
-		words        string
-	}{
-		{"restores", "200ms", 0, "restored on try 1"},
-		{"late", "1m", 0, "restored on try 3"},
-		{"nothing", "200ms", exitFailed, "nothing is saved there: each of "},
-		{"broken", "200ms", exitFailed, `found the snapshots and failed to restore them; the last: exit status 1: level=fatal msg="Failed to restore snapshot: failed to apply delta`},
-		{"broken", "1ns", exitFailed, "each of 2 tries in "},
-		{"away", "200ms", exitNoAnswer, `restored nothing; the last: exit status 1: level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`},
-		{"mixed", "200ms", exitNoAnswer, "restored nothing; the last: "},
-		{"sparse", "200ms", exitNoAnswer, "restored nothing; the last: "},
-		{"killed", "200ms", exitNoAnswer, "try 1 ended with signal: killed, which says nothing of the copy: " + `level=info msg="Restoring from base snapshot`},
-		{"full", "200ms", exitNoAnswer, "restored nothing; the last: exit status 1: " + `level=fatal msg="Failed to restore snapshot: write /rehearsal/data/member/snap/db: no space left on device"`},
-	} {
-		t.Run(c.mode+" for "+c.within, func(t *testing.T) {
-			p := testProgram(t)
-			t.Setenv(restoreAs, c.mode)
-			t.Setenv(triesFile, filepath.Join(t.TempDir(), "tries"))
-			data := filepath.Join(t.TempDir(), "data")
-
-			code, words := p.ran(t, "fetch", "--data", data, "--for", c.within, "--", os.Args[0], data)
-
-			if code != c.want || !strings.Contains(words, c.words) {
-				t.Errorf("fetch ended with %d and %q, want %d and words with %q", code, words, c.want, c.words)
-			}
-		})
-	}
 }
 
 type step struct {
@@ -566,33 +459,16 @@ func TestCheckTellsWhyItsEtcdDoesNotAnswer(t *testing.T) {
 }
 
 func TestAStopAtTheEndOfTheWindowIsNoAnswer(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		env   [2]string
-		args  func(t *testing.T) []string
-		words string
-	}{
-		{name: "fetch", env: [2]string{restoreAs, "slow"}, words: "stopped after 1 tries", args: func(t *testing.T) []string {
-			data := filepath.Join(t.TempDir(), "data")
-			return []string{"fetch", "--data", data, "--for", "100ms", "--", os.Args[0], data}
-		}},
-		{name: "check", env: [2]string{etcdAs, "silent"}, words: "stopped while the restored etcd started", args: func(t *testing.T) []string {
-			return []string{"check", "--data", filledDir(t), "--quota", "1", "--mark-key", markKey, "--mark-value", markValue}
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			p := testProgram(t)
-			p.etcd = os.Args[0]
-			t.Setenv(c.env[0], c.env[1])
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-			defer cancel()
+	p := testProgram(t)
+	p.etcd = os.Args[0]
+	t.Setenv(etcdAs, "silent")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
 
-			code, words := p.ranIn(ctx, t, c.args(t)...)
+	code, words := p.ranIn(ctx, t, "check", "--data", filledDir(t), "--quota", "1", "--mark-key", markKey, "--mark-value", markValue)
 
-			if code != exitNoAnswer || !strings.Contains(words, c.words) {
-				t.Errorf("%s stopped ended with %d and %q, want %d and %q", c.name, code, words, exitNoAnswer, c.words)
-			}
-		})
+	if code != exitNoAnswer || !strings.Contains(words, "stopped while the restored etcd started") {
+		t.Errorf("check stopped ended with %d and %q, want %d and that the restored etcd started", code, words, exitNoAnswer)
 	}
 }
 

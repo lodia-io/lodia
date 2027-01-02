@@ -38,7 +38,7 @@ func TestTheLogBeginsWithTheVersionAndAnErrorInItHasNoStack(t *testing.T) {
 	if !strings.Contains(rest, `"level":"error"`) || strings.Contains(rest, "stacktrace") {
 		t.Errorf("a start without its flags wrote %s, want an error and no stack", rest)
 	}
-	for _, flag := range []string{"--operator-image", "--signer-image", "--exec-image", "--etcd-druid-version", "--etcd-druid-namespace", "--etcd-druid-deployment", "--operator-namespace"} {
+	for _, flag := range []string{"--operator-image", "--signer-image", "--exec-image", "--etcd-helper-image", "--operator-namespace"} {
 		if !strings.Contains(rest, strconv.Quote(flag)) {
 			t.Errorf("a start without its flags wrote %s, want it to name %s too", rest, flag)
 		}

@@ -39,6 +39,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/versions"
 )
 
 var (
@@ -695,7 +697,7 @@ func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
 		{"NodeRestriction disabled after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("disable-admission-plugins", "NodeRestriction")}, "disable-admission-plugins cannot name NodeRestriction"},
 		{"two refused flags among others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("etcd-servers", "https://elsewhere:2379"), arg("v", "4"), arg("audit-log-path", "-")},
 			"spec.apiServer.extraArgs[1]: Invalid value: Lodia sets --etcd-servers itself, spec.apiServer.extraArgs[3]: Invalid value: set spec.apiServer.audit instead of --audit-log-path"},
-		{"an event-ttl under 1h after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "30m")}, "event-ttl must be at least 1h"},
+		{"an event-ttl under 1s after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "500ms")}, "event-ttl must be at least 1s"},
 		{"merged flags beside others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("enable-admission-plugins", "PodSecurity"), arg("api-audiences", "sts.amazonaws.com")}, ""},
 		{"controllers beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-ttl-controller")}, ""},
 		{"controllers turning off the signer beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-csrsigning")}, "controllers cannot turn off a controller nodes join by"},
@@ -750,7 +752,7 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		lifetime = "service-account-max-token-expiration must be written as 720h or 1h30m"
 		masks    = "a node mask size must be a number such as 24"
 		grammar  = "event-ttl must be a duration such as 2h or 90m"
-		floor    = "event-ttl must be at least 1h"
+		floor    = "event-ttl must be at least 1s"
 		bound4   = "node-cidr-mask-size-ipv4 must be at most 32"
 		bound6   = "a node mask size must be at most 128"
 		single4  = "node-cidr-mask-size must be at most 32 with an IPv4 pod range"
@@ -870,12 +872,12 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"event-ttl of an hour", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1h"})}, ""},
 		{"event-ttl of an hour as Go prints it", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1h0m0s"})}, ""},
 		{"event-ttl of an hour in minutes", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "60m"})}, ""},
-		{"event-ttl of an hour in seconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600s"})}, ""},
-		{"event-ttl of an hour in milliseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000ms"})}, ""},
-		{"event-ttl of an hour in microseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000000us"})}, ""},
-		{"event-ttl of an hour in microseconds with a micro sign", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000000µs"})}, ""},
-		{"event-ttl of an hour in microseconds with a Greek mu", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000000μs"})}, ""},
-		{"event-ttl of an hour in nanoseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000000000ns"})}, ""},
+		{"event-ttl of a second", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1s"})}, ""},
+		{"event-ttl of a second in milliseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000ms"})}, ""},
+		{"event-ttl of a second in microseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000000us"})}, ""},
+		{"event-ttl of a second in microseconds with a micro sign", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000000µs"})}, ""},
+		{"event-ttl of a second in microseconds with a Greek mu", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000000μs"})}, ""},
+		{"event-ttl of a second in nanoseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000000000ns"})}, ""},
 		{"event-ttl of an hour with a sign", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "+1h"})}, ""},
 		{"event-ttl of an hour with a leading zero", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "01h"})}, ""},
 		{"event-ttl of an hour in two halves", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "30m30m"})}, ""},
@@ -884,10 +886,9 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"event-ttl of an hour with a point and no fraction", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1.h"})}, ""},
 		{"event-ttl of an hour and a quarter with a leading point", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": ".5h45m"})}, ""},
 		{"event-ttl of an hour in minutes after zero hours", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "0h60m"})}, ""},
-		{"event-ttl of a second short of an hour", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "59m59s"})}, floor},
-		{"event-ttl of a nanosecond short of an hour", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3599999999999ns"})}, floor},
-		{"event-ttl of half an hour", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "30m"})}, floor},
-		{"event-ttl of half an hour with a leading point", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": ".5h"})}, floor},
+		{"event-ttl of a millisecond short of a second", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "999ms"})}, floor},
+		{"event-ttl of a nanosecond short of a second", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "999999999ns"})}, floor},
+		{"event-ttl of half a second with a leading point", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": ".5s"})}, floor},
 		{"event-ttl of zero", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "0"})}, floor},
 		{"event-ttl of zero with a unit", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "0h"})}, floor},
 		{"event-ttl of zero with a sign", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "-0"})}, floor},
@@ -2606,36 +2607,13 @@ func TestDatastoreClassDefaults(t *testing.T) {
 	needsEnvtest(t)
 	obj := example(t, "datastoreclass.yaml", "defaults")
 	unstructured.RemoveNestedField(obj.Object, "spec", "backup", "deltaSnapshotPeriodSeconds")
+	unstructured.RemoveNestedField(obj.Object, "spec", "storage", "reclaimPolicy")
 	expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
 	if seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "backup", "deltaSnapshotPeriodSeconds"); seconds != 300 {
-		t.Fatalf("deltaSnapshotPeriodSeconds = %d, want 300", seconds)
+		t.Errorf("deltaSnapshotPeriodSeconds = %d, want 300", seconds)
 	}
-}
-
-func TestTheCompactionDefaultsComeWithEtcd(t *testing.T) {
-	needsEnvtest(t)
-	for _, c := range []struct {
-		name            string
-		etcd            map[string]any
-		mode, retention string
-	}{
-		{"an etcd without compaction", map[string]any{"quotaBackendBytes": "4Gi"}, "periodic", "15m"},
-		{"an etcd in revision mode", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "1000"}, "revision", "1000"},
-		{"no etcd", nil, "", ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			obj := example(t, "datastoreclass.yaml", "compaction")
-			unstructured.RemoveNestedField(obj.Object, "spec", "etcd")
-			if c.etcd != nil {
-				set(t, obj, c.etcd, "spec", "etcd")
-			}
-			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
-			mode, _, _ := unstructured.NestedString(obj.Object, "spec", "etcd", "autoCompactionMode")
-			retention, _, _ := unstructured.NestedString(obj.Object, "spec", "etcd", "autoCompactionRetention")
-			if mode != c.mode || retention != c.retention {
-				t.Errorf("the class runs compaction %q with retention %q, want %q and %q", mode, retention, c.mode, c.retention)
-			}
-		})
+	if policy, _, _ := unstructured.NestedString(obj.Object, "spec", "storage", "reclaimPolicy"); policy != "Retain" {
+		t.Errorf("reclaimPolicy = %q, want Retain: a class that names none keeps the data of a deleted tenant", policy)
 	}
 }
 
@@ -2700,8 +2678,6 @@ func TestRequestsAndBackupsCannotChange(t *testing.T) {
 
 func TestDatastoreClassValidation(t *testing.T) {
 	needsEnvtest(t)
-	const retention = "autoCompactionRetention must be a duration, or hours of at most 6 digits, in periodic mode, and a number of at most 18 digits in revision mode"
-	swift := map[string]any{"provider": "Swift", "bucket": "lodia-backups", "secretRef": map[string]any{"name": "swift-backups", "namespace": "lodia-system"}}
 	cases := []struct {
 		name  string
 		value any
@@ -2716,18 +2692,10 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a 64-letter bucket", strings.Repeat("b", 64), []string{"spec", "backup", "store", "bucket"}, "spec.backup.store.bucket"},
 		{"an endpoint that is no URL", "https://s3 example.com", []string{"spec", "backup", "store", "endpoint"}, "must be a URL"},
 		{"an endpoint without a scheme", "minio.example.com:9000", []string{"spec", "backup", "store", "endpoint"}, "must begin with http:// or https://"},
-		{"Swift", swift, []string{"spec", "backup", "store"}, ""},
-		{"a full snapshot on 31 February", "0 0 31 2 *", []string{"spec", "backup", "fullSnapshotSchedule"}, "this day never comes, and the backup sidecar would take one full snapshot after another"},
-		{"a defragmentation on 31 February", "0 0 31 2 *", []string{"spec", "etcd", "defragmentationSchedule"}, ""},
-		{"an endpoint beside Swift", "Swift", []string{"spec", "backup", "store", "provider"}, "Swift's endpoint comes from authURL in the credentials Secret"},
-		{"a prefix v1", "v1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
-		{"a prefix x/v1", "x/v1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
-		{"a prefix team-v1", "team-v1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
-		{"a prefix a/team-v1/b", "a/team-v1/b", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
-		{"a prefix /v1", "/v1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
-		{"a prefix v1/", "v1/", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
-		{"a prefix v10", "v10", []string{"spec", "backup", "store", "prefix"}, ""},
-		{"a prefix team-v2", "team-v2", []string{"spec", "backup", "store", "prefix"}, ""},
+		{"GCS", "GCS", []string{"spec", "backup", "store", "provider"}, ""},
+		{"a full snapshot on 31 February", "0 0 31 2 *", []string{"spec", "backup", "fullSnapshotSchedule"}, "this day never comes"},
+		{"a prefix a/v1/b", "a/v1/b", []string{"spec", "backup", "store", "prefix"}, ""},
+		{"a prefix v1", "v1", []string{"spec", "backup", "store", "prefix"}, ""},
 		{"an empty prefix", "", []string{"spec", "backup", "store", "prefix"}, "spec.backup.store.prefix: Too short: must be at least 1 character"},
 		{"a prefix /lodia", "/lodia", []string{"spec", "backup", "store", "prefix"}, "must not begin with /"},
 		{"a prefix /", "/", []string{"spec", "backup", "store", "prefix"}, "must not begin with /"},
@@ -2749,38 +2717,72 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a prefix with a space", "prod x", []string{"spec", "backup", "store", "prefix"}, ""},
 		{"a prefix with +", "prod+x", []string{"spec", "backup", "store", "prefix"}, ""},
 		{"a prefix in Unicode", "pröd", []string{"spec", "backup", "store", "prefix"}, ""},
-		{"a prefix of 253 characters", strings.Repeat("a/v", 84) + "1", []string{"spec", "backup", "store", "prefix"}, "must neither contain v1/ nor end in v1"},
-		{"a zero quota", int64(0), []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
-		{"a negative quota", "-1Gi", []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
+		{"a prefix of 253 characters", strings.Repeat("a", 253), []string{"spec", "backup", "store", "prefix"}, ""},
+		{"a prefix of 254 characters", strings.Repeat("a", 254), []string{"spec", "backup", "store", "prefix"}, "spec.backup.store.prefix: Too long"},
+		{"a quota without its unit", int64(4), []string{"spec", "etcd", "quotaBackendBytes"}, "must be at least 64Mi, such as 4Gi: a number without a unit is in bytes"},
+		{"a quota of a byte less than 64Mi", int64(67108863), []string{"spec", "etcd", "quotaBackendBytes"}, "must be at least 64Mi"},
+		{"a negative quota", "-1Gi", []string{"spec", "etcd", "quotaBackendBytes"}, "must be at least 64Mi"},
+		{"a quota of 64Mi", "64Mi", []string{"spec", "etcd", "quotaBackendBytes"}, ""},
 		{"a quota in bytes", int64(4294967296), []string{"spec", "etcd", "quotaBackendBytes"}, ""},
-		{"periodic retention of 6 digits of hours", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "999999"}, []string{"spec", "etcd"}, ""},
-		{"periodic retention of 7 digits of hours", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "1000000"}, []string{"spec", "etcd"}, retention},
-		{"revision retention of 18 digits", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": strings.Repeat("9", 18)}, []string{"spec", "etcd"}, ""},
-		{"revision retention of 19 digits", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": strings.Repeat("9", 19)}, []string{"spec", "etcd"}, retention},
-		{"revision retention as a duration", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "15m"}, []string{"spec", "etcd"}, retention},
-		{"revision mode beside the default retention", map[string]any{"autoCompactionMode": "revision"}, []string{"spec", "etcd"}, retention},
-		{"a retention as a duration beside the default mode", map[string]any{"autoCompactionRetention": "30m"}, []string{"spec", "etcd"}, ""},
-		{"periodic retention in words", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "15 minutes"}, []string{"spec", "etcd"}, retention},
-		{"negative periodic retention", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "-15m"}, []string{"spec", "etcd"}, retention},
-		{"a compaction mode of its own", "auto", []string{"spec", "etcd", "autoCompactionMode"}, `spec.etcd.autoCompactionMode: Unsupported value: "auto"`},
 		{"no full snapshot kept", int64(0), []string{"spec", "backup", "retention", "fullSnapshots"}, "spec.backup.retention.fullSnapshots in body should be greater than or equal to 1"},
 		{"3651 full snapshots kept", int64(3651), []string{"spec", "backup", "retention", "fullSnapshots"}, "spec.backup.retention.fullSnapshots in body should be less than or equal to 3650"},
 		{"a store provider of its own", "Azure", []string{"spec", "backup", "store", "provider"}, `spec.backup.store.provider: Unsupported value: "Azure"`},
+		{"the store provider ABS", "ABS", []string{"spec", "backup", "store", "provider"}, `spec.backup.store.provider: Unsupported value: "ABS"`},
+		{"the store provider Swift", "Swift", []string{"spec", "backup", "store", "provider"}, `spec.backup.store.provider: Unsupported value: "Swift"`},
+		{"a storage class of a subdomain", "ssd.example.com", []string{"spec", "storage", "storageClassName"}, ""},
+		{"a storage class of 253 characters", longPrefix(253), []string{"spec", "storage", "storageClassName"}, ""},
+		{"a storage class of capitals and an underscore", "Fast_SSD", []string{"spec", "storage", "storageClassName"}, subdomain},
 		{"a reclaim policy of its own", "Recycle", []string{"spec", "storage", "reclaimPolicy"}, `spec.storage.reclaimPolicy: Unsupported value: "Recycle"`},
-		{"a retention of 33 characters", strings.Repeat("1", 33), []string{"spec", "etcd", "autoCompactionRetention"}, "spec.etcd.autoCompactionRetention: Too long"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			obj := example(t, "datastoreclass.yaml", "validation")
 			set(t, obj, c.value, c.path...)
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+			if c.want == "" {
+				expectItsStatefulSet(t, obj)
+			}
 		})
 	}
 }
 
-func TestStorageHoldsFourTimesTheQuota(t *testing.T) {
+func expectItsStatefulSet(t *testing.T, admitted *unstructured.Unstructured) {
+	t.Helper()
+	ensureNamespaces(t, "team-a")
+	class := &lodiav1alpha1.DatastoreClass{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(admitted.Object, class); err != nil {
+		t.Fatal(err)
+	}
+	set, err := etcd.StatefulSet(etcd.Inputs{
+		ControlPlane: &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "4b3b2f0e-6f0a-4f0e-9d55-0d1f3a6c7e21"}},
+		Class:        class, Generation: 1, Members: 1, HelperImage: "registry.example/lodia-etcd:test", EtcdImage: versions.EtcdImage, Revision: "v0.0.0-test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.ResourceVersion = ""
+	if err := k8s.Create(context.Background(), set, client.DryRunAll); err != nil {
+		t.Errorf("the class is taken, and the StatefulSet of its etcd is not: %v", err)
+	}
+}
+
+func TestAClassTakesNoCompactionAndNoDefragmentationOfEtcd(t *testing.T) {
 	needsEnvtest(t)
-	const refused = "storage.size must be at least four times the etcd quota, etcd.quotaBackendBytes or 4Gi: a full snapshot writes two files as large as the database beside it and its log"
+	for field, value := range map[string]string{"autoCompactionMode": "periodic", "autoCompactionRetention": "15m", "defragmentationSchedule": "0 3 * * *"} {
+		t.Run(field, func(t *testing.T) {
+			obj := example(t, "datastoreclass.yaml", "unknown-field")
+			set(t, obj, value, "spec", "etcd", field)
+			err := k8s.Create(context.Background(), obj, client.DryRunAll, client.FieldValidation("Strict"))
+			if err == nil || !strings.Contains(err.Error(), `unknown field "spec.etcd.`+field+`"`) {
+				t.Errorf("want %s refused as an unknown field, got %v", field, err)
+			}
+		})
+	}
+}
+
+func TestStorageHoldsThreeTimesTheQuotaAndTheLogOfEtcd(t *testing.T) {
+	needsEnvtest(t)
+	const refused = "storage.size must be at least three times the etcd quota, etcd.quotaBackendBytes or 4Gi, and 4Gi more: a restore holds the old database, the snapshot and the restored database beside etcd's log"
 	cases := []struct {
 		name string
 		size any
@@ -2791,14 +2793,15 @@ func TestStorageHoldsFourTimesTheQuota(t *testing.T) {
 		{"15Gi without etcd", "15Gi", nil, refused},
 		{"16Gi with an empty etcd", "16Gi", map[string]any{}, ""},
 		{"15Gi with an empty etcd", "15Gi", map[string]any{}, refused},
-		{"6Gi with 1.5Gi", "6Gi", map[string]any{"quotaBackendBytes": "1.5Gi"}, ""},
-		{"6143Mi with 1.5Gi", "6143Mi", map[string]any{"quotaBackendBytes": "1.5Gi"}, refused},
+		{"8704Mi with 1.5Gi", "8704Mi", map[string]any{"quotaBackendBytes": "1.5Gi"}, ""},
+		{"8703Mi with 1.5Gi", "8703Mi", map[string]any{"quotaBackendBytes": "1.5Gi"}, refused},
 		{"16384Mi without etcd", "16384Mi", nil, ""},
-		{"32Gi with 8Gi", "32Gi", map[string]any{"quotaBackendBytes": "8Gi"}, ""},
+		{"28Gi with 8Gi", "28Gi", map[string]any{"quotaBackendBytes": "8Gi"}, ""},
+		{"28671Mi with 8Gi", "28671Mi", map[string]any{"quotaBackendBytes": "8Gi"}, refused},
 		{"17179869184 without etcd", int64(17179869184), nil, ""},
 		{"17179869183 without etcd", int64(17179869183), nil, refused},
-		{"4Gi with 1073741824", "4Gi", map[string]any{"quotaBackendBytes": int64(1073741824)}, ""},
-		{"4095Mi with 1073741824", "4095Mi", map[string]any{"quotaBackendBytes": int64(1073741824)}, refused},
+		{"7Gi with 1073741824", "7Gi", map[string]any{"quotaBackendBytes": int64(1073741824)}, ""},
+		{"7167Mi with 1073741824", "7167Mi", map[string]any{"quotaBackendBytes": int64(1073741824)}, refused},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -2810,6 +2813,9 @@ func TestStorageHoldsFourTimesTheQuota(t *testing.T) {
 				set(t, obj, c.etcd, "spec", "etcd")
 			}
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+			if c.want == "" {
+				expectItsStatefulSet(t, obj)
+			}
 		})
 	}
 }
@@ -2837,14 +2843,12 @@ var schedules = []struct {
 
 func TestScheduleValidation(t *testing.T) {
 	needsEnvtest(t)
-	for _, path := range [][]string{{"spec", "etcd", "defragmentationSchedule"}, {"spec", "backup", "fullSnapshotSchedule"}} {
-		for _, c := range schedules {
-			t.Run(strings.Join(path[1:], ".")+"/"+c.schedule, func(t *testing.T) {
-				obj := example(t, "datastoreclass.yaml", "schedule")
-				set(t, obj, c.schedule, path...)
-				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
-			})
-		}
+	for _, c := range schedules {
+		t.Run(c.schedule, func(t *testing.T) {
+			obj := example(t, "datastoreclass.yaml", "schedule")
+			set(t, obj, c.schedule, "spec", "backup", "fullSnapshotSchedule")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
 	}
 }
 
@@ -2893,7 +2897,7 @@ func TestAFullSnapshotIsRefusedOnlyOnADayThatNeverComes(t *testing.T) {
 				}
 				next := schedule.Next(now)
 				if got := never.MatchString(expression); got != next.IsZero() {
-					t.Errorf("the rule refuses %q: %t, and the sidecar's next snapshot is at %s", expression, got, next)
+					t.Errorf("the rule refuses %q: %t, and the next snapshot is at %s", expression, got, next)
 				}
 				if next.IsZero() {
 					refused++
@@ -2906,7 +2910,7 @@ func TestAFullSnapshotIsRefusedOnlyOnADayThatNeverComes(t *testing.T) {
 	}
 }
 
-func TestTheBackupSidecarParsesEveryAcceptedSchedule(t *testing.T) {
+func TestEveryAcceptedScheduleParses(t *testing.T) {
 	for _, c := range schedules {
 		_, err := cron.ParseStandard(c.schedule)
 		if (err == nil) != c.parses || c.want == "" && err != nil {

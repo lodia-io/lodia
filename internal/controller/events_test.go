@@ -29,7 +29,10 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-const apiServersRepair = "ipallocator-repair-controller"
+const (
+	apiServersRepair = "ipallocator-repair-controller"
+	recordsNothing   = "lodia-datastore-members"
+)
 
 var recorders = map[string]string{
 	"lodia.io/backup":              "Backup",
@@ -49,6 +52,9 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 	for _, role := range generatedRoles(t) {
 		user := role.Name
 		bind(t, k8s, role, user)
+		if user == recordsNothing {
+			continue
+		}
 		for _, verb := range []string{"create", "patch"} {
 			allowed(t, k8s, user, ns.Name, verb)
 		}
@@ -145,7 +151,7 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 func generatedRoles(t *testing.T) []*rbacv1.ClusterRole {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "..", "charts", "lodia", "files", "rbac", "*.yaml"))
-	if err != nil || len(files) != 6 {
+	if err != nil || len(files) != 7 {
 		t.Fatalf("the generated ClusterRoles are %v: %v", files, err)
 	}
 	var roles []*rbacv1.ClusterRole
@@ -169,21 +175,6 @@ func asTheOperator(t *testing.T, k8s client.Client, cfg *rest.Config) *rest.Conf
 	for _, role := range generatedRoles(t) {
 		role.Name = "operator-" + role.Name
 		bind(t, k8s, role, user)
-	}
-	druid := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "etcd-druid"}}
-	deployment := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: "lodia-etcd-druid", Namespace: druid.Name},
-		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, ResourceNames: []string{"etcd-druid"}, Verbs: []string{"get"}}},
-	}
-	binding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "lodia-etcd-druid", Namespace: druid.Name},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: deployment.Name},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
-	}
-	for _, obj := range []client.Object{druid, deployment, binding} {
-		if err := k8s.Create(t.Context(), obj); err != nil {
-			t.Fatal(err)
-		}
 	}
 	allowed(t, k8s, user, "", "create")
 	operator := rest.CopyConfig(cfg)

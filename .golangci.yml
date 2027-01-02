@@ -35,15 +35,61 @@ linters:
   settings:
     depguard:
       rules:
-        etcd-druid:
+        etcd-engine:
           list-mode: lax
           files:
             - "!$test"
             - "!${config-path}/test/**"
-            - "!${config-path}/internal/etcddruid/**"
+            - "!${config-path}/internal/buildertest/**"
+            - "!${config-path}/internal/controller/datastore/**"
+            - "!${config-path}/internal/controller/workloads/**"
+            - "!${config-path}/internal/etcd/etcdtest/**"
+            - "!${config-path}/internal/etcd/members/**"
+            - "!${config-path}/internal/metrics/**"
+            - "!${config-path}/internal/operator/**"
+            - "!${config-path}/internal/rehearsal/**"
           deny:
-            - pkg: github.com/gardener/etcd-druid
-              desc: only internal/etcddruid names etcd-druid in production code
+            - pkg: go.lodia.io/lodia/internal/etcd$
+              desc: what this package needs to know of a tenant's etcd is in internal/contract or in the status
+        etcd-page:
+          list-mode: strict
+          files:
+            - "!$test"
+            - "${config-path}/internal/etcdpage/**"
+          allow:
+            - $gostd
+        etcd-pod:
+          list-mode: lax
+          files:
+            - "!$test"
+            - "${config-path}/cmd/lodia-etcd*/**"
+            - "${config-path}/internal/etcd/helper/**"
+            - "${config-path}/internal/etcd/agent/**"
+            - "${config-path}/internal/etcdpage/**"
+          deny:
+            - pkg: k8s.io/
+              desc: the programs of an etcd pod link no library of Kubernetes
+            - pkg: sigs.k8s.io/controller-runtime
+              desc: the programs of an etcd pod link no library of Kubernetes
+            - pkg: go.lodia.io/lodia/api
+              desc: what an etcd pod shares with the operator is in internal/etcdpage
+            - pkg: go.lodia.io/lodia/internal/contract
+              desc: what an etcd pod shares with the operator is in internal/etcdpage
+            - pkg: go.lodia.io/lodia/internal/controller
+              desc: what an etcd pod shares with the operator is in internal/etcdpage
+        etcd-server:
+          list-mode: lax
+          files:
+            - "!${config-path}/internal/etcd/helper/**"
+          deny:
+            - pkg: go.etcd.io/etcd/server/v3
+              desc: only internal/etcd/helper links etcd's server, and a test starts etcd's release binary
+            - pkg: go.etcd.io/raft/v3
+              desc: only internal/etcd/helper links etcd's server, and a test starts etcd's release binary
+            - pkg: go.etcd.io/bbolt
+              desc: only internal/etcd/helper links etcd's server, and a test starts etcd's release binary
+            - pkg: go.etcd.io/etcd/etcdutl/v3
+              desc: only internal/etcd/helper links etcd's server, and a test starts etcd's release binary
         object-store:
           list-mode: lax
           files:
@@ -52,6 +98,10 @@ linters:
             - pkg: github.com/aws/aws-sdk-go
               desc: only internal/objectstore builds a client of an object store
             - pkg: github.com/aws/smithy-go
+              desc: only internal/objectstore builds a client of an object store
+            - pkg: google.golang.org/api
+              desc: only internal/objectstore builds a client of an object store
+            - pkg: golang.org/x/oauth2
               desc: only internal/objectstore builds a client of an object store
     exhaustive:
       default-signifies-exhaustive: true
@@ -66,6 +116,10 @@ linters:
         - pattern: ^clientcmd\.(RESTConfigFromKubeConfig|NewClientConfigFromBytes)$
           pkg: ^k8s\.io/client-go/tools/clientcmd$
           msg: it opens the files that a kubeconfig names, use tenantclient.Config()
+        # etcd-members
+        - pattern: \.(MemberAdd|MemberAddAsLearner|MemberPromote|MemberRemove|MoveLeader|AlarmDisarm|Defragment)$
+          pkg: ^go\.etcd\.io/etcd/(client/v3|api/v3/etcdserverpb)$
+          msg: only internal/etcd/members tells the members of an etcd what to do
     gocritic:
       enabled-tags: [diagnostic, performance]
       disabled-checks: [hugeParam, rangeValCopy]
@@ -94,6 +148,13 @@ linters:
     rules:
       - path: _test\.go
         linters: [bodyclose, errchkjson, fatcontext, forbidigo, gosec, noctx, perfsprint]
+      - path: ^internal/etcd/members/
+        linters: [forbidigo]
+        text: only internal/etcd/members tells
+      # The space reconciler frees a full etcd.
+      - path: ^internal/controller/datastore/space\.go$
+        linters: [forbidigo]
+        text: \.(AlarmDisarm|Defragment)\b.*only internal/etcd/members tells
 
 formatters:
   enable:

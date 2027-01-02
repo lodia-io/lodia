@@ -4,6 +4,7 @@
 package objectstore_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -22,13 +23,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -37,54 +36,12 @@ import (
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
-	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/objectstore"
+	"go.lodia.io/lodia/internal/objectstore/storetest"
 )
 
-var metadataRequests atomic.Int64
-
 func TestMain(m *testing.M) {
-	os.Exit(isolated(m))
-}
-
-func isolated(m *testing.M) int {
-	home, err := os.MkdirTemp("", "objectstore-home-")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer func() { _ = os.RemoveAll(home) }()
-	for _, env := range os.Environ() {
-		if name, _, _ := strings.Cut(env, "="); strings.HasPrefix(name, "AWS_") {
-			if err := os.Unsetenv(name); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 1
-			}
-		}
-	}
-	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		metadataRequests.Add(1)
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer metadata.Close()
-	for name, value := range map[string]string{
-		"HOME":                              home,
-		"XDG_CONFIG_HOME":                   home,
-		"AWS_CONFIG_FILE":                   filepath.Join(home, "no-config"),
-		"AWS_SHARED_CREDENTIALS_FILE":       filepath.Join(home, "no-credentials"),
-		"AWS_EC2_METADATA_SERVICE_ENDPOINT": metadata.URL,
-	} {
-		if err := os.Setenv(name, value); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-	}
-	code := m.Run()
-	if n := metadataRequests.Load(); n > 0 {
-		fmt.Fprintf(os.Stderr, "%d requests reached the instance metadata service\n", n)
-		return 1
-	}
-	return code
+	os.Exit(storetest.Run(m))
 }
 
 const (
@@ -108,21 +65,11 @@ func secret(endpoint string) objectstore.Credentials {
 	return c
 }
 
-func location(f *fakeS3, prefix string) objectstore.Location {
+func location(f *storetest.S3, prefix string) objectstore.Location {
 	return objectstore.Location{Provider: "S3", Endpoint: f.URL, Bucket: bucket, Prefix: prefix}
 }
 
-func clean(t *testing.T) {
-	t.Helper()
-	before := metadataRequests.Load()
-	t.Cleanup(func() {
-		if n := metadataRequests.Load() - before; n > 0 {
-			t.Errorf("%d requests reached the instance metadata service", n)
-		}
-	})
-}
-
-func deleteAll(t *testing.T, f *fakeS3, l objectstore.Location, c objectstore.Credentials) objectstore.Progress {
+func deleteAll(t *testing.T, f *storetest.S3, l objectstore.Location, c objectstore.Credentials) objectstore.Progress {
 	t.Helper()
 	progress, err := objectstore.Delete(t.Context(), l, c)
 	if err != nil {
@@ -131,7 +78,7 @@ func deleteAll(t *testing.T, f *fakeS3, l objectstore.Location, c objectstore.Cr
 	if !progress.Empty {
 		t.Fatalf("Delete found the prefix not empty after deleting %d", progress.Deleted)
 	}
-	for _, signed := range f.signatures() {
+	for _, signed := range f.Signatures() {
 		if signed != "the-tenants-key eu-central-1" {
 			t.Errorf("a request was signed by %q, want the Secret's key in its region", signed)
 		}
@@ -139,31 +86,31 @@ func deleteAll(t *testing.T, f *fakeS3, l objectstore.Location, c objectstore.Cr
 	return progress
 }
 
-func remaining(f *fakeS3, prefix string) []string {
-	entries, uploads := f.under(prefix)
+func remaining(f *storetest.S3, prefix string) []string {
+	entries, uploads := f.Under(prefix)
 	var left []string
 	for _, e := range entries {
 		kind := "version"
-		if e.marker {
+		if e.Marker {
 			kind = "marker"
 		}
-		left = append(left, fmt.Sprintf("%s %s %s", kind, e.key, e.versionID))
+		left = append(left, fmt.Sprintf("%s %s %s", kind, e.Key, e.VersionID))
 	}
 	for _, u := range uploads {
-		left = append(left, "upload "+u.key)
+		left = append(left, "upload "+u.Key)
 	}
 	return left
 }
 
 func TestAnUnversionedPrefixIsDeletedAndItsNeighboursKept(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.page = 2
-	f.put(ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Incr-00000011-00000020-2", ownPrefix+"/v2/Incr-00000021-00000030-3", ownPrefix+"/v2/Incr-00000031-00000040-4", ownPrefix+"/v2/Incr-00000041-00000050-5")
-	f.startUpload(ownPrefix+"/v2/Full-00000000-00000060-6", ownPrefix+"/v2/Full-00000000-00000070-7", ownPrefix+"/v2/Full-00000000-00000080-8")
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.Page = 2
+	f.Put(ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Incr-00000011-00000020-2", ownPrefix+"/v2/Incr-00000021-00000030-3", ownPrefix+"/v2/Incr-00000031-00000040-4", ownPrefix+"/v2/Incr-00000041-00000050-5")
+	f.StartUpload(ownPrefix+"/v2/Full-00000000-00000060-6", ownPrefix+"/v2/Full-00000000-00000070-7", ownPrefix+"/v2/Full-00000000-00000080-8")
 	neighbour := ownPrefix + "x"
-	f.put(neighbour+"/v2/Full-00000000-00000010-1", "prod/"+namespaceUID+"/controlplanes/other/v2/Full-1")
-	f.startUpload(neighbour + "/v2/Full-00000000-00000020-2")
+	f.Put(neighbour+"/v2/Full-00000000-00000010-1", "prod/"+namespaceUID+"/controlplanes/other/v2/Full-1")
+	f.StartUpload(neighbour + "/v2/Full-00000000-00000020-2")
 
 	progress := deleteAll(t, f, location(f, ownPrefix), secret(""))
 	if progress.Deleted != 8 {
@@ -178,7 +125,7 @@ func TestAnUnversionedPrefixIsDeletedAndItsNeighboursKept(t *testing.T) {
 	if left := remaining(f, "prod/"+namespaceUID+"/controlplanes/other/"); len(left) != 1 {
 		t.Errorf("another prefix keeps %v, want its object", left)
 	}
-	for _, prefix := range f.listed() {
+	for _, prefix := range f.Listed() {
 		if prefix != ownPrefix+"/" {
 			t.Errorf("a listing asked for prefix %q, want %q", prefix, ownPrefix+"/")
 		}
@@ -188,19 +135,19 @@ func TestAnUnversionedPrefixIsDeletedAndItsNeighboursKept(t *testing.T) {
 func TestAVersionedPrefixIsDeletedVersionByVersion(t *testing.T) {
 	for _, versioning := range []string{"Enabled", "Suspended"} {
 		t.Run(versioning, func(t *testing.T) {
-			clean(t)
-			f := newFakeS3(t)
-			f.versioning = "Enabled"
-			f.page = 3
+			storetest.Clean(t)
+			f := storetest.New(t, bucket)
+			f.Versioning = "Enabled"
+			f.Page = 3
 			full, delta := ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Incr-00000011-00000020-2"
-			f.put(full, full, delta)
-			f.deleteMarker(delta)
-			f.put(ownPrefix + "/v2/Incr-00000021-00000030-3")
-			f.startUpload(ownPrefix + "/v2/Full-00000000-00000040-4")
+			f.Put(full, full, delta)
+			f.DeleteMarker(delta)
+			f.Put(ownPrefix + "/v2/Incr-00000021-00000030-3")
+			f.StartUpload(ownPrefix + "/v2/Full-00000000-00000040-4")
 			neighbour := ownPrefix + "x/v2/Full-00000000-00000010-1"
-			f.put(neighbour, neighbour)
-			f.deleteMarker(neighbour)
-			f.versioning = versioning
+			f.Put(neighbour, neighbour)
+			f.DeleteMarker(neighbour)
+			f.Versioning = versioning
 
 			deleteAll(t, f, location(f, ownPrefix), secret(""))
 			if left := remaining(f, ownPrefix+"/"); len(left) > 0 {
@@ -209,7 +156,7 @@ func TestAVersionedPrefixIsDeletedVersionByVersion(t *testing.T) {
 			if left := remaining(f, ownPrefix+"x/"); len(left) != 3 {
 				t.Errorf("the neighbour keeps %v, want its two versions and its marker", left)
 			}
-			if slices.ContainsFunc(f.calls(), func(call string) bool { return strings.Contains(call, "list-type=2") }) {
+			if slices.ContainsFunc(f.Calls(), func(call string) bool { return strings.Contains(call, "list-type=2") }) {
 				t.Error("a versioned bucket was listed by ListObjectsV2, which shows no version and no marker")
 			}
 		})
@@ -217,12 +164,12 @@ func TestAVersionedPrefixIsDeletedVersionByVersion(t *testing.T) {
 }
 
 func TestEmptyComesOnlyFromAListing(t *testing.T) {
-	clean(t)
+	storetest.Clean(t)
 	defer objectstore.SetBudget(time.Second)()
-	f := newFakeS3(t)
+	f := storetest.New(t, bucket)
 	kept := ownPrefix + "/v2/Full-00000000-00000010-1"
-	f.put(kept, ownPrefix+"/v2/Incr-00000011-00000020-2")
-	f.sticky[kept] = true
+	f.Put(kept, ownPrefix+"/v2/Incr-00000011-00000020-2")
+	f.Sticky[kept] = true
 	progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 	if err != nil {
 		t.Fatal(err)
@@ -233,23 +180,23 @@ func TestEmptyComesOnlyFromAListing(t *testing.T) {
 }
 
 func TestAnUploadKeepsThePrefixFromEmpty(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.startUpload(ownPrefix + "/v2/Full-00000000-00000010-1")
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.StartUpload(ownPrefix + "/v2/Full-00000000-00000010-1")
 	deleteAll(t, f, location(f, ownPrefix), secret(""))
 	if left := remaining(f, ownPrefix+"/"); len(left) > 0 {
 		t.Errorf("left under the prefix: %v", left)
 	}
-	if !slices.ContainsFunc(f.calls(), func(call string) bool { return strings.HasPrefix(call, "DELETE uploadId=") }) {
+	if !slices.ContainsFunc(f.Calls(), func(call string) bool { return strings.HasPrefix(call, "DELETE uploadId=") }) {
 		t.Error("no upload was aborted")
 	}
 }
 
 func TestUploadsBeyondOnePageAreAllAbortedBeforeThePrefixIsEmpty(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.page = 2
-	f.startUpload(ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Full-00000000-00000020-2", ownPrefix+"/v2/Full-00000000-00000030-3")
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.Page = 2
+	f.StartUpload(ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Full-00000000-00000020-2", ownPrefix+"/v2/Full-00000000-00000030-3")
 	progress := deleteAll(t, f, location(f, ownPrefix), secret(""))
 	if progress.Deleted != 3 {
 		t.Errorf("Delete says it deleted %d, want the 3 uploads", progress.Deleted)
@@ -260,15 +207,15 @@ func TestUploadsBeyondOnePageAreAllAbortedBeforeThePrefixIsEmpty(t *testing.T) {
 }
 
 func TestAnUploadGoneBeforeItIsAbortedDoesNotFailTheCall(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.finishing = true
-	f.startUpload(ownPrefix + "/v2/Full-00000000-00000010-1")
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.Finishing = true
+	f.StartUpload(ownPrefix + "/v2/Full-00000000-00000010-1")
 	progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 	if err != nil || !progress.Empty {
 		t.Fatalf("got %+v, %v; want the prefix empty, since the upload that was gone needs no abort", progress, err)
 	}
-	if !slices.ContainsFunc(f.calls(), func(call string) bool { return strings.HasPrefix(call, "DELETE uploadId=") }) {
+	if !slices.ContainsFunc(f.Calls(), func(call string) bool { return strings.HasPrefix(call, "DELETE uploadId=") }) {
 		t.Error("no upload was aborted, so the test holds nothing")
 	}
 }
@@ -281,16 +228,6 @@ func refused(t *testing.T, err error, code string) {
 	}
 	if r.Code != code {
 		t.Fatalf("refused with %s (%s), want %s", r.Code, r.Message, code)
-	}
-}
-
-func TestAGoneBucketLeavesNothingToDelete(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.gone = true
-	progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
-	if err != nil || !progress.Empty {
-		t.Fatalf("got %+v, %v; want the prefix empty", progress, err)
 	}
 }
 
@@ -310,25 +247,25 @@ func TestTheStoresRefusalsHold(t *testing.T) {
 		{"a gateway without GetBucketVersioning", http.StatusNotImplemented, "NotImplemented"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			clean(t)
-			f := newFakeS3(t)
-			f.refuseStatus, f.refuseCode = c.status, c.code
+			storetest.Clean(t)
+			f := storetest.New(t, bucket)
+			f.RefuseStatus, f.RefuseCode = c.status, c.code
 			_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 			refused(t, err, c.code)
 		})
 	}
 	t.Run("a redirect is not followed", func(t *testing.T) {
-		clean(t)
-		elsewhere := newFakeS3(t)
+		storetest.Clean(t)
+		elsewhere := storetest.New(t, bucket)
 		redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Location", elsewhere.URL+r.URL.RequestURI())
-			s3Error(w, http.StatusMovedPermanently, "PermanentRedirect")
+			storetest.Error(w, http.StatusMovedPermanently, "PermanentRedirect")
 		}))
 		t.Cleanup(redirecting.Close)
 		l := objectstore.Location{Provider: "S3", Endpoint: redirecting.URL, Bucket: bucket, Prefix: ownPrefix}
 		_, err := objectstore.Delete(t.Context(), l, secret(""))
 		refused(t, err, "PermanentRedirect")
-		if calls := elsewhere.calls(); len(calls) > 0 {
+		if calls := elsewhere.Calls(); len(calls) > 0 {
 			t.Errorf("the redirect was followed: %v", calls)
 		}
 	})
@@ -337,40 +274,40 @@ func TestTheStoresRefusalsHold(t *testing.T) {
 func TestAListingAnsweredWith400IsRefused(t *testing.T) {
 	for _, c := range []struct {
 		operation, versioning string
-		answer                failure
+		answer                storetest.Failure
 		refused               bool
 	}{
-		{"ListObjectsV2", "", failure{http.StatusBadRequest, "InvalidArgument"}, true},
-		{"ListObjectVersions", "Enabled", failure{http.StatusBadRequest, "InvalidArgument"}, true},
-		{"ListMultipartUploads", "", failure{http.StatusBadRequest, "InvalidArgument"}, true},
-		{"ListObjectsV2", "", failure{http.StatusInternalServerError, "InternalError"}, false},
-		{"GetBucketVersioning", "", failure{http.StatusBadRequest, "InvalidArgument"}, false},
+		{"ListObjectsV2", "", storetest.Failure{Status: http.StatusBadRequest, Code: "InvalidArgument"}, true},
+		{"ListObjectVersions", "Enabled", storetest.Failure{Status: http.StatusBadRequest, Code: "InvalidArgument"}, true},
+		{"ListMultipartUploads", "", storetest.Failure{Status: http.StatusBadRequest, Code: "InvalidArgument"}, true},
+		{"ListObjectsV2", "", storetest.Failure{Status: http.StatusInternalServerError, Code: "InternalError"}, false},
+		{"GetBucketVersioning", "", storetest.Failure{Status: http.StatusBadRequest, Code: "InvalidArgument"}, false},
 	} {
-		t.Run(fmt.Sprintf("%s answered %d %s", c.operation, c.answer.status, c.answer.code), func(t *testing.T) {
-			clean(t)
-			f := newFakeS3(t)
-			f.versioning = c.versioning
-			f.put(ownPrefix + "/v2/Full-00000000-00000010-1")
-			f.failing[c.operation] = c.answer
+		t.Run(fmt.Sprintf("%s answered %d %s", c.operation, c.answer.Status, c.answer.Code), func(t *testing.T) {
+			storetest.Clean(t)
+			f := storetest.New(t, bucket)
+			f.Versioning = c.versioning
+			f.Put(ownPrefix + "/v2/Full-00000000-00000010-1")
+			f.Failing[c.operation] = c.answer
 			progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 			if progress.Empty {
-				t.Fatalf("Delete says the prefix is empty after %s was answered %d", c.operation, c.answer.status)
+				t.Fatalf("Delete says the prefix is empty after %s was answered %d", c.operation, c.answer.Status)
 			}
 			if c.refused {
-				refused(t, err, c.answer.code)
+				refused(t, err, c.answer.Code)
 				return
 			}
 			var r *objectstore.Refused
-			if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), c.answer.code) {
-				t.Fatalf("got %v, want a failure naming %s", err, c.answer.code)
+			if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), c.answer.Code) {
+				t.Fatalf("got %v, want a failure naming %s", err, c.answer.Code)
 			}
 		})
 	}
 }
 
 func TestOnlyAnObjectsOwnPrefixIsDeleted(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
 	for _, prefix := range []string{
 		"",
 		"prod",
@@ -401,7 +338,7 @@ func TestOnlyAnObjectsOwnPrefixIsDeleted(t *testing.T) {
 		_, err := objectstore.Delete(t.Context(), location(f, prefix), secret(""))
 		refused(t, err, "NotAnObjectsPrefix")
 	}
-	if calls := f.calls(); len(calls) > 0 {
+	if calls := f.Calls(); len(calls) > 0 {
 		t.Errorf("the store was called for a prefix that is not an object's own: %v", calls)
 	}
 	for _, prefix := range []string{
@@ -423,18 +360,18 @@ func TestAListedKeyOutsideThePrefixRefusesTheCall(t *testing.T) {
 	for _, c := range []struct {
 		name       string
 		versioning string
-		plant      func(f *fakeS3, key string)
+		plant      func(f *storetest.S3, key string)
 	}{
-		{"an object", "", func(f *fakeS3, key string) { f.put(key) }},
-		{"a version", "Enabled", func(f *fakeS3, key string) { f.put(key) }},
-		{"a delete marker", "Enabled", func(f *fakeS3, key string) { f.deleteMarker(key) }},
-		{"an upload", "", func(f *fakeS3, key string) { f.startUpload(key) }},
+		{"an object", "", func(f *storetest.S3, key string) { f.Put(key) }},
+		{"a version", "Enabled", func(f *storetest.S3, key string) { f.Put(key) }},
+		{"a delete marker", "Enabled", func(f *storetest.S3, key string) { f.DeleteMarker(key) }},
+		{"an upload", "", func(f *storetest.S3, key string) { f.StartUpload(key) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			clean(t)
-			f := newFakeS3(t)
-			f.versioning = c.versioning
-			f.ignorePrefix = true
+			storetest.Clean(t)
+			f := storetest.New(t, bucket)
+			f.Versioning = c.versioning
+			f.IgnorePrefix = true
 			c.plant(f, ownPrefix+"/v2/Full-00000000-00000010-1")
 			c.plant(f, foreign)
 			progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
@@ -445,7 +382,7 @@ func TestAListedKeyOutsideThePrefixRefusesTheCall(t *testing.T) {
 			if progress != (objectstore.Progress{}) {
 				t.Errorf("Delete says %+v after a listing outside the prefix", progress)
 			}
-			for _, call := range f.calls() {
+			for _, call := range f.Calls() {
 				if strings.HasPrefix(call, http.MethodPost+" ") || strings.HasPrefix(call, http.MethodDelete+" ") {
 					t.Errorf("the store was asked to delete after a listing outside the prefix: %s", call)
 				}
@@ -471,24 +408,24 @@ var listings = []listing{
 	{"ListMultipartUploads of a versioned bucket", "ListMultipartUploads", "ListMultipartUploadsResult", "Enabled", "Bucket"},
 }
 
-func (l listing) store(t *testing.T) *fakeS3 {
+func (l listing) store(t *testing.T) *storetest.S3 {
 	t.Helper()
-	clean(t)
-	f := newFakeS3(t)
-	f.versioning = l.versioning
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.Versioning = l.versioning
 	l.plant(f, ownPrefix+"/v2/Full-00000000-00000010-1")
 	return f
 }
 
-func (l listing) plant(f *fakeS3, key string) {
+func (l listing) plant(f *storetest.S3, key string) {
 	if l.operation == "ListMultipartUploads" {
-		f.startUpload(key)
+		f.StartUpload(key)
 		return
 	}
-	f.put(key)
+	f.Put(key)
 }
 
-func (l listing) refusedAndUntouched(t *testing.T, f *fakeS3, progress objectstore.Progress, err error, found string) {
+func (l listing) refusedAndUntouched(t *testing.T, f *storetest.S3, progress objectstore.Progress, err error, found string) {
 	t.Helper()
 	refused(t, err, "ListingNotAsked")
 	var r *objectstore.Refused
@@ -505,9 +442,9 @@ func (l listing) refusedAndUntouched(t *testing.T, f *fakeS3, progress objectsto
 	untouched(t, f)
 }
 
-func untouched(t *testing.T, f *fakeS3) {
+func untouched(t *testing.T, f *storetest.S3) {
 	t.Helper()
-	for _, call := range f.calls() {
+	for _, call := range f.Calls() {
 		if strings.HasPrefix(call, http.MethodPost+" ") || strings.HasPrefix(call, http.MethodDelete+" ") {
 			t.Errorf("the store was asked to delete after an answer that is not the listing asked: %s", call)
 		}
@@ -523,7 +460,7 @@ func echoing(element string, name, prefix *string) func(string) string {
 		if value == nil {
 			return pattern.ReplaceAllLiteralString(body, "")
 		}
-		return pattern.ReplaceAllLiteralString(body, "<"+element+">"+escaped(*value)+"</"+element+">")
+		return pattern.ReplaceAllLiteralString(body, "<"+element+">"+storetest.Escaped(*value)+"</"+element+">")
 	}
 	return func(body string) string {
 		return set(set(body, element, name), "Prefix", prefix)
@@ -534,7 +471,7 @@ func TestAnAnswerThatIsNotTheListingAskedIsRefused(t *testing.T) {
 	asked := ownPrefix + "/"
 	snapshot := ownPrefix + "/v2/Full-00000000-00000010-1"
 	document := func(root, body string) string {
-		return `<?xml version="1.0" encoding="UTF-8"?><` + root + ` xmlns="` + s3Namespace + `">` + body + `</` + root + `>`
+		return `<?xml version="1.0" encoding="UTF-8"?><` + root + ` xmlns="` + storetest.Namespace + `">` + body + `</` + root + `>`
 	}
 	carrying := func(element, entries string) string {
 		return `<` + element + `>` + bucket + `</` + element + `><Prefix>` + asked + `</Prefix>` + entries
@@ -558,7 +495,7 @@ func TestAnAnswerThatIsNotTheListingAskedIsRefused(t *testing.T) {
 			}
 			t.Run(l.name+" answered with "+answer.name, func(t *testing.T) {
 				f := l.store(t)
-				f.replace[l.operation] = func(string) string { return answer.body }
+				f.Replace[l.operation] = func(string) string { return answer.body }
 				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 				found := "it holds no XML element"
 				if answer.root != "" {
@@ -574,7 +511,7 @@ func TestAnEmptyPageThatSaysThatMoreFollowIsRefused(t *testing.T) {
 	for _, l := range listings {
 		t.Run(l.name, func(t *testing.T) {
 			f := l.store(t)
-			f.page = 0
+			f.Page = 0
 			_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 			refused(t, err, "ListingIncomplete")
 		})
@@ -588,7 +525,7 @@ func TestAnAnswerWithTheRootAskedIsTakenWhateverItNames(t *testing.T) {
 		answer func(l listing) func(string) string
 	}{
 		{"its root in no namespace", func(listing) func(string) string {
-			return func(body string) string { return strings.Replace(body, ` xmlns="`+s3Namespace+`"`, "", 1) }
+			return func(body string) string { return strings.Replace(body, ` xmlns="`+storetest.Namespace+`"`, "", 1) }
 		}},
 		{"an XML declaration and a comment before its root", func(listing) func(string) string {
 			return func(body string) string { return `<?xml version="1.0" encoding="UTF-8"?><!-- a gateway --> ` + body }
@@ -611,7 +548,7 @@ func TestAnAnswerWithTheRootAskedIsTakenWhateverItNames(t *testing.T) {
 		for _, l := range listings {
 			t.Run(l.name+" answered with "+c.name, func(t *testing.T) {
 				f := l.store(t)
-				f.replace[l.operation] = c.answer(l)
+				f.Replace[l.operation] = c.answer(l)
 				deleteAll(t, f, location(f, ownPrefix), secret(""))
 				if left := remaining(f, ownPrefix+"/"); len(left) != 0 {
 					t.Errorf("the prefix keeps %v, want nothing", left)
@@ -633,9 +570,9 @@ func TestAKeyOutsideThePrefixIsRefusedWhateverTheListingNames(t *testing.T) {
 		for _, l := range listings {
 			t.Run(l.name+" answered with "+c.name, func(t *testing.T) {
 				f := l.store(t)
-				f.ignorePrefix = true
+				f.IgnorePrefix = true
 				l.plant(f, foreign)
-				f.replace[l.operation] = echoing(l.element, new(bucket), c.prefix)
+				f.Replace[l.operation] = echoing(l.element, new(bucket), c.prefix)
 				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 				refused(t, err, "KeyOutsideThePrefix")
 				if progress != (objectstore.Progress{}) {
@@ -661,7 +598,7 @@ func TestAnErrorRootIsLeftToTheSDK(t *testing.T) {
 		for _, l := range listings {
 			t.Run(l.name+" answered 200 with "+c.name, func(t *testing.T) {
 				f := l.store(t)
-				f.replace[l.operation] = func(string) string {
+				f.Replace[l.operation] = func(string) string {
 					return `<?xml version="1.0" encoding="UTF-8"?><` + c.root + `><Code>` + c.code + `</Code><Message>the fake store answers ` + c.code + `</Message></` + c.root + `>`
 				}
 				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
@@ -684,21 +621,21 @@ func TestAnErrorRootIsLeftToTheSDK(t *testing.T) {
 func TestOnlyAnAnswerOf2xxIsCheckedForItsRoot(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		answer  canned
+		answer  storetest.Canned
 		code    string
 		refused bool
 	}{
-		{"204 with an empty body", canned{http.StatusNoContent, ""}, "ListingNotAsked", true},
-		{"503 with an empty body", canned{http.StatusServiceUnavailable, ""}, "ServiceUnavailable", false},
-		{"403 with an HTML page", canned{http.StatusForbidden, `<html><head><title>403 Forbidden</title></head><body><h1>Forbidden</h1></body></html>`}, "Forbidden", true},
+		{"204 with an empty body", storetest.Canned{Status: http.StatusNoContent, Body: ""}, "ListingNotAsked", true},
+		{"503 with an empty body", storetest.Canned{Status: http.StatusServiceUnavailable, Body: ""}, "ServiceUnavailable", false},
+		{"403 with an HTML page", storetest.Canned{Status: http.StatusForbidden, Body: `<html><head><title>403 Forbidden</title></head><body><h1>Forbidden</h1></body></html>`}, "Forbidden", true},
 	} {
 		for _, l := range listings {
 			t.Run(l.name+" answered "+c.name, func(t *testing.T) {
 				f := l.store(t)
-				f.canned[l.operation] = c.answer
+				f.Canned[l.operation] = c.answer
 				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 				if progress.Empty {
-					t.Fatalf("Delete says the prefix is empty after %s was answered %d", l.operation, c.answer.status)
+					t.Fatalf("Delete says the prefix is empty after %s was answered %d", l.operation, c.answer.Status)
 				}
 				var r *objectstore.Refused
 				switch {
@@ -752,7 +689,7 @@ func TestAnAnswerNotWellFormedBeforeItsRootIsRefused(t *testing.T) {
 		for _, l := range listings {
 			t.Run(l.name+" answered with "+answer.name, func(t *testing.T) {
 				f := l.store(t)
-				f.replace[l.operation] = func(string) string { return answer.body }
+				f.Replace[l.operation] = func(string) string { return answer.body }
 				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 				l.refusedAndUntouched(t, f, progress, err, "it is not well-formed XML before its root")
 			})
@@ -764,8 +701,8 @@ func TestABodyTheTransportCutsBeforeItsRootIsAFailureAndNotARefusal(t *testing.T
 	for _, l := range listings {
 		t.Run(l.name, func(t *testing.T) {
 			f := l.store(t)
-			f.replace[l.operation] = func(string) string { return `<?xml version="1.0" encoding="UTF-8"?><` + l.root + ` xmlns="` }
-			f.declared[l.operation] = 1024
+			f.Replace[l.operation] = func(string) string { return `<?xml version="1.0" encoding="UTF-8"?><` + l.root + ` xmlns="` }
+			f.Declared[l.operation] = 1024
 			progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 			var r *objectstore.Refused
 			if err == nil || errors.As(err, &r) || !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -787,7 +724,7 @@ func TestAnXMLDeclarationTheDecoderRefusesIsAFailureAndNotARefusal(t *testing.T)
 		for _, l := range listings {
 			t.Run(l.name+" answered with "+declaration.name, func(t *testing.T) {
 				f := l.store(t)
-				f.replace[l.operation] = func(body string) string { return declaration.text + body }
+				f.Replace[l.operation] = func(body string) string { return declaration.text + body }
 				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 				var r *objectstore.Refused
 				if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), declaration.cause) {
@@ -802,15 +739,15 @@ func TestAnXMLDeclarationTheDecoderRefusesIsAFailureAndNotARefusal(t *testing.T)
 }
 
 func TestAnotherProviderIsNeverCalled(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	for _, provider := range []string{"GCS", "ABS", "Swift", "", "s3"} {
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	for _, provider := range []string{"", "s3"} {
 		l := location(f, ownPrefix)
-		l.Provider = lodiav1alpha1.StoreProvider(provider)
+		l.Provider = provider
 		_, err := objectstore.Delete(t.Context(), l, secret(""))
 		refused(t, err, "ProviderUnsupported")
 	}
-	if calls := f.calls(); len(calls) > 0 {
+	if calls := f.Calls(); len(calls) > 0 {
 		t.Errorf("the store was called for another provider: %v", calls)
 	}
 }
@@ -841,11 +778,11 @@ func TestCredentialsTheClientCannotUseAreRefused(t *testing.T) {
 		{"a JSON file that does not parse", func(c objectstore.Credentials) { c["credentials.json"] = []byte("%") }, "CredentialsUnreadable"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			clean(t)
+			storetest.Clean(t)
 			t.Setenv("AWS_ACCESS_KEY_ID", "the-operators-key")
 			t.Setenv("AWS_SECRET_ACCESS_KEY", "the-operators-secret")
 			t.Setenv("AWS_REGION", "us-east-1")
-			f := newFakeS3(t)
+			f := storetest.New(t, bucket)
 			credentials := secret("")
 			c.edit(credentials)
 			_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), credentials)
@@ -855,7 +792,7 @@ func TestCredentialsTheClientCannotUseAreRefused(t *testing.T) {
 					t.Errorf("the refusal %q holds the value of the key %s", err, key)
 				}
 			}
-			if calls := f.calls(); len(calls) > 0 {
+			if calls := f.Calls(); len(calls) > 0 {
 				t.Errorf("the store was called with credentials the client cannot use: %v", calls)
 			}
 		})
@@ -870,17 +807,19 @@ func TestAJSONFileThatCannotBeReadIsToldWithoutWhatItHolds(t *testing.T) {
 		`{"secretAccessKey":"spike\`:                         "the key credentials.json cannot be read as a JSON object",
 		`["spike"]`:                                          "the key credentials.json cannot be read as a JSON object",
 	} {
-		if _, err := objectstore.ParseS3(objectstore.Credentials{"credentials.json": []byte(file)}); err == nil || err.Error() != want {
-			t.Errorf("the file %s is refused with %v, want %q", file, err, want)
+		_, err := objectstore.Open(objectstore.Location{Provider: "S3", Bucket: bucket, Prefix: ownPrefix}, objectstore.Credentials{"credentials.json": []byte(file)})
+		refused(t, err, "CredentialsUnreadable")
+		if got, _ := strings.CutPrefix(err.Error(), "CredentialsUnreadable: "); got != want {
+			t.Errorf("the file %s is refused with %q, want %q", file, got, want)
 		}
 	}
 }
 
 func TestNothingButTheSecretSignsAndPointsTheCalls(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	operators := newFakeS3(t)
-	operators.put(ownPrefix + "/v2/Full-00000000-00000010-1")
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	operators := storetest.New(t, bucket)
+	operators.Put(ownPrefix + "/v2/Full-00000000-00000010-1")
 	t.Setenv("AWS_ACCESS_KEY_ID", "the-operators-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "the-operators-secret")
 	t.Setenv("AWS_SESSION_TOKEN", "the-operators-token")
@@ -888,29 +827,29 @@ func TestNothingButTheSecretSignsAndPointsTheCalls(t *testing.T) {
 	t.Setenv("AWS_DEFAULT_REGION", "us-east-1")
 	t.Setenv("AWS_ENDPOINT_URL", operators.URL)
 	t.Setenv("AWS_ENDPOINT_URL_S3", operators.URL)
-	f.put(ownPrefix + "/v2/Full-00000000-00000010-1")
+	f.Put(ownPrefix + "/v2/Full-00000000-00000010-1")
 	deleteAll(t, f, location(f, ownPrefix), secret(""))
-	if len(f.signatures()) == 0 {
+	if len(f.Signatures()) == 0 {
 		t.Fatal("no request was signed")
 	}
-	if calls := operators.calls(); len(calls) > 0 {
+	if calls := operators.Calls(); len(calls) > 0 {
 		t.Errorf("a call went to the environment's endpoint: %v", calls)
 	}
 }
 
 func TestTheLocationsEndpointComesBeforeTheSecrets(t *testing.T) {
-	clean(t)
-	recorded, inSecret := newFakeS3(t), newFakeS3(t)
-	recorded.put(ownPrefix + "/v2/Full-00000000-00000010-1")
+	storetest.Clean(t)
+	recorded, inSecret := storetest.New(t, bucket), storetest.New(t, bucket)
+	recorded.Put(ownPrefix + "/v2/Full-00000000-00000010-1")
 	deleteAll(t, recorded, location(recorded, ownPrefix), secret(inSecret.URL))
-	if calls := inSecret.calls(); len(calls) > 0 {
+	if calls := inSecret.Calls(); len(calls) > 0 {
 		t.Errorf("a call went to the Secret's endpoint while the location names one: %v", calls)
 	}
 	if left := remaining(recorded, ownPrefix+"/"); len(left) > 0 {
 		t.Errorf("left under the prefix: %v", left)
 	}
 
-	inSecret.put(ownPrefix + "/v2/Full-00000000-00000010-1")
+	inSecret.Put(ownPrefix + "/v2/Full-00000000-00000010-1")
 	withoutEndpoint := location(inSecret, ownPrefix)
 	withoutEndpoint.Endpoint = ""
 	deleteAll(t, inSecret, withoutEndpoint, secret(inSecret.URL))
@@ -920,9 +859,9 @@ func TestTheLocationsEndpointComesBeforeTheSecrets(t *testing.T) {
 }
 
 func TestTheFirstJSONKeyIsTheCredentials(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.put(ownPrefix + "/v2/Full-00000000-00000010-1")
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.Put(ownPrefix + "/v2/Full-00000000-00000010-1")
 	credentials := objectstore.Credentials{
 		"accessKeyID":     []byte("a-key-the-sidecar-ignores"),
 		"secretAccessKey": []byte("a-secret-the-sidecar-ignores"),
@@ -934,9 +873,9 @@ func TestTheFirstJSONKeyIsTheCredentials(t *testing.T) {
 }
 
 func TestNoCallWaitsForASlot(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.block = make(chan struct{})
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.Block = make(chan struct{})
 	store := objectstore.New(3)
 	var wg sync.WaitGroup
 	results := make(chan error, 3)
@@ -947,9 +886,9 @@ func TestNoCallWaitsForASlot(t *testing.T) {
 		})
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for len(f.calls()) < 3 {
+	for len(f.Calls()) < 3 {
 		if time.Now().After(deadline) {
-			t.Fatalf("three calls did not reach the store: %v", f.calls())
+			t.Fatalf("three calls did not reach the store: %v", f.Calls())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -960,7 +899,7 @@ func TestNoCallWaitsForASlot(t *testing.T) {
 	if waited := time.Since(started); waited > time.Second {
 		t.Errorf("a fourth call waited %s for a slot", waited)
 	}
-	close(f.block)
+	close(f.Block)
 	wg.Wait()
 	close(results)
 	for err := range results {
@@ -976,7 +915,7 @@ func TestNoCallWaitsForASlot(t *testing.T) {
 func notS3(t *testing.T, status int) objectstore.Location {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		identify(w)
+		storetest.Identify(w)
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, "<html>not an S3 answer")
 	}))
@@ -985,8 +924,8 @@ func notS3(t *testing.T, status int) objectstore.Location {
 }
 
 func TestAFailureIsQuotedWithoutItsRequestsIDs(t *testing.T) {
-	f := newFakeS3(t)
-	f.failing["GetBucketVersioning"] = failure{http.StatusBadRequest, "InvalidArgument"}
+	f := storetest.New(t, bucket)
+	f.Failing["GetBucketVersioning"] = storetest.Failure{Status: http.StatusBadRequest, Code: "InvalidArgument"}
 	for _, c := range []struct {
 		name     string
 		location objectstore.Location
@@ -996,7 +935,7 @@ func TestAFailureIsQuotedWithoutItsRequestsIDs(t *testing.T) {
 		{"an HTTP response without one", notS3(t, http.StatusBadRequest), "HTTP status 400"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			clean(t)
+			storetest.Clean(t)
 			var failures [2]error
 			for i := range failures {
 				_, err := objectstore.Delete(t.Context(), c.location, secret(""))
@@ -1027,7 +966,7 @@ func TestAStatusRefusalIsQuotedWithoutItsRequestsIDs(t *testing.T) {
 		{306, "306: HTTP status 306"},
 	} {
 		t.Run(strconv.Itoa(c.status), func(t *testing.T) {
-			clean(t)
+			storetest.Clean(t)
 			_, err := objectstore.Delete(t.Context(), notS3(t, c.status), secret(""))
 			refused(t, err, strconv.Itoa(c.status))
 			if got := err.Error(); got != c.want {
@@ -1071,7 +1010,7 @@ func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
 			if first.Error() == second.Error() {
 				t.Fatalf("the two failures read alike, %q", first)
 			}
-			for _, err := range []error{first, second} {
+			for _, err := range []error{first, second, c.cause[0], c.cause[1]} {
 				if got := objectstore.Quote(err); got != c.want {
 					t.Errorf("Quote is %q, want %q", got, c.want)
 				}
@@ -1081,11 +1020,17 @@ func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
 }
 
 func TestARefusedConnectionIsQuotedWithoutTheStoresAddress(t *testing.T) {
-	stores := [2]*httptest.Server{httptest.NewServer(http.NotFoundHandler()), httptest.NewServer(http.NotFoundHandler())}
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
 	var failures [2]error
-	for i, store := range stores {
-		store.Close()
-		_, failures[i] = objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: store.URL, Bucket: bucket, Prefix: ownPrefix}, secret(""))
+	for i := range failures {
+		holder, err := net.Dial("tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Close() })
+		nobody := "http://" + holder.LocalAddr().String()
+		_, failures[i] = objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: nobody, Bucket: bucket, Prefix: ownPrefix}, secret(""))
 	}
 	if failures[0] == nil || failures[1] == nil || failures[0].Error() == failures[1].Error() {
 		t.Fatalf("got %v and %v, want two failures that name their own address", failures[0], failures[1])
@@ -1104,21 +1049,36 @@ func TestAHostThatDoesNotExistIsQuotedAsSuch(t *testing.T) {
 	}
 }
 
-func TestASendFailureThatIsNoNetworkErrorIsQuotedAsItIs(t *testing.T) {
-	err := sendFailure(errors.New("tls: failed to verify certificate"))
-	if got := objectstore.Quote(err); got != err.Error() || !strings.Contains(got, "failed to verify certificate") {
-		t.Errorf("Quote is %q, want %q", got, err.Error())
+func TestACutConnectionIsQuotedWithoutTheUploadAndThePart(t *testing.T) {
+	f := storetest.New(t, bucket)
+	h := handle(t, f)
+	var quoted [2]string
+	for i := range quoted {
+		f.Next("UploadPart", times(i, storetest.Fault{})...)
+		f.Next("UploadPart", times(3, storetest.Fault{Answer: true, Cut: true})...)
+		err := h.Put(t.Context(), savedKey, bytes.NewReader(content(2*partSize)))
+		request, ok := errors.AsType[*url.Error](err)
+		if named := fmt.Sprintf("partNumber=%d&uploadId=upload-%d", i+1, i+1); !ok || !strings.Contains(request.URL, named) {
+			t.Fatalf("got %v, want the failure of a request that names %s", err, named)
+		}
+		quoted[i] = objectstore.Quote(err)
+		if want := `Put "` + f.URL + `": ` + request.Err.Error(); quoted[i] != want {
+			t.Errorf("Quote is %q, want %q", quoted[i], want)
+		}
+	}
+	if quoted[0] != quoted[1] {
+		t.Errorf("two tries that were cut at two parts are quoted as %q", quoted)
 	}
 }
 
 func TestACallThatDeletedNothingWithinItsBudgetIsAFailure(t *testing.T) {
-	clean(t)
+	storetest.Clean(t)
 	defer objectstore.SetBudget(200 * time.Millisecond)()
-	f := newFakeS3(t)
-	f.block = make(chan struct{})
-	t.Cleanup(func() { close(f.block) })
+	f := storetest.New(t, bucket)
+	f.Block = make(chan struct{})
+	t.Cleanup(func() { close(f.Block) })
 	kept := ownPrefix + "/v2/Full-00000000-00000010-1"
-	f.put(kept)
+	f.Put(kept)
 	progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 	var r *objectstore.Refused
 	if err == nil || errors.As(err, &r) || progress.Empty || progress.Deleted != 0 {
@@ -1136,15 +1096,15 @@ func TestACallThatDeletedNothingWithinItsBudgetIsAFailure(t *testing.T) {
 }
 
 func TestAKeysFailureIsQuotedByItsCodeAndMessageAlone(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
 	first, second, third := ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Incr-00000011-00000020-2", ownPrefix+"/v2/Incr-00000021-00000030-3"
-	f.put(first, second, third)
-	f.keyErrors[first], f.keyErrors[second] = "InternalError", "InternalError"
+	f.Put(first, second, third)
+	f.KeyErrors[first], f.KeyErrors[second] = "InternalError", "InternalError"
 	var failures [2]error
 	for i := range failures {
 		_, failures[i] = objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
-		delete(f.keyErrors, second)
+		delete(f.KeyErrors, second)
 	}
 	for i, count := range []string{"2", "1"} {
 		if err := failures[i]; err == nil || !strings.HasPrefix(err.Error(), count+" of the keys were not deleted, the first InternalError: "+first) {
@@ -1157,11 +1117,11 @@ func TestAKeysFailureIsQuotedByItsCodeAndMessageAlone(t *testing.T) {
 }
 
 func TestAKeysRefusalNamesTheFirstKeyByNameAndNoCount(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
 	first, second := ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Incr-00000011-00000020-2"
-	f.put(first, second, ownPrefix+"/v2/Incr-00000021-00000030-3")
-	f.keyErrors[first], f.keyErrors[second], f.backwards = "AccessDenied", "AccessDenied", true
+	f.Put(first, second, ownPrefix+"/v2/Incr-00000021-00000030-3")
+	f.KeyErrors[first], f.KeyErrors[second], f.Backwards = "AccessDenied", "AccessDenied", true
 	want := "AccessDenied: keys were not deleted, the first refused " + first + ": the fake store answers AccessDenied"
 	for i, count := range []string{"2", "1"} {
 		_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
@@ -1169,24 +1129,25 @@ func TestAKeysRefusalNamesTheFirstKeyByNameAndNoCount(t *testing.T) {
 		if err.Error() != want {
 			t.Errorf("the refusal says %q, want %q", err, want)
 		}
-		if cause := errors.Unwrap(err); cause == nil || !strings.HasPrefix(cause.Error(), count+" of the keys were not deleted, the first refused "+first) {
+		r, _ := errors.AsType[*objectstore.Refused](err)
+		if cause := r.Err; cause == nil || !strings.HasPrefix(cause.Error(), count+" of the keys were not deleted, the first refused "+first) {
 			t.Errorf("the refusal's cause is %v, want the count %s", cause, count)
 		}
 		if i == 0 {
-			delete(f.keyErrors, second)
+			delete(f.KeyErrors, second)
 		}
 	}
 }
 
 func TestAKeysRefusalNamesTheSameVersionInWhateverOrderTheStoreAnswers(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.versioning = "Enabled"
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.Versioning = "Enabled"
 	key := ownPrefix + "/v2/Full-00000000-00000010-1"
-	f.put(key, key)
-	f.keyErrors[key] = "AccessDenied"
+	f.Put(key, key)
+	f.KeyErrors[key] = "AccessDenied"
 	for _, backwards := range []bool{false, true} {
-		f.backwards = backwards
+		f.Backwards = backwards
 		_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 		refused(t, err, "AccessDenied")
 		if want := "the first refused " + key + " version v1: "; !strings.Contains(err.Error(), want) {
@@ -1196,9 +1157,9 @@ func TestAKeysRefusalNamesTheSameVersionInWhateverOrderTheStoreAnswers(t *testin
 }
 
 func TestARefusalKeepsTheStoresError(t *testing.T) {
-	clean(t)
-	f := newFakeS3(t)
-	f.refuseStatus, f.refuseCode = http.StatusForbidden, "AccessDenied"
+	storetest.Clean(t)
+	f := storetest.New(t, bucket)
+	f.RefuseStatus, f.RefuseCode = http.StatusForbidden, "AccessDenied"
 	for name, at := range map[string]objectstore.Location{"an API error": location(f, ownPrefix), "a status alone": notS3(t, http.StatusForbidden)} {
 		_, err := objectstore.Delete(t.Context(), at, secret(""))
 		var r *objectstore.Refused
@@ -1216,13 +1177,13 @@ func TestAnAnswerWhoseBodyFailedIsQuotedByItsCause(t *testing.T) {
 	for _, c := range []struct {
 		name, body string
 	}{
-		{"a body cut short", `<?xml version="1.0"?><VersioningConfiguration xmlns="` + s3Namespace + `"><Stat`},
+		{"a body cut short", `<?xml version="1.0"?><VersioningConfiguration xmlns="` + storetest.Namespace + `"><Stat`},
 		{"a web server's page", "<html>not an S3 answer"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			clean(t)
+			storetest.Clean(t)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				identify(w)
+				storetest.Identify(w)
 				_, _ = io.WriteString(w, c.body)
 			}))
 			t.Cleanup(server.Close)
@@ -1293,9 +1254,9 @@ func TestAStoreWhoseCertificateNobodySignedIsCalledOnlyWhereTheSecretSaysSoAndNa
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			clean(t)
-			f := newFakeS3(t)
-			server := httptest.NewTLSServer(http.HandlerFunc(f.serve))
+			storetest.Clean(t)
+			f := storetest.New(t, bucket)
+			server := httptest.NewTLSServer(f)
 			server.Config.ErrorLog = log.New(io.Discard, "", 0)
 			t.Cleanup(server.Close)
 			credentials := secret("")
@@ -1304,7 +1265,7 @@ func TestAStoreWhoseCertificateNobodySignedIsCalledOnlyWhereTheSecretSaysSoAndNa
 			if _, unsigned := errors.AsType[x509.UnknownAuthorityError](err); unsigned == c.called || c.called && err != nil {
 				t.Errorf("got %v, want a failure of the store's certificate: %t", err, !c.called)
 			}
-			if calls := f.calls(); progress.Empty != c.called || len(calls) > 0 != c.called {
+			if calls := f.Calls(); progress.Empty != c.called || len(calls) > 0 != c.called {
 				t.Errorf("Delete says the prefix is empty: %t, after the calls %v, want both: %t", progress.Empty, calls, c.called)
 			}
 		})
@@ -1312,7 +1273,7 @@ func TestAStoreWhoseCertificateNobodySignedIsCalledOnlyWhereTheSecretSaysSoAndNa
 }
 
 func TestAnExpiredCertificateIsQuotedWithoutTheCurrentTime(t *testing.T) {
-	clean(t)
+	storetest.Clean(t)
 	location, credentials := tlsStore(t, &x509.Certificate{
 		NotBefore: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), NotAfter: time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC),
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -1326,8 +1287,8 @@ func TestAnExpiredCertificateIsQuotedWithoutTheCurrentTime(t *testing.T) {
 	}
 }
 
-func TestACertificateInDateThatIsRefusedForAnotherReasonIsQuotedAsItIs(t *testing.T) {
-	clean(t)
+func TestACertificateInDateThatIsRefusedForAnotherReasonIsQuotedWithIt(t *testing.T) {
+	storetest.Clean(t)
 	now := time.Now()
 	location, credentials := tlsStore(t, &x509.Certificate{
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
@@ -1337,8 +1298,8 @@ func TestACertificateInDateThatIsRefusedForAnotherReasonIsQuotedAsItIs(t *testin
 	if err == nil || !strings.Contains(err.Error(), "incompatible key usage") {
 		t.Fatalf("got %v, want a failure that names the key usage", err)
 	}
-	if got := objectstore.Quote(err); got != err.Error() || strings.Contains(got, "expired") {
-		t.Errorf("Quote is %q, want the error as it is, %q", got, err)
+	if got, want := objectstore.Quote(err), `Get "`+location.Endpoint+`": tls: failed to verify certificate: x509: certificate specifies an incompatible key usage`; got != want {
+		t.Errorf("Quote is %q, want %q", got, want)
 	}
 }
 
@@ -1352,11 +1313,11 @@ func TestAKeysAnswerKeepsItsRequestsIDsForTheLogAndOutOfTheQuote(t *testing.T) {
 		{"InvalidRequest", true},
 	} {
 		t.Run(c.code, func(t *testing.T) {
-			clean(t)
-			f := newFakeS3(t)
+			storetest.Clean(t)
+			f := storetest.New(t, bucket)
 			key := ownPrefix + "/v2/Full-00000000-00000010-1"
-			f.put(key)
-			f.keyErrors[key] = c.code
+			f.Put(key)
+			f.KeyErrors[key] = c.code
 			_, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 			logged, shown := err, objectstore.Quote(err)
 			if c.refused {
@@ -1368,7 +1329,7 @@ func TestAKeysAnswerKeepsItsRequestsIDsForTheLogAndOutOfTheQuote(t *testing.T) {
 			if logged == nil {
 				t.Fatal("no error")
 			}
-			for _, id := range []string{deleteRequestID, deleteHostID} {
+			for _, id := range []string{storetest.DeleteRequestID, storetest.DeleteHostID} {
 				if !strings.Contains(logged.Error(), id) {
 					t.Errorf("the error for the log says %q, want the answer's %q", logged, id)
 				}

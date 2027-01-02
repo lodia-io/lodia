@@ -1,11 +1,11 @@
 ---
-description: "Back up the etcd of every hosted cluster to a bucket all the time: S3, GCS, Azure or Swift, with credentials and retention."
+description: "Back up the etcd of every hosted cluster to a bucket all the time: S3 or GCS, with credentials and retention."
 ---
 
 # Store backups
 
 With a bucket, Lodia saves the etcd of every cluster all the time: everything once a day, the changes every five minutes.
-An etcd that loses its only disk comes back from there once you [delete its claim](../runbooks/etcd-quorum.md#2-bring-them-back), and only the last few minutes are lost.
+An etcd that loses its only disk [waits for you](../runbooks/etcd-quorum.md#3-if-its-disk-is-lost).
 
 ## Give a class a bucket
 
@@ -34,7 +34,7 @@ spec:
       secretRef: {name: s3-backups, namespace: lodia-system}
 ```
 
-`provider` is `S3`, also for compatible stores, or `GCS`, `ABS` for Azure, or `Swift`.
+`provider` is `S3`, also for compatible stores, or `GCS`.
 The Secret's keys differ for each: etcd-backup-restore has [an example of every one](https://github.com/gardener/etcd-backup-restore/tree/v0.46.0/example/storage-provider-secrets).
 
 | Setting of `spec.backup` | Default | Meaning |

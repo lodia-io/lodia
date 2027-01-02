@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -20,7 +21,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -61,15 +62,15 @@ var (
 	datastoreReplicasReady = perControlPlane("lodia_controlplane_datastore_replicas_ready",
 		"status.datastore.readyReplicas: those of them that are ready.")
 	datastoreReplicasUpdated = perControlPlane("lodia_controlplane_datastore_replicas_updated",
-		"status.datastore.updatedReplicas: those of them that run the Etcd's current spec and are available; absent while it is.")
+		"status.datastore.updatedReplicas: those of them that run the current template of the StatefulSet <controlplane>-etcd and are available; absent while it is.")
 	datastoreQuota = perControlPlane("lodia_controlplane_datastore_quota_bytes",
-		"The Etcd's spec.etcd.quota: the database size at which etcd arms NOSPACE.")
+		"The quota in the template of the StatefulSet <controlplane>-etcd: the database size at which etcd arms NOSPACE.")
 	datastoreDBSize = perControlPlane("lodia_controlplane_datastore_db_size_bytes",
 		"The largest dbSize among the etcd's members that answered the last sample; absent when none did and wherever lodia_controlplane_datastore_has_leader is.")
 	datastoreDBSizeInUse = perControlPlane("lodia_controlplane_datastore_db_size_in_use_bytes",
 		"The largest dbSizeInUse among the etcd's members that answered the last sample: the database size without the pages that etcd will use again; absent wherever lodia_controlplane_datastore_db_size_bytes is.")
 	datastoreHasLeader = perControlPlane("lodia_controlplane_datastore_has_leader",
-		"The last sample of the etcd: 1 when a quorum of the voting members answered naming one leader, else 0; absent while the ControlPlane is paused or being deleted, until its Etcd is formed, and after a pass that could not read the cache, or the client certificate in time, until one does.")
+		"The last sample of the etcd: 1 when a quorum of the voting members answered naming one leader, else 0; absent while the ControlPlane is paused or being deleted, until its etcd is formed, and after a pass that could not read the cache, or the client certificate in time, until one does.")
 	datastoreMemberRestore = perControlPlane("lodia_controlplane_datastore_member_restore_timestamp_seconds",
 		"status.memberRestore.detectionTime, labelled with its from: when Lodia found a member of the etcd restored from the store's snapshots (Snapshots) or started empty (Empty), up to about two minutes after it happened; absent without a record.",
 		"from")
@@ -152,7 +153,6 @@ type EtcdSample struct {
 type Collector struct {
 	// Reader is the manager's cache.
 	Reader                   client.Reader
-	Druid                    *etcddruid.Engine
 	Elected                  <-chan struct{}
 	Revision                 string
 	MaxConcurrentRollouts    int
@@ -189,9 +189,9 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		logf.Log.WithName("metrics").Error(err, "could not list the ControlPlanes: of Lodia's own metrics this scrape has only lodia_cache_behind_seconds")
 		return
 	}
-	byName, err := c.Druid.List(ctx, c.Reader)
-	if err != nil {
-		logf.Log.WithName("metrics").Error(err, "could not list the Etcds: of Lodia's own metrics this scrape has only lodia_cache_behind_seconds")
+	var sets appsv1.StatefulSetList
+	if err := c.Reader.List(ctx, &sets); err != nil {
+		logf.Log.WithName("metrics").Error(err, "could not list the StatefulSets: of Lodia's own metrics this scrape has only lodia_cache_behind_seconds")
 		return
 	}
 	var rotations lodiav1alpha1.CredentialRotationList
@@ -203,6 +203,10 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(holdThresholdRatio, prometheus.GaugeValue, float64(c.NodeLeaseFailureFraction)/1000)
 	c.SampleLag.Collect(ch)
 	c.ProbeFailures.Collect(ch)
+	byName := make(map[types.NamespacedName]*appsv1.StatefulSet, len(sets.Items))
+	for i := range sets.Items {
+		byName[client.ObjectKeyFromObject(&sets.Items[i])] = &sets.Items[i]
+	}
 	for i := range list.Items {
 		cp := &list.Items[i]
 		c.collect(ch, cp, byName[types.NamespacedName{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}])
@@ -230,7 +234,7 @@ func cutsNodesOff(spec lodiav1alpha1.CredentialRotationSpec) bool {
 		spec.Credential == lodiav1alpha1.RotationCredentialKubeletSigner && spec.GracePeriodSeconds != nil && *spec.GracePeriodSeconds < int64(certs.KubeletClientLifetime/time.Second)
 }
 
-func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) {
+func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.ControlPlane, set *appsv1.StatefulSet) {
 	emit := func(desc *prometheus.Desc, value float64, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, append([]string{cp.Namespace, cp.Name}, labels...)...)
 	}
@@ -301,8 +305,8 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 			emit(datastoreReplicasUpdated, float64(*d.UpdatedReplicas))
 		}
 	}
-	if etcd != nil && etcd.ControlledBy(cp) {
-		emit(datastoreQuota, float64(etcd.Quota().Value()))
+	if set != nil && metav1.IsControlledBy(set, cp) {
+		emit(datastoreQuota, float64(etcd.Quota(set).Value()))
 	}
 	if sample, ok := c.EtcdSample(client.ObjectKeyFromObject(cp), cp.UID); ok {
 		if sample.DBSize != nil {

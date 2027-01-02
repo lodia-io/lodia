@@ -209,9 +209,8 @@ spec:
     to:
     - podSelector:
         matchLabels:
-          app.kubernetes.io/component: etcd-statefulset
-          app.kubernetes.io/managed-by: etcd-druid
-          app.kubernetes.io/part-of: dev-etcd
+          app.kubernetes.io/name: etcd
+          lodia.io/control-plane: dev
   - to:
     - ipBlock:
         cidr: 0.0.0.0/5

@@ -118,7 +118,7 @@ func TestCertificatesThatCannotBeCheckedLeaveTheLastAnswerAndWithoutOneTheDeploy
 				t.Errorf("the scheduler's Deployment is made again: %t, want %t", made, row.made)
 			}
 			if after := etcdOf(t, cp); !equality.Semantic.DeepEqual(after.Spec, etcd.Spec) {
-				t.Errorf("the Etcd went from\n%+v to\n%+v", etcd.Spec, after.Spec)
+				t.Errorf("the StatefulSet went from\n%+v to\n%+v", etcd.Spec, after.Spec)
 			}
 			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); !equality.Semantic.DeepEqual(c, issued) {
 				t.Errorf("CertificatesReady went from %+v to %+v", issued, c)
@@ -227,8 +227,8 @@ func TestAPassLinksANewClusterCAToTheOldOneOnceNodesMayTrustThat(t *testing.T) {
 		etcd        bool
 		links, told int
 	}{
-		{"before the first Etcd", false, 0, 1},
-		{"beside an Etcd", true, 1, 2},
+		{"before the first etcd", false, 0, 1},
+		{"beside an etcd", true, 1, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, b := controlPlane(t), operatorAt(k8s, revisionA)
@@ -302,9 +302,7 @@ func TestARotationRestartsItsComponentBesideALostKeyOfAnotherAndTakesNoEditAlong
 			mustPass(t, b, cp)
 			buildertest.DeleteSecret(t, k8s, cp, cp.Name+"-"+row.lost)
 			if row.etcdGone {
-				kept := memberClaim(cp, 0)
-				kept.Labels = map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}
-				if err := errors.Join(k8s.Create(t.Context(), kept), k8s.Delete(t.Context(), etcdOf(t, cp))); err != nil {
+				if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -483,49 +481,8 @@ func secretOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, secret lodiav1alpha1
 	return s
 }
 
-func TestKeysLostTogetherWithTheEtcdAndItsVolumesAreAskedForWhereItsSnapshotsAreLeft(t *testing.T) {
-	cp := ranOnStoreOf(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "builder-keys-lost", Namespace: metav1.NamespaceDefault}, Data: map[string][]byte{"accessKeyID": []byte("access")}})
-	keys, copies := []lodiav1alpha1.Secret{lodiav1alpha1.EncryptionConfigSecret, lodiav1alpha1.ServiceAccountKeysSecret}, map[lodiav1alpha1.Secret]*corev1.Secret{}
-	for _, key := range keys {
-		copies[key] = secretOf(t, cp, key)
-		buildertest.DeleteSecret(t, k8s, cp, key.Name(cp.Name))
-	}
-	if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
-		t.Fatal(err)
-	}
-	b := operatorAt(k8s, revisionA)
-	mustPass(t, b, cp)
-	if etcdOf(t, cp) == nil {
-		t.Fatal("the pass made no Etcd, which would start from the snapshots")
-	}
-	const want = "Secret dev-sa-keys is lost or cannot be read: put its newest copy back, or have a CredentialRotation of ServiceAccountKey with ifLost Replace, which refuses every token of the old one at once, see https://docs.lodia.io/runbooks/ca-key/" +
-		"; Secret dev-encryption-config is lost or cannot be read: put its newest copy back"
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.HasPrefix(c.Message, want) {
-		t.Errorf("CertificatesReady is %+v, want False KeyMissing: %q", c, want)
-	}
-	for _, key := range keys {
-		if secretOf(t, cp, key) != nil {
-			t.Errorf("%s was made anew for the data of the snapshots", key.Name(cp.Name))
-		}
-	}
-	if t.Failed() {
-		return
-	}
-	for _, key := range keys {
-		s := copies[key]
-		s.ObjectMeta = metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace, Labels: s.Labels, OwnerReferences: s.OwnerReferences}
-		if err := k8s.Create(t.Context(), s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mustPass(t, b, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue {
-		t.Errorf("CertificatesReady is %+v once the copies are back, want True", c)
-	}
-}
-
 func TestANewTenantWhoseKeyIsRefusedGetsItFromTheNextPass(t *testing.T) {
-	cp, _ := onStoreOf(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "builder-key-refused", Namespace: metav1.NamespaceDefault}, Data: map[string][]byte{"accessKeyID": []byte("access")}})
+	cp := controlPlane(t, onClass(t, "builder-key-refused"))
 	refused := "create Secret " + lodiav1alpha1.EncryptionConfigSecret.Name(cp.Name)
 	requests := testenv.Requests{Answer: func(request string) error {
 		if request == refused {
@@ -544,7 +501,7 @@ func TestANewTenantWhoseKeyIsRefusedGetsItFromTheNextPass(t *testing.T) {
 		t.Errorf("CertificatesReady is %+v after the next pass, want True", c)
 	}
 	if etcdOf(t, cp) == nil {
-		t.Error("the next pass made no Etcd")
+		t.Error("the next pass made no StatefulSet")
 	}
 }
 

@@ -5,129 +5,43 @@ package datastore
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/apistatus"
-	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/versions"
 )
 
-// restoreTaskPrefix stands before a UID, as backupTaskPrefix does.
-const restoreTaskPrefix = "restore-"
-
-// restoreMarker is the marker's value, from which a lost status.restore comes back.
-type restoreMarker struct {
-	Backup lodiav1alpha1.UIDReference `json:"backup"`
-	Source lodiav1alpha1.UIDReference `json:"source"`
-}
-
-func restoring(message string) *metav1.Condition {
-	condition := notReady(lodiav1alpha1.ReasonRestoring, message)
-	return &condition
-}
-
-func restoreTaskMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
-	return ownTaskMeta(cp, restoreTaskPrefix+string(cp.UID))
-}
-
-func ownTaskMeta(cp *lodiav1alpha1.ControlPlane, name string) metav1.ObjectMeta {
-	return metav1.ObjectMeta{
-		Name:            name,
-		Namespace:       cp.Namespace,
-		Labels:          map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
-	}
-}
-
-// restoreFirst returns no condition once the copy is in the ControlPlane's prefix: an Etcd that starts before would start empty.
-// A location is what status.snapshots has to record first.
-// A Backup that is being deleted still serves those that registered on it before its mark.
-func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, time.Duration, *lodiav1alpha1.SnapshotLocation, error) {
+// restoreFirst is why no etcd starts, since one without the data of cp's Backup would start empty.
+func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *appsv1.StatefulSet) (*metav1.Condition, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
 		if apierrors.IsNotFound(err) {
-			condition := notReady(lodiav1alpha1.ReasonBackupNotFound, "no Backup "+name)
-			return &condition, 0, nil, nil
+			return new(notReady(lodiav1alpha1.ReasonBackupNotFound, "no Backup "+name)), nil
 		}
-		return nil, 0, nil, fmt.Errorf("read Backup %s: %w", name, err)
+		return nil, fmt.Errorf("read Backup %s: %w", name, err)
 	}
 	if reason, message := unsealed(backup); reason != "" {
-		condition := notReady(reason, message)
-		return &condition, 0, nil, nil
+		return new(notReady(reason, message)), nil
 	}
 	if message := incompatible(cp, backup, rendered); message != "" {
-		condition := notReady(lodiav1alpha1.ReasonBackupIncompatible, message)
-		return &condition, 0, nil, nil
+		return new(notReady(lodiav1alpha1.ReasonBackupIncompatible, message)), nil
 	}
-	recorded := backup.Status.Snapshots
-	if message, err := r.storeDiffers(ctx, cp, class, backup, recorded, rendered); message != "" || err != nil {
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		condition := notReady(lodiav1alpha1.ReasonRestoreFailed, message)
-		return &condition, 0, nil, nil
-	}
-
-	// Before the task exists, and locked on the read.
-	// A registration lands before the mark of a deletion, which then waits for this restore, or it conflicts with the mark, and the next pass is refused.
-	if registered := restoresOf(backup); !slices.Contains(registered, cp.UID) {
-		if copyMarked(backup) {
-			condition := notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf("Backup %s is being deleted, and no restore may start from it any more; create the ControlPlane again from another Backup", name))
-			return &condition, 0, nil, nil
-		}
-		if err := patchRestores(ctx, r.Client, contract.BuilderFieldManager, backup, append(registered, cp.UID)); err != nil {
-			return nil, 0, nil, fmt.Errorf("register on Backup %s: %w", name, err)
-		}
-	}
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: restoreTaskPrefix + string(cp.UID)}
-	task, err := r.Druid.CopyOf(ctx, r.Client, key)
-	copying := fmt.Sprintf("copying Backup %s into this ControlPlane's prefix: EtcdCopyBackupsTask %s", name, key.Name)
-	switch {
-	case apierrors.IsNotFound(err):
-		// Recorded in a pass of its own, so that a conflict or a crash leaves a location without a task, and never a task without a location.
-		if target := *rendered.Snapshots(); cp.Status.Snapshots != target {
-			return restoring(fmt.Sprintf("recording status.snapshots, where the copy of Backup %s goes, before the copy", name)), 0, &target, nil
-		}
-		if err := r.Druid.CopyFrom(ctx, r.Client, restoreTaskMeta(cp), recorded.SnapshotLocation, lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), rendered); err != nil {
-			return nil, 0, nil, err
-		}
-		return restoring(copying), 0, nil, nil
-	case err != nil:
-		return nil, 0, nil, err
-	}
-	// Another task completes what a failed one left, since the copier copies only what the target lacks
-	// (etcd-backup-restore@v0.46.0 pkg/snapshot/copier/copier.go#L127-L151).
-	// The failed one stays for a minute, for a person to read its Job and its lastError.
-	if why, at, failed := task.Failed(); failed {
-		condition := restoring(fmt.Sprintf("the copy of Backup %s failed: %s; copying again", name, why))
-		if wait := at.Add(time.Minute).Sub(r.Clock.Now()); wait > 0 {
-			return condition, wait, nil, nil
-		}
-		if err := client.IgnoreNotFound(r.Druid.DeleteCopy(ctx, r.Client, task)); err != nil {
-			return nil, 0, nil, fmt.Errorf("delete EtcdCopyBackupsTask %s: %w", key.Name, err)
-		}
-		return condition, 0, nil, nil
-	}
-	if !task.Succeeded() {
-		return restoring(copying), 0, nil, nil
-	}
-	return nil, 0, nil, nil
+	// No etcd has a store, and the class is not to be pointed back at that one, since others may run on it.
+	return new(notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf(
+		"DatastoreClass %s has no backup store, while Backup %s was sealed in %s: create the ControlPlane again with a DatastoreClass of its own for that store, or from another Backup",
+		class.Name, name, storeOf(backup.Status.Snapshots.SnapshotLocation)))), nil
 }
 
 // unsealed is the reason and the message of a Backup that cannot be restored yet, or ever.
@@ -147,14 +61,14 @@ func unsealed(backup *lodiav1alpha1.Backup) (string, string) {
 	return lodiav1alpha1.ReasonWaitingForBackup, fmt.Sprintf("Backup %s is %s: %s", backup.Name, ready.Reason, ready.Message)
 }
 
-func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, rendered *etcddruid.Store) string {
+func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, rendered *appsv1.StatefulSet) string {
 	recorded, _ := versions.Minor(backup.Status.KubernetesVersion)
 	minor, _ := versions.Minor(cp.Spec.Version)
 	network := backup.Status.Networking
 	differs := func(field string, spec, recorded any) string {
 		return fmt.Sprintf("spec.networking.%s is %v, and Backup %s was taken of a network with %v: create the ControlPlane again with that", field, spec, backup.Name, recorded)
 	}
-	quota := backup.Status.QuotaBackendBytes
+	quota, given := backup.Status.QuotaBackendBytes, etcd.Quota(rendered)
 	switch {
 	case minor != recorded:
 		return fmt.Sprintf("Backup %s was taken at Kubernetes %q, and spec.version %s is of another minor: create the ControlPlane again at the Backup's", backup.Name, backup.Status.KubernetesVersion, cp.Spec.Version)
@@ -164,58 +78,11 @@ func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, 
 		return differs("podCIDRs", cp.Spec.Networking.PodCIDRs, network.PodCIDRs)
 	case cp.Spec.Networking.ClusterDomain != network.ClusterDomain:
 		return differs("clusterDomain", cp.Spec.Networking.ClusterDomain, network.ClusterDomain)
-	case rendered.Quota().Cmp(*quota) < 0:
+	case given.Cmp(*quota) < 0:
 		return fmt.Sprintf("Backup %s comes from an etcd with quota %s; this ControlPlane's class gives %s: create the ControlPlane again with a DatastoreClass of at least %s",
-			backup.Name, quota.String(), rendered.Quota().String(), quota.String())
+			backup.Name, quota.String(), given.String(), quota.String())
 	}
 	return ""
-}
-
-func (r *Part) storeDiffers(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, backup *lodiav1alpha1.Backup, recorded lodiav1alpha1.BackupSnapshotLocation, rendered *etcddruid.Store) (string, error) {
-	// The class is not to be pointed back at that store, since others may run on it.
-	const again = ": create the ControlPlane again with a DatastoreClass of its own for that store, or from another Backup"
-	store := rendered.Snapshots()
-	if store == nil {
-		return fmt.Sprintf("DatastoreClass %s has no backup store, while Backup %s was sealed in %s", class.Name, backup.Name, storeOf(recorded.SnapshotLocation)) + again, nil
-	}
-	credentials := lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)
-	fromSecret, err := storeSecretFields(ctx, r.Reader, rendered.Namespace(), store.Provider, credentials)
-	if err != nil {
-		return "", err
-	}
-	key, was, is := storeMoved(recorded, snapshotLocation(*store, fromSecret, backup.UID))
-	switch {
-	case was == "":
-		return "", nil
-	case key == "":
-		return fmt.Sprintf("DatastoreClass %s names %s, while Backup %s was sealed in %s", class.Name, is, backup.Name, was) + again, nil
-	}
-	return fmt.Sprintf("DatastoreClass %s gives Secret %s the %s %s, while Backup %s was sealed with %s", class.Name, credentials, key, is, backup.Name, was) + again, nil
-}
-
-type restoreCheck struct {
-	// restored is set once the restore is complete.
-	restored lodiav1alpha1.RestoreStatus
-	// condition is what the Etcd counts as until then.
-	condition    *metav1.Condition
-	requeueAfter time.Duration
-	// unanswered is what kept the etcd from being asked.
-	unanswered error
-}
-
-// ahead says that cp has a restore that this check has not found complete either.
-func (c restoreCheck) ahead(cp *lodiav1alpha1.ControlPlane) bool {
-	return restores(cp) && c.restored == (lodiav1alpha1.RestoreStatus{})
-}
-
-func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.Condition) metav1.Condition {
-	switch {
-	case c.condition != nil:
-		return *c.condition
-	case !c.ahead(cp):
-		return readiness
-	}
-	return *restoring(readiness.Message)
 }
 
 // restores says that cp has a restore ahead of it, or under way.
@@ -223,175 +90,25 @@ func restores(cp *lodiav1alpha1.ControlPlane) bool {
 	return cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && cp.Status.Restore == (lodiav1alpha1.RestoreStatus{})
 }
 
-// restoreMembers asks for one member until the restore is complete.
-// The sidecar restores that one, and the others then join it as learners and restore nothing
-// (etcd-backup-restore@v0.46.0 pkg/initializer/initializer.go#L56-L105).
-func (r *Part) restoreMembers(ctx context.Context, p *pass) error {
-	cp := p.cp
-	p.members = memberCount(cp)
-	if cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) {
-		return nil
-	}
-	if restores(cp) && p.current != nil {
-		var err error
-		p.check, err = r.checkRestore(ctx, cp, p.current, p.rollout)
-		p.memory.log.Info(ctx, r.Clock.Now(), "the restored etcd does not answer yet", p.check.unanswered, "etcd", p.current.Name())
-		p.again = consistency.Soonest(p.again, p.check.requeueAfter)
-		if err != nil {
-			return err
-		}
-	}
-	ahead := p.check.ahead(cp)
-	if !ahead {
-		p.failed = errors.Join(p.failed, r.tidyRestore(ctx, cp))
-	}
-	switch {
-	case p.current == nil:
-		// Over claims that are left, each member restarts with the members that its data names.
-		p.members = r.claimedMembers(cp.Name, p.claims, p.members)
-	// An Etcd that was raised stays so, also when the check could not run.
-	case ahead && p.current.Members() <= 1:
-		p.members = 1
-	}
-	return nil
-}
-
 func (r *Part) gateFirstEtcd(ctx context.Context, p *pass) (err error) {
-	// Claims of this ControlPlane's hold the data of an Etcd that it had.
-	if p.current != nil || len(p.claims) > 0 {
-		return nil
-	}
 	switch {
+	// Claims of this ControlPlane's hold the data of an etcd that it had.
+	case p.current != nil || len(p.claims) > 0:
 	case p.cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}):
 		p.awaited = caPredates(p.cp, p.certificates.ClusterCAIssued)
-	case restores(p.cp):
-		var again time.Duration
-		p.awaited, again, p.snapshots, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
-		p.again = consistency.Soonest(p.again, again)
+	default:
+		p.awaited, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
 	}
 	return err
 }
 
-// checkRestore goes by the marker in the etcd and by a full snapshot that holds it.
-// A check that cannot run changes nothing.
-func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout) (restoreCheck, error) {
-	if etcd.ReadyMembers(rollout) == 0 {
-		return restoreCheck{}, nil
+// storeOf leaves the object's own part out of the prefix.
+func storeOf(location lodiav1alpha1.SnapshotLocation) string {
+	store := string(location.Provider)
+	if location.Endpoint != "" {
+		store += " " + location.Endpoint
 	}
-	defer r.looks.Add(-1)
-	if r.looks.Add(1) > r.RestoreLooks {
-		return restoreCheck{condition: restoring("waiting for a place to look into the etcd of " + cp.Name), requeueAfter: 10 * time.Second}, nil
-	}
-	c, err := r.EtcdClient(ctx, etcd)
-	if err != nil {
-		return unanswered(cp, err), nil
-	}
-	defer func() { _ = c.Close() }()
-	var marker *clientv3.GetResponse
-	if err := request(ctx, func(ctx context.Context) (err error) {
-		marker, err = c.Get(ctx, restore.MarkerKey(cp.UID))
-		return err
-	}); err != nil {
-		return unanswered(cp, err), nil
-	}
-	var value restoreMarker
-	var revision int64
-	if len(marker.Kvs) > 0 {
-		if err := json.Unmarshal(marker.Kvs[0].GetValue(), &value); err != nil {
-			return restoreCheck{}, fmt.Errorf("read the marker %s in Etcd %s: %w", restore.MarkerKey(cp.UID), etcd.Name(), err)
-		}
-		revision = marker.Kvs[0].GetCreateRevision()
-	} else {
-		var stop *restoreCheck
-		if value, revision, stop, err = r.cleanUp(ctx, cp, c); stop != nil || err != nil {
-			return ptr.Deref(stop, restoreCheck{}), err
-		}
-	}
-
-	held, ignored, err := r.Druid.FullSnapshotRevision(ctx, r.Reader, etcd)
-	if err != nil {
-		return restoreCheck{}, err
-	}
-	if held >= revision {
-		return restoreCheck{restored: lodiav1alpha1.RestoreStatus{BackupRef: value.Backup, SourceRef: value.Source, CompletionTime: metav1.Now()}}, nil
-	}
-	state, wait, err := r.Druid.RestoredSnapshot(ctx, r.Client, r.Clock, restoreTaskMeta(cp), etcd)
-	if err != nil {
-		return restoreCheck{}, err
-	}
-	message := fmt.Sprintf("the restored etcd waits for its first full snapshot, of revision %d or later (the store holds %d); EtcdOpsTask %s is %s",
-		revision, held, restoreTaskPrefix+string(cp.UID), state)
-	if ignored {
-		message += fmt.Sprintf("; ignored Lease %s, created before Etcd %s", etcd.FullSnapshotLease(), etcd.Name())
-	}
-	return restoreCheck{condition: restoring(message), requeueAfter: consistency.Soonest(10*time.Second, wait)}, nil
-}
-
-func request(ctx context.Context, call func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, etcdRequestTimeout)
-	defer cancel()
-	return call(ctx)
-}
-
-func unanswered(cp *lodiav1alpha1.ControlPlane, err error) restoreCheck {
-	return restoreCheck{condition: restoring("waiting for the etcd of " + cp.Name + " to answer: " + apistatus.Why(err)), requeueAfter: 10 * time.Second, unanswered: err}
-}
-
-// cleanUp returns the marker's value and revision, or the check that stops the restore here.
-func (r *Part) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
-	name := cp.Spec.RestoreFrom.BackupRef.Name
-	backup := &lodiav1alpha1.Backup{}
-	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
-		if apierrors.IsNotFound(err) {
-			condition := notReady(lodiav1alpha1.ReasonBackupNotFound, "no Backup "+name)
-			return restoreMarker{}, 0, &restoreCheck{condition: &condition}, nil
-		}
-		return restoreMarker{}, 0, nil, fmt.Errorf("read Backup %s: %w", name, err)
-	}
-	value := restoreMarker{Backup: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, Source: backup.Status.SourceRef}
-	var seal *clientv3.GetResponse
-	if err := request(ctx, func(ctx context.Context) (err error) {
-		seal, err = c.Get(ctx, contract.BackupSealKey(value.Backup.UID))
-		return err
-	}); err != nil {
-		return restoreMarker{}, 0, new(unanswered(cp, err)), nil
-	}
-	if len(seal.Kvs) == 0 || string(seal.Kvs[0].GetValue()) != string(value.Backup.UID) {
-		condition := notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf(
-			"the restored etcd lacks %s, the seal of Backup %s, so the copy is not that Backup's: delete this ControlPlane and create it again from another Backup",
-			contract.BackupSealKey(value.Backup.UID), value.Backup.Name))
-		return restoreMarker{}, 0, &restoreCheck{condition: &condition}, nil
-	}
-	content, err := json.Marshal(value)
-	if err != nil {
-		return restoreMarker{}, 0, nil, err
-	}
-	_, revision, err := restore.Cleanup(ctx, c, etcdRequestTimeout, cp.UID, content)
-	if err != nil {
-		return restoreMarker{}, 0, new(unanswered(cp, err)), nil
-	}
-	return value, revision, nil, nil
-}
-
-func (r *Part) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: restoreTaskPrefix + string(cp.UID)}
-	var errs []error
-	for _, task := range []struct {
-		client.Object
-		kind string
-	}{{r.Druid.CopyTaskObject(), "EtcdCopyBackupsTask"}, {r.Druid.SnapshotTaskObject(), "EtcdOpsTask"}} {
-		if err := r.Get(ctx, key, task.Object); err != nil {
-			errs = append(errs, client.IgnoreNotFound(err))
-			continue
-		}
-		if !task.GetDeletionTimestamp().IsZero() {
-			continue
-		}
-		if err := client.IgnoreNotFound(r.Delete(ctx, task.Object, client.Preconditions{UID: new(task.GetUID())})); err != nil {
-			errs = append(errs, fmt.Errorf("delete %s %s: %w", task.kind, key.Name, err))
-		}
-	}
-	return errors.Join(errs...)
+	return store + " " + location.Bucket + "/" + path.Dir(path.Dir(location.Prefix))
 }
 
 // clockSkew is how far the operator's clock may be from the API server's, which gives a creationTimestamp.
@@ -403,7 +120,7 @@ func caPredates(cp *lodiav1alpha1.ControlPlane, issued time.Time) *metav1.Condit
 	switch {
 	case issued.IsZero():
 		return new(notReady(lodiav1alpha1.ReasonWaitingForCertificates,
-			"the first Etcd waits for the cluster CA: CertificatesReady says what is missing"))
+			"the first StatefulSet waits for the cluster CA: CertificatesReady says what is missing"))
 	case issued.Add(clockSkew).Before(cp.CreationTimestamp.Time):
 		return new(notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
 			"the cluster CA in Secret %s is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; if the management cluster was lost, restore its etcd; else create the ControlPlane again from a Backup, or, to start empty, create a CredentialRotation with credential ClusterCA",

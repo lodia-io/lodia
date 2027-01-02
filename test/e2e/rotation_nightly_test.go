@@ -13,7 +13,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -63,7 +62,6 @@ const (
 	tokenLoop      = apiLoop + "-token"
 	webStarted     = "Started HTTP server on port 8080"
 	rejoinGrace    = 2 * time.Hour
-	etcdClientPort = 2379
 )
 
 type streamEnd struct {
@@ -579,42 +577,26 @@ func encryptsWith(ctx context.Context, t *testing.T, k8s client.Client, key clie
 
 func etcdTakes(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, pair *corev1.Secret) error {
 	t.Helper()
-	member, bundle := &corev1.Pod{}, &corev1.Secret{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name) + "-0"}, member); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.EtcdCASecret.Name(key.Name)}, bundle); err != nil {
-		t.Fatal(err)
-	}
-	roots, err := certutil.NewPoolFromBytes(bundle.Data[lodiav1alpha1.CACertKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	shown, err := tls.X509KeyPair(pair.Data[lodiav1alpha1.TLSCertKey], pair.Data[lodiav1alpha1.TLSPrivateKeyKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	local, stop := forward(t, cfg.Client().RESTConfig(), member, etcdClientPort)
-	defer stop()
+	c, hangUp := dialEtcd(ctx, t, cfg, showing{k8s, key.Name, pair}, key)
+	defer hangUp()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+local+"/version", http.NoBody)
-	if err != nil {
-		t.Fatal(err)
+	_, err := c.Status(ctx, c.Endpoints()[0])
+	return err
+}
+
+type showing struct {
+	client.Client
+	cp   string
+	pair *corev1.Secret
+}
+
+func (s showing) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	secret, ok := obj.(*corev1.Secret)
+	if generation, ofEtcd := contract.ParseEtcdCertificateSecretName(s.cp, key.Name); !ok || !ofEtcd || key.Name != contract.EtcdCertificateSecretName(s.cp, contract.EtcdClientRole, generation) {
+		return s.Client.Get(ctx, key, obj, opts...)
 	}
-	direct := &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: roots, MinVersion: tls.VersionTLS12,
-		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &shown, nil },
-	}}
-	defer direct.CloseIdleConnections()
-	answer, err := direct.RoundTrip(request)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = answer.Body.Close() }()
-	if answer.StatusCode != http.StatusOK {
-		return fmt.Errorf("etcd answers %s", answer.Status)
-	}
+	s.pair.DeepCopyInto(secret)
 	return nil
 }
 

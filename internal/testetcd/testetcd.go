@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -35,7 +36,7 @@ import (
 const BinaryEnv = "LODIA_ETCD_BINARY"
 
 // readyLine shows that this process holds its client port, which an answer at the port does not
-// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/serve.go#L119-L124).
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/serve.go#L133-L139).
 const readyLine = "ready to serve client requests"
 
 const (
@@ -56,6 +57,8 @@ type Config struct {
 	Name, PeerURL, Token string
 	// With TLS the member refuses a client without a certificate of its CA.
 	TLS *TLS
+	// With GRPCAlone the client port serves no HTTP, which gets another port.
+	GRPCAlone bool
 }
 
 // TLS names the files of a CA and of one certificate of it, which the member serves with and a client signs in with.
@@ -106,6 +109,16 @@ func Start(t testing.TB, cfg Config) *Member {
 	return StartCluster(t, 1, func(_ int, c *Config) { *c = cfg }).Members[0]
 }
 
+// Binary is the path of etcd, for a test that lets lodia-etcd start it.
+func Binary(t testing.TB) string {
+	t.Helper()
+	binary := os.Getenv(BinaryEnv)
+	if binary == "" {
+		t.Fatalf("%s is not set: make test fetches etcd %s and sets it, and `export %s=\"$(go run ./test/etcdbinary work/etcd)\"` does the same by hand", BinaryEnv, versions.EtcdVersion, BinaryEnv)
+	}
+	return binary
+}
+
 func NewTLS(t testing.TB) *TLS {
 	t.Helper()
 	dir := t.TempDir()
@@ -123,7 +136,7 @@ func (c *TLS) issue() error {
 	}
 	leaf, err := ca.Issue(certs.Profile{
 		CommonName:  "etcd",
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
 		Usages:      []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}, time.Now(), time.Hour)
 	if err != nil {
@@ -169,8 +182,8 @@ func StartCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Clus
 func (c *Cluster) Prepare(name string, cfg Config) *Member {
 	c.t.Helper()
 	// This is the name of a file in the members' directory, which no other process can take.
-	// An advertised URL has to be host:port, also that of a socket
-	// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/config.go#L694-L701).
+	// It has a port, since the HTTP client of another member adds one where there is none
+	// (https://github.com/golang/go/blob/go1.27.5/src/net/http/transport.go#L3223-L3230).
 	socket := "unix://127.0.0.1:" + strconv.Itoa(int(c.sockets.Add(1)))
 	m := &Member{
 		Name:       cmp.Or(cfg.Name, name),
@@ -208,15 +221,27 @@ func (m *Member) Kill() {
 	m.proc.cancel()
 }
 
-// Restart starts the member on the data that it has, so that a Token in cfg changes nothing.
-func (m *Member) Restart(cfg Config) {
+// Signal is for SIGSTOP and SIGCONT, and a member that stands still has to go on before the test ends.
+func (m *Member) Signal(signal os.Signal) {
 	m.cluster.t.Helper()
-	m.relaunch(cfg, true)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.proc.cmd.Process.Signal(signal); err != nil {
+		m.cluster.t.Fatal(err)
+	}
 }
 
-func (m *Member) StartEmpty(cfg Config) {
-	m.cluster.t.Helper()
-	m.relaunch(cfg, false)
+// Restart starts the member on the data that it has, so that a Token in cfg changes nothing.
+func (m *Member) Restart(cfg Config) {
+	c := m.cluster
+	c.t.Helper()
+	m.Stop()
+	m.mu.Lock()
+	m.cfg, m.keep = cfg, true
+	m.Name, m.PeerURL = cmp.Or(cfg.Name, m.Name), cmp.Or(cfg.PeerURL, m.listenPeer)
+	m.attempts = 0
+	m.mu.Unlock()
+	c.boot([]*Member{m}, "new", c.initialCluster([]*Member{m}))
 }
 
 // Restore leaves the member stopped, and Restart starts it on the restored data.
@@ -229,23 +254,12 @@ func (m *Member) Restore(snapshot string, cfg Config) {
 	}
 	peer := cmp.Or(cfg.PeerURL, m.listenPeer)
 	name := cmp.Or(cfg.Name, m.Name)
-	cmd := exec.CommandContext(c.t.Context(), filepath.Join(filepath.Dir(c.binary()), "etcdutl"), "snapshot", "restore", snapshot, //nolint:gosec // G204: etcdutl beside the binary BinaryEnv names
+	cmd := exec.CommandContext(c.t.Context(), filepath.Join(filepath.Dir(Binary(c.t)), "etcdutl"), "snapshot", "restore", snapshot, //nolint:gosec // G204: etcdutl beside the binary BinaryEnv names
 		"--name", name, "--initial-cluster", name+"="+peer, "--initial-cluster-token", cmp.Or(cfg.Token, c.token),
 		"--initial-advertise-peer-urls", peer, "--data-dir", m.data)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		c.t.Fatalf("etcdutl snapshot restore %s: %v\n%s", snapshot, err, out)
 	}
-}
-
-func (m *Member) relaunch(cfg Config, keep bool) {
-	c := m.cluster
-	m.Stop()
-	m.mu.Lock()
-	m.cfg, m.keep = cfg, keep
-	m.Name, m.PeerURL = cmp.Or(cfg.Name, m.Name), cmp.Or(cfg.PeerURL, m.listenPeer)
-	m.attempts = 0
-	m.mu.Unlock()
-	c.boot([]*Member{m}, "new", c.initialCluster([]*Member{m}))
 }
 
 func newCluster(t testing.TB) *Cluster {
@@ -288,18 +302,9 @@ func (c *Cluster) initialCluster(members []*Member) string {
 	return strings.Join(pairs, ",")
 }
 
-func (c *Cluster) binary() string {
-	c.t.Helper()
-	binary := os.Getenv(BinaryEnv)
-	if binary == "" {
-		c.t.Fatalf("%s is not set: make test fetches etcd %s and sets it, and `export %s=\"$(go run ./test/etcdbinary work/etcd)\"` does the same by hand", BinaryEnv, versions.EtcdVersion, BinaryEnv)
-	}
-	return binary
-}
-
 func (c *Cluster) boot(members []*Member, state, initial string) {
 	c.t.Helper()
-	binary := c.binary()
+	binary := Binary(c.t)
 	for _, m := range members {
 		m.launch(binary, state, initial)
 	}
@@ -382,11 +387,14 @@ func (m *Member) launch(binary, state, initial string) {
 	if m.cfg.NoStrictReconfigCheck {
 		args = append(args, "--strict-reconfig-check=false")
 	}
+	if m.cfg.GRPCAlone {
+		args = append(args, "--listen-client-http-urls", strings.TrimSuffix(m.ClientURL, port)+"0")
+	}
 	if m.cfg.TLS != nil {
 		args = append(args, "--client-cert-auth", "--trusted-ca-file", m.cfg.TLS.CACert, "--cert-file", m.cfg.TLS.Cert, "--key-file", m.cfg.TLS.Key)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // G204: the binary is the one BinaryEnv names
+	cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // G204: the binary is the one that BinaryEnv names
 	cmd.Dir = c.dir
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = stopWithin
@@ -412,6 +420,29 @@ func freePort() (string, error) {
 	defer func() { _ = l.Close() }()
 	_, port, err := net.SplitHostPort(l.Addr().String())
 	return port, err
+}
+
+// Port is a free port for an address that a test's etcd keeps over its restarts, and no other test of this machine gets it before this one ends.
+// It lies below the ports that the kernel gives to connections: a client that dials while etcd is down could get one of those for its own end
+// (https://docs.kernel.org/networking/ip-sysctl.html#ip-variables, `ip_local_port_range`).
+func Port(t testing.TB, host string) string {
+	t.Helper()
+	for range 100 {
+		port := strconv.Itoa(10_000 + rand.IntN(20_000))
+		// Nothing here speaks UDP, so its socket holds the number against other test binaries and leaves TCP's free for etcd.
+		held, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", net.JoinHostPort(host, port))
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = held.Close() })
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(host, port))
+		if err == nil {
+			_ = l.Close()
+			return port
+		}
+	}
+	t.Fatal("no port is free")
+	return ""
 }
 
 func (m *Member) check() error {

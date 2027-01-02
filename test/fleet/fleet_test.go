@@ -5,7 +5,9 @@ package fleet
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +36,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/controller/tenant"
+	"go.lodia.io/lodia/internal/etcd/members"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testetcd"
 )
@@ -64,9 +68,11 @@ const (
 	boundedRSS                = 1536 << 20
 	delayedCreateTime         = 25 * time.Second
 	statusWritesPerConflict   = 50
+
+	untilAKeyIsFiveMinutesOld = "list pods"
 )
 
-var periodic = []string{health.Name, health.NodesName, datastore.SampleName, datastore.EncryptionName, tenant.Name}
+var periodic = []string{health.Name, health.NodesName, datastore.SampleName, datastore.EncryptionName, members.Name, tenant.Name}
 
 func TestMain(m *testing.M) {
 	if settings := os.Getenv(operatorEnv); settings != "" {
@@ -149,7 +155,29 @@ func TestASmallFleetComesToRest(t *testing.T) {
 		}
 	}
 	f.wantNone(passes)
+	f.etcdPodsAsTheirTemplates(size)
+	f.atRest(untilAKeyIsFiveMinutesOld)
 	f.write()
+}
+
+func (f *fleet) etcdPodsAsTheirTemplates(tenants int) {
+	sets, pods := &appsv1.StatefulSetList{}, &corev1.PodList{}
+	if err := errors.Join(f.admin.List(f.t.Context(), sets), f.admin.List(f.t.Context(), pods, client.MatchingLabels{lodiav1alpha1.ComponentLabel: lodiav1alpha1.EtcdComponent})); err != nil {
+		f.t.Fatal(err)
+	}
+	if len(pods.Items) != tenants {
+		f.t.Errorf("%d pods of etcd stand, want one for each of %d tenants", len(pods.Items), tenants)
+	}
+	for _, pod := range pods.Items {
+		i := slices.IndexFunc(sets.Items, func(set appsv1.StatefulSet) bool { return metav1.IsControlledBy(&pod, &set) })
+		if i < 0 {
+			f.t.Errorf("Pod %s/%s is of no StatefulSet", pod.Namespace, pod.Name)
+			continue
+		}
+		if want := sets.Items[i].Spec.Template.Annotations; !maps.Equal(pod.Annotations, want) {
+			f.t.Errorf("at rest Pod %s/%s has the annotations %v, want its template's %v", pod.Namespace, pod.Name, pod.Annotations, want)
+		}
+	}
 }
 
 func startFleet(t *testing.T, dir string) *fleet {
@@ -166,10 +194,10 @@ func startFleet(t *testing.T, dir string) *fleet {
 	cfg, admin := startManagement(t)
 	grantOperator(t, admin)
 	f := &fleet{t: t, cfg: cfg, admin: admin, dir: dir}
-	f.platform = startPlatform(t, cfg, admin, logs)
-	f.cache = f.platform.mgr.GetCache()
 	f.tenants = startTenants(t, admin, cfg, nodesPerTenant, testetcd.Start(t, testetcd.Config{}).ClientURL)
-	f.settings = operatorSettings{Tenants: f.tenants.address(), Etcd: f.tenants.etcd, Version: firstVersion, MaxConcurrentRollouts: operator.DefaultConfig().Fleet.MaxConcurrentRollouts}
+	f.platform = startPlatform(t, cfg, admin, f.tenants, logs)
+	f.cache = f.platform.mgr.GetCache()
+	f.settings = operatorSettings{Tenants: f.tenants.address(), Helpers: f.tenants.pages.Addr().String(), Version: firstVersion, MaxConcurrentRollouts: operator.DefaultConfig().Fleet.MaxConcurrentRollouts}
 	return f
 }
 
@@ -393,31 +421,35 @@ func (f *fleet) rest() {
 		return cp.Status.Addons != nil && cp.Status.Addons.TrustTime != nil && cp.Status.Encryption.Rewritten != ""
 	})
 	f.settle(10 * time.Minute)
+	f.atRest("")
+}
+
+func (f *fleet) atRest(besides string) {
 	before, err := f.op.read(f.t.Context())
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.tenants.record.reset()
 	s := sample(f.op)
-	refreshed := f.platform.refresh.Load()
 	time.Sleep(restWindow)
 	peak, last, _ := s.end()
 	after, err := f.op.read(f.t.Context())
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	intervals := f.tenants.record.take()
+	intervals, asked := f.tenants.record.take()
 	d := diff(before, after)
 	secrets := float64(d.requests["get secrets"]) / restWindow.Seconds()
 	f.report("at rest, %d tenants, over %s: %.1f requests/s to the API server: %s", f.size, restWindow, float64(total(d.requests))/restWindow.Seconds(), counts(d.requests, restWindow))
-	f.report("at rest: uncached Secret reads %.1f/s, %.2f per tenant per 5 s; status writes %.2f/s; etcd-druid's refresh %.1f status writes/s",
-		secrets, secrets*5/float64(f.size), float64(d.requests[statusWrites])/restWindow.Seconds(), float64(f.platform.refresh.Load()-refreshed)/restWindow.Seconds())
+	f.report("at rest: uncached Secret reads %.1f/s, %.2f per tenant per 5 s; status writes %.2f/s",
+		secrets, secrets*5/float64(f.size), float64(d.requests[statusWrites])/restWindow.Seconds())
 	if n := d.requests["get secrets"]; n > 0 {
 		f.t.Errorf("at rest the operator sent %d reads of Secrets in %s, want none: Tenant, health, health-nodes and the etcd sampler read them from memory", n, restWindow)
 	}
 	if n := d.requests[statusWrites]; n > 0 {
 		f.t.Errorf("at rest the operator wrote a status %d times in %s, want never", n, restWindow)
 	}
+	delete(d.requests, besides)
 	if n := total(d.requests); n > idleRequests {
 		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d for the watches that it opens again, however many tenants it has: %s", n, restWindow, idleRequests, counts(d.requests, restWindow))
 	}
@@ -428,6 +460,7 @@ func (f *fleet) rest() {
 	f.wantNone(only(d.reconciles))
 	f.report("at rest: passes %s; errors %s; the status writes that conflicted: %s", counts(d.reconciles, restWindow), counts(d.errors, 0), counts(d.conflicts, 0))
 	f.report("at rest: health passes a tenant every %s; health-nodes every %s", quantiles(intervals[kindProbe+"/"+classHonest]), quantiles(intervals[kindNodeLeases+"/"+classHonest]))
+	f.report("at rest: what the etcds of %d tenants were asked in %s, each but the page on a connection of its own: %s", f.size, restWindow, counts(asked, 0))
 	f.report("at rest: memory at the end %s; peak %s; %s a tenant by RSS, %s by heap in use", last, peak, kib(last.RSS, f.size), kib(last.HeapInuse, f.size))
 }
 
@@ -638,7 +671,7 @@ func (f *fleet) wave() {
 	settings.Version, settings.MaxConcurrentRollouts = nextVersion, f.size
 	s := f.start(settings)
 	revision, err := operator.Inputs{Config: operator.DefaultConfig(), Version: nextVersion, SignerImage: "registry.example/lodia-signer:fleet", ExecImage: "registry.example/lodia-exec:fleet",
-		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, OperatorNamespace: operatorNamespace}.Revision()
+		EtcdHelperImage: helperImage, OperatorNamespace: operatorNamespace}.Revision()
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -698,7 +731,7 @@ func (f *fleet) hang(share float64) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	intervals := f.tenants.record.take()
+	intervals, _ := f.tenants.record.take()
 	for _, i := range picked {
 		f.tenants.tenant(namespaceOf(i)).hanging.Store(false)
 		classes.Delete(namespaceOf(i))
@@ -722,7 +755,7 @@ func (f *fleet) bound() {
 	s := sample(f.op)
 	time.Sleep(boundsWindow)
 	peak, last, _ := s.end()
-	intervals := f.tenants.record.take()
+	intervals, _ := f.tenants.record.take()
 	for _, i := range picked {
 		f.tenants.tenant(namespaceOf(i)).bounded.Store(false)
 		classes.Delete(namespaceOf(i))
@@ -740,7 +773,7 @@ func (f *fleet) defaultWave() {
 	settings.Version = thirdVersion
 	s := f.start(settings)
 	revision, err := operator.Inputs{Config: operator.DefaultConfig(), Version: thirdVersion, SignerImage: "registry.example/lodia-signer:fleet", ExecImage: "registry.example/lodia-exec:fleet",
-		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, OperatorNamespace: operatorNamespace}.Revision()
+		EtcdHelperImage: helperImage, OperatorNamespace: operatorNamespace}.Revision()
 	if err != nil {
 		f.t.Fatal(err)
 	}

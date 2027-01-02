@@ -106,7 +106,7 @@ func TestAClientPortThatAnotherEtcdHoldsIsPickedAgain(t *testing.T) {
 func TestWithoutTheBinaryTheTestFailsWithHowToGetIt(t *testing.T) {
 	t.Setenv(BinaryEnv, "")
 	message := startFailing(t, Config{})
-	for _, want := range []string{BinaryEnv, "make test", "go run ./test/etcdbinary work/etcd", versions.EtcdVersion} {
+	for _, want := range []string{BinaryEnv, "make test", "go run ./test/etcdbinary work/etcd"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("the failure %q does not say %q", message, want)
 		}

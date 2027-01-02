@@ -124,7 +124,7 @@ func TestABlockedFamilyGivesNoBlocks(t *testing.T) {
 }
 
 func TestPortRulesNameTheirPortsAndNoPeer(t *testing.T) {
-	n := Network{DNSPorts: []int32{53, 8053}, ManagementAPIPorts: []int32{8443}}
+	n := Network{DNSPorts: []int32{53, 8053}}
 	dns := n.DNS()
 	if len(dns) != 1 || len(dns[0].To) != 0 || len(dns[0].Ports) != 4 {
 		t.Fatalf("DNS is %+v, want one rule of four ports and no peer", dns)
@@ -146,17 +146,10 @@ func TestPortRulesNameTheirPortsAndNoPeer(t *testing.T) {
 			t.Errorf("DNS over UDP port %d is %s %s, want UDP %d", i, *got.Protocol, got.Port, want)
 		}
 	}
-	api := n.ManagementAPI()
-	if len(api) != 1 || len(api[0].To) != 0 || len(api[0].Ports) != 1 || *api[0].Ports[0].Protocol != corev1.ProtocolTCP || api[0].Ports[0].Port.IntValue() != 8443 {
-		t.Errorf("the management API is %+v, want TCP 8443 alone and no peer", api)
-	}
 	if rules := (Network{}).DNS(); rules != nil {
 		t.Errorf("DNS without ports is %+v, want no rule", rules)
 	}
 	if rules := (Network{}).DNSOverUDP(); rules != nil {
 		t.Errorf("DNS over UDP without ports is %+v, want no rule", rules)
-	}
-	if rules := (Network{}).ManagementAPI(); rules != nil {
-		t.Errorf("the management API without ports is %+v, want no rule", rules)
 	}
 }
