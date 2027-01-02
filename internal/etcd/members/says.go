@@ -230,12 +230,15 @@ func (r *reading) stranded(i int, m memory, now time.Time) string {
 
 // unclaimed is a voter whose claim object is gone under its pod, and empty for any other.
 // The next pod gets another volume, so nobody but a person ends this one.
+// Of two voters it has to stay, since the other alone is no quorum.
 func (r *reading) unclaimed(i int) string {
 	switch voters := r.which(r.counts); {
 	case r.members[i].claim != nil || r.members[i].pod == nil || !r.counts(i):
 		return ""
 	case len(voters) == 1:
 		return fmt.Sprintf("%s is gone, and its data goes with %s: save the data before the pod ends", r.claim(i), r.pod(i))
+	case len(voters) == 2:
+		return fmt.Sprintf("%s is gone, and its data goes with %s: keep the pod until three members vote, when the member can be made anew, or save the data first", r.claim(i), r.pod(i))
 	}
 	return fmt.Sprintf("%s is gone, and its data goes with %s: delete the pod while the other members serve, and Lodia makes the member anew", r.claim(i), r.pod(i))
 }
