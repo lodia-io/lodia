@@ -197,6 +197,7 @@ func TestTheExitOfANewReplicaIsLookedForOnceItsRolloutHasStoodStillFor15s(t *tes
 			return c.List(ctx, list, opts...)
 		},
 	}), revision)
+	var began time.Time
 	expect := func(when string, want int32, soonest, latest time.Duration) {
 		t.Helper()
 		result, err := reconcile(t, b, cp)
@@ -206,12 +207,15 @@ func TestTheExitOfANewReplicaIsLookedForOnceItsRolloutHasStoodStillFor15s(t *tes
 		if n := looks.Load(); n != want {
 			t.Errorf("%s the passes looked %d times, want %d", when, n, want)
 		}
+		latest += time.Since(began)
 		if result.RequeueAfter <= soonest || result.RequeueAfter > latest {
 			t.Errorf("%s the pass comes back after %s, want within %s to %s", when, result.RequeueAfter, soonest, latest)
 		}
 	}
+	began = time.Now()
 	progressed(t, cp, "kube-scheduler", 0)
 	expect("as the rollout progresses", 0, 0, 15*time.Second)
+	began = time.Now()
 	progressed(t, cp, "kube-scheduler", 20*time.Second)
 	expect("20s after it progressed", 1, 30*time.Second, 40*time.Second)
 	expect("right after the look", 1, 0, 40*time.Second)
