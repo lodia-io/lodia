@@ -169,6 +169,9 @@ func (c *Client) Ask(ctx context.Context, cp string, set *appsv1.StatefulSet, po
 		answer.NotRead = err
 		return answer, nil
 	}
+	if err := answer.sameAs(read.Header); err != nil {
+		return nil, err
+	}
 	answer.Revision = read.Header.GetRevision()
 	for _, member := range list.Members {
 		answer.Members = append(answer.Members, Listed{
@@ -181,11 +184,21 @@ func (c *Client) Ask(ctx context.Context, cp string, set *appsv1.StatefulSet, po
 	return answer, nil
 }
 
+// sameAs is an error for a later answer that another member gave.
+// Each question may dial anew, and another etcd may have the pod's address by then, or run in the same pod on new data
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/client/v3/maintenance.go#L204-L215).
+func (a *Answer) sameAs(later *etcdserverpb.ResponseHeader) error {
+	if cluster, member := etcdpage.ID(later.GetClusterId()), etcdpage.ID(later.GetMemberId()); cluster != a.Cluster || member != a.Member {
+		return fmt.Errorf("the member %s of the cluster %s answered first, and the member %s of the cluster %s after it", a.Member, a.Cluster, member, cluster)
+	}
+	return nil
+}
+
 // noKey is asked for where only the answer counts.
 const noKey = "health"
 
-// Held is the revision that a member has by itself, and a learner gives no other.
-func (c *Client) Held(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (int64, error) {
+// Held is the revision that the member which gave this answer has by itself, and a learner gives no other.
+func (c *Client) Held(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod, asked *Answer) (int64, error) {
 	etcd, err := c.connect(ctx, cp, set, pod, true)
 	if err != nil {
 		return 0, err
@@ -194,6 +207,9 @@ func (c *Client) Held(ctx context.Context, cp string, set *appsv1.StatefulSet, p
 	read, err := within(ctx, func(ctx context.Context) (*clientv3.GetResponse, error) {
 		return etcd.Get(ctx, noKey, clientv3.WithSerializable())
 	})
+	if err == nil {
+		err = asked.sameAs(read.Header)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -224,6 +240,9 @@ func (c *Client) measure(ctx context.Context, pod *corev1.Pod, answer *Answer) e
 		peers := func(metric, label string) (of []etcdpage.ID, err error) {
 			for _, m := range families[metric].GetMetric() {
 				for _, l := range m.GetLabel() {
+					if l.GetName() == "Local" && l.GetValue() != strconv.FormatUint(uint64(answer.Member), 16) {
+						return nil, fmt.Errorf("they are of the member %s", l.GetValue())
+					}
 					if l.GetName() != label || m.GetGauge().GetValue() <= 0 {
 						continue
 					}

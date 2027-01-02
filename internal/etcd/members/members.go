@@ -237,7 +237,7 @@ func (r *Reconciler) ask(ctx context.Context, read *reading) error {
 			continue
 		}
 		var err error
-		m.held, err = r.Etcd.Held(ctx, cp.Name, read.set, m.pod)
+		m.held, err = r.Etcd.Held(ctx, cp.Name, read.set, m.pod, m.answer)
 		log.Info(ctx, now, "read what the etcd learner holds", err, "pod", m.pod.Name)
 	}
 	return nil

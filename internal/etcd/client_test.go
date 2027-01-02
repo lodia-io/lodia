@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -336,8 +337,43 @@ func TestAMemberWithoutAQuorumGivesOnlyWhatItHoldsByItself(t *testing.T) {
 	if err != nil || answer.NotRead == nil || answer.Members != nil || answer.Revision != 0 {
 		t.Errorf("alone of three it answers %+v, %v", answer, err)
 	}
-	if revision, err := members.Held(t.Context(), "dev", set, pod); err != nil || revision != 1 {
+	if revision, err := members.Held(t.Context(), "dev", set, pod, answer); err != nil || revision != 1 {
 		t.Errorf("alone of three it holds the revision %d, %v", revision, err)
+	}
+}
+
+func TestWhatAnotherMemberAnswersAfterTheFirstIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	members, files := signedIn(t)
+	cluster := testetcd.StartCluster(t, 2, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
+	lone := testetcd.StartEngine(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
+	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
+	first := cluster.Members[0].ClientURL
+	members.Dial = to(first)
+	asked, err := members.Ask(t.Context(), "dev", set, pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, next := range map[string]string{"another member": cluster.Members[1].ClientURL, "another cluster's member": lone.ClientURL} {
+		t.Run(name, func(t *testing.T) {
+			for switched := range int32(4) {
+				var dials atomic.Int32
+				members := &etcd.Client{Secrets: members.Secrets, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+					if strings.HasSuffix(address, ":2381") || dials.Add(1) <= switched {
+						return to(first)(ctx, network, address)
+					}
+					return to(next)(ctx, network, address)
+				}}
+				answer, err := members.Ask(t.Context(), "dev", set, pod)
+				if mixed := dials.Load() > switched && switched > 0; mixed == (err == nil) {
+					t.Errorf("after %d of %d dials it is asked, and the answer is %+v, %v", switched, dials.Load(), answer, err)
+				}
+			}
+			other := &etcd.Client{Secrets: members.Secrets, Dial: to(next)}
+			if revision, err := other.Held(t.Context(), "dev", set, pod, asked); err == nil {
+				t.Errorf("it holds the revision %d for the one that was asked before", revision)
+			}
+		})
 	}
 }
 
@@ -346,6 +382,12 @@ func TestWhomAMemberIsConnectedToAndWhomItSendsADatabaseIsReadFromItsMetrics(t *
 	members, files := signedIn(t)
 	cluster := testetcd.StartCluster(t, 2, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
 	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
+	members.Dial = to(cluster.Members[0].ClientURL)
+	asked, err := members.Ask(t.Context(), "dev", set, pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := strconv.FormatUint(uint64(asked.Member), 16)
 	for name, c := range map[string]struct {
 		code             int
 		metrics, failure string
@@ -354,8 +396,8 @@ func TestWhomAMemberIsConnectedToAndWhomItSendsADatabaseIsReadFromItsMetrics(t *
 		"both": {
 			code: http.StatusOK,
 			metrics: `# TYPE etcd_network_active_peers gauge
-etcd_network_active_peers{Local="1",Remote="a1"} 1
-etcd_network_active_peers{Local="1",Remote="b2"} 0
+etcd_network_active_peers{Local="` + local + `",Remote="a1"} 1
+etcd_network_active_peers{Local="` + local + `",Remote="b2"} 0
 # TYPE etcd_network_snapshot_send_inflights_total gauge
 etcd_network_snapshot_send_inflights_total{To="ffffffffffffffff"} 1
 etcd_network_snapshot_send_inflights_total{To="a1"} 0
@@ -364,6 +406,7 @@ etcd_network_snapshot_send_inflights_total{To="a1"} 0
 		},
 		"neither":               {code: http.StatusOK, metrics: "# TYPE process_open_fds gauge\nprocess_open_fds 7\n"},
 		"a refusal":             {code: http.StatusServiceUnavailable, failure: "HTTP status 503"},
+		"another member's":      {code: http.StatusOK, metrics: "# TYPE etcd_network_active_peers gauge\netcd_network_active_peers{Local=\"1\",Remote=\"a1\"} 1\n", failure: "they are of the member 1"},
 		"another page":          {code: http.StatusOK, metrics: "<html>\n", failure: "they are not etcd's metrics"},
 		"an ID that is not one": {code: http.StatusOK, metrics: "# TYPE etcd_network_active_peers gauge\netcd_network_active_peers{Remote=\"x\"} 1\n", failure: "read the label Remote of the metric etcd_network_active_peers"},
 	} {
