@@ -62,9 +62,9 @@ func (d *doomed) reconciler(c client.WithWatch) *controlplane.Reconciler {
 	return operatorAt(c, revision)
 }
 
-func (d *doomed) delete(t *testing.T, opts ...client.DeleteOption) {
+func (d *doomed) delete(t *testing.T) {
 	t.Helper()
-	if err := k8s.Delete(t.Context(), getControlPlane(t, d.ns, doomedCP), opts...); err != nil {
+	if err := k8s.Delete(t.Context(), getControlPlane(t, d.ns, doomedCP)); err != nil {
 		t.Fatal(err)
 	}
 }
