@@ -232,7 +232,19 @@ func TestThePassThatFindsTheFirstClusterOnRecordWritesTheDeployments(t *testing.
 		t.Fatal(err)
 	}
 	waits("beside a ready pod and no cluster on record")
-	testenv.Eventually(t, func() error { return etcdtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name) })
+	serve := func() {
+		t.Helper()
+		testenv.Eventually(t, func() error { return etcdtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name) })
+	}
+	serve()
+	set = etcdOf(t, cp)
+	recorded := set.DeepCopy()
+	delete(set.Annotations, lodiav1alpha1.EtcdFormedAnnotation)
+	if err := k8s.Patch(t.Context(), set, client.MergeFrom(recorded)); err != nil {
+		t.Fatal(err)
+	}
+	waits("while a member serves a cluster that is not on record")
+	serve()
 
 	var requests testenv.Requests
 	mustPass(t, operatorAt(requests.Writes(k8s), revisionA), cp)
