@@ -31,6 +31,10 @@ func TestTheFirstOfTheFlagsThatAreMissingIsNamed(t *testing.T) {
 func TestWithoutDataAndWithoutAWordNoEtcdStarts(t *testing.T) {
 	t.Parallel()
 	m := newMember(t)
+	if err := os.Mkdir(filepath.Join(m.claim, etcdpage.FetchDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := sums(t, m.claim)
 	m.start()
 
 	page := m.await(etcdpage.StateNoData)
@@ -45,7 +49,7 @@ func TestWithoutDataAndWithoutAWordNoEtcdStarts(t *testing.T) {
 	if page = m.page(); page.State != etcdpage.StateNoData || len(m.launches()) > 0 {
 		t.Errorf("the page says %+v after %v, want NoData and no etcd", page, m.launches())
 	}
-	m.unchanged(nil)
+	m.unchanged(before)
 }
 
 func TestTheWordEmptyIsTriedAndStartsItsClusterWithGo(t *testing.T) {
@@ -380,11 +384,14 @@ func TestAVolumeThatCannotBeUsedStartsNoEtcd(t *testing.T) {
 		state       etcdpage.State
 		mended      etcdpage.State
 	}{
-		{"it cannot be written", func(m *member) {
-			if err := os.Mkdir(filepath.Join(m.claim, "lost+found"), 0o700); err != nil {
-				m.t.Fatal(err)
+		{"it is new and cannot be written", func(m *member) {
+			for _, dir := range []string{"lost+found", etcdpage.FetchDir} {
+				if err := os.Mkdir(filepath.Join(m.claim, dir), 0o700); err != nil {
+					m.t.Fatal(err)
+				}
 			}
 		}, chmod(0o500, ""), chmod(0o700, ""), etcdpage.StateUnwritable, etcdpage.StateTried},
+		{"it cannot be written and holds half a save", func(m *member) { m.write("fetch/"+wordB+".db.part", "half") }, chmod(0o500, ""), chmod(0o700, ""), etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"it cannot be written and holds something else", write("other", ""), chmod(0o500, ""), chmod(0o700, ""), etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"it cannot be read", nil, chmod(0o300, ""), chmod(0o700, ""), etcdpage.StateUnreadable, etcdpage.StateTried},
 		{"its note cannot be read", write(noteFile, `{"controlPlane":"`+controlPlane+`","member":"cp-etcd-0","words":[]}`), chmod(0, noteFile), chmod(0o600, noteFile), etcdpage.StateUnreadable, etcdpage.StateTried},

@@ -394,6 +394,17 @@ func (h *Helper) cluster() *etcdpage.ID {
 	return &data.cluster
 }
 
+// shows says whether a file of the claim is more than what every new volume holds.
+// The kubelet makes the directory that the agent's subPath names, also where the helper cannot write
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/kubelet/kubelet_pods.go#L361-L382).
+func (h *Helper) shows(f fs.DirEntry) bool {
+	if f.Name() != etcdpage.FetchDir {
+		return f.Name() != "lost+found"
+	}
+	saves, err := os.ReadDir(filepath.Join(h.claim(), etcdpage.FetchDir))
+	return err != nil || len(saves) > 0
+}
+
 // volume returns a page with a state where nobody starts whatever the word says.
 func (h *Helper) volume() (v volume, page etcdpage.Page) {
 	page = etcdpage.Page{State: etcdpage.StateUnreadable, Waits: person}
@@ -448,7 +459,7 @@ func (h *Helper) volume() (v volume, page etcdpage.Page) {
 	}
 	if err := unix.Access(h.claim(), unix.W_OK); err != nil {
 		err = fmt.Errorf("%s cannot be written: %w", h.claim(), err)
-		if i := slices.IndexFunc(files, func(f fs.DirEntry) bool { return f.Name() != "lost+found" }); i >= 0 {
+		if i := slices.IndexFunc(files, h.shows); i >= 0 {
 			return unreadable(fmt.Errorf("%w, and it holds %s", err, files[i].Name()))
 		}
 		page.State, page.Failed = etcdpage.StateUnwritable, err.Error()
