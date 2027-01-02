@@ -472,7 +472,7 @@ func TestSecretsGoIntoTheFreePagesOfALongFileAndALargeOneWaits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := range 235 {
+	for i := range 200 {
 		put(fmt.Sprintf("/bulk/%d", i), 60<<10)
 	}
 	deleted, err := e.etcd.Delete(t.Context(), "/bulk/", clientv3.WithPrefix())
@@ -497,7 +497,7 @@ func TestSecretsGoIntoTheFreePagesOfALongFileAndALargeOneWaits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.size = 400 << 10
+	e.size = 900 << 10
 	e.put(t, "key-1", "db/large")
 	e.size = 4 << 10
 	small := numbered("app", 300)
