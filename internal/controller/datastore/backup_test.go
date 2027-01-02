@@ -145,17 +145,29 @@ func (s refusingStatus) Patch(ctx context.Context, obj client.Object, patch clie
 	return s.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
-func TestABackupSaysWhyItsFinalizerIsRefused(t *testing.T) {
+func TestABackupSaysWhyAWriteOfItIsRefused(t *testing.T) {
 	t.Parallel()
-	ns := namespace(t)
-	created := createBackup(t, ns, "unheld")
-	writes := 0
-	if _, err := reconcileBackup(backupReconciler(refusingNth{Client: cached, writes: &writes, nth: 1}), ns, created.Name); !errors.Is(err, errRefused) {
-		t.Fatalf("the pass with the finalizer refused returned %v", err)
-	}
-	want := "the next step failed and is tried again: write the finalizers of Backup unheld: " + errRefused.Error()
-	if err := notReady(lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, created.Name)); err != nil {
-		t.Fatal(err)
+	for _, c := range []struct {
+		name, backup string
+		nth          int
+		step         string
+	}{
+		{"its finalizer", "unheld", 1, "write the finalizers of Backup unheld: "},
+		{"its first Ready", "unwritten", 2, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ns := namespace(t)
+			created := createBackup(t, ns, c.backup)
+			writes := 0
+			if _, err := reconcileBackup(backupReconciler(refusingNth{Client: cached, writes: &writes, nth: c.nth}), ns, created.Name); !errors.Is(err, errRefused) {
+				t.Errorf("the pass with %s refused returned %v", c.name, err)
+			}
+			want := "the next step failed and is tried again: " + c.step + errRefused.Error()
+			if err := notReady(lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, created.Name)); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 

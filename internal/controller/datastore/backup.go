@@ -132,12 +132,12 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	default:
 		ready.Reason, ready.Message = lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("StatefulSet %s of ControlPlane %s has no backup store", set.Name, name)
 	}
-	return ctrl.Result{}, r.writeReady(ctx, backup, ready)
+	return ctrl.Result{}, r.retry(ctx, backup, r.writeReady(ctx, backup, ready))
 }
 
 // retry has Ready quote why a step failed, under the status and the reason that stand, and returns the error, which has the step tried again.
 func (r *BackupReconciler) retry(ctx context.Context, backup *lodiav1alpha1.Backup, err error) error {
-	if consistency.Overtaken(err) {
+	if err == nil || consistency.Overtaken(err) {
 		return err
 	}
 	// Before its first condition a pass has only written its finalizer, and read the source and its datastore.
