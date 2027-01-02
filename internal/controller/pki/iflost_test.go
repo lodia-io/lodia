@@ -158,6 +158,7 @@ func TestWhatIsLostIsReplacedOnlyOnceTheObjectSaysReplace(t *testing.T) {
 }
 
 func TestTheWordForOneLossCountsForNoneAfterTheGraceHasBegun(t *testing.T) {
+	t.Parallel()
 	const spent = "; ifLost of this object counted until its grace began: create another object if no copy will come"
 	for name, goesOn := range map[string]func(t *testing.T, w *losing, o *lodiav1alpha1.CredentialRotation, second *corev1.Secret){
 		"copy": func(t *testing.T, w *losing, o *lodiav1alpha1.CredentialRotation, second *corev1.Secret) {

@@ -15,6 +15,7 @@ import (
 )
 
 func TestTheNextKeySignsOnceWhoeverChecksItsTokensHasIt(t *testing.T) {
+	t.Parallel()
 	written := time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)
 	at := func(ago time.Duration) []metav1.ManagedFieldsEntry {
 		return []metav1.ManagedFieldsEntry{{Time: &metav1.Time{Time: written.Add(ago)}}}

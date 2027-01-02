@@ -213,6 +213,7 @@ func (c createdWith) Create(ctx context.Context, obj client.Object, opts ...clie
 }
 
 func TestAGenerationThatIsRefusedHalfwayIsTakenBackAndOneThatMayBeWholeIsNot(t *testing.T) {
+	t.Parallel()
 	for i, c := range []struct {
 		name   string
 		client createdWith

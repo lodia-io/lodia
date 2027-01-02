@@ -29,6 +29,7 @@ import (
 )
 
 func TestAPredecessorsSecretsBlockEveryWriteUntilTheyAreGone(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-predecessor")
@@ -82,6 +83,7 @@ func TestAPredecessorsSecretsBlockEveryWriteUntilTheyAreGone(t *testing.T) {
 }
 
 func TestASecretThatIsNotTheControlPlanesBlocksEveryWrite(t *testing.T) {
+	t.Parallel()
 	other := types.UID("8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21")
 	for i, c := range []struct {
 		name, secret string
@@ -348,6 +350,7 @@ func namespaceSecrets(t *testing.T, namespace string) map[string]string {
 }
 
 func TestABlockedRunStillSaysWhenTheCertificatesEnd(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-not-after-stale")

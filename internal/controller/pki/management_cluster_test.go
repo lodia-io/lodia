@@ -106,6 +106,7 @@ func (w *internalWorld) yearlyRound(run func(script string) string) {
 }
 
 func TestThePageBringsTheNewestKeysBackWhateverLodiaHasBegun(t *testing.T) {
+	t.Parallel()
 	enforceRotations(t)
 	lodia := runningLodia(t)
 	type step func(w *internalWorld, run func(script string) string)
@@ -229,6 +230,7 @@ func TestTheStepsNameEachSecretThatHasNoCopy(t *testing.T) {
 }
 
 func TestASnapshotYoungerThanTheCopiesNeedsNoStep(t *testing.T) {
+	t.Parallel()
 	w := newInternalWorld(t, "yesterday-younger", 1)
 	enforceRotations(t)
 	_, run := shellFolder(t)
@@ -252,6 +254,7 @@ func TestASnapshotYoungerThanTheCopiesNeedsNoStep(t *testing.T) {
 }
 
 func TestACredentialRotatedTwiceSinceTheSnapshot(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		deleted bool

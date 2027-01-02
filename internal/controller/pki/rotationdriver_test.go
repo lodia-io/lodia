@@ -165,6 +165,7 @@ func TestARotationWhoseObjectIsDeletedIsToldWithTheCertificates(t *testing.T) {
 }
 
 func TestASignerRotationWithZeroIsToldOfWhenItsObjectIsDeletedBeforeTheNewOneSigns(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "queue-deleted-signer")
 	o := newRotation(t, cp, "rotate", 0, ofSigner)
 	pass(t, r, clock, cp)
@@ -360,6 +361,7 @@ func (r withoutPolicy) Get(ctx context.Context, key client.ObjectKey, obj client
 }
 
 func TestNoRotationBeginsWhileItsPolicyCannotBeRead(t *testing.T) {
+	t.Parallel()
 	cp, r, _ := rotatingTenant(t, "driver-policy-unread")
 	newRotation(t, cp, "rotate", 0)
 	before := readClientCAs(t, cp).ca
@@ -373,6 +375,7 @@ func TestNoRotationBeginsWhileItsPolicyCannotBeRead(t *testing.T) {
 }
 
 func TestPolicyNotEnforcedRefusesNoObjectThatHasBeenToldItsTurnUnlessItsSpecChanged(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "driver-policy")
 	under := newRotation(t, cp, "under-way", 3600, ofSigner)
 	signerBegun(t, r, clock, cp, under)
@@ -391,6 +394,7 @@ func TestPolicyNotEnforcedRefusesNoObjectThatHasBeenToldItsTurnUnlessItsSpecChan
 }
 
 func TestAnObjectThatWasCheckedIsNotCheckedAgainAfterAPauseNorBesideALostKey(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "driver-policy-paused")
 	signerBegun(t, r, clock, cp, newRotation(t, cp, "under-way", 3600, ofSigner))
 	deleteSecrets(t, cp, "dev-cakey-client")
@@ -486,6 +490,7 @@ func TestAStartIsDecidedOnTheObjectsAsTheAPIServerHoldsThem(t *testing.T) {
 }
 
 func TestTheFirstCredentialIsForNobodyAndAnObjectFromBeforeItGetsAnotherAfterIt(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, secret, what string
 		credential         lodiav1alpha1.RotationCredential

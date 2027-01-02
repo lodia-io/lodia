@@ -439,6 +439,7 @@ func TestALostRequestCAIsReplacedAtOnceAndSignsOnceEveryAPIServerTrustsIt(t *tes
 }
 
 func TestTheEndOfAGraceStandsWhateverTheNextObjectNames(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "request-rotation-ended")
 	o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
 	requestsBegun(t, r, clock, cp, o.UID)

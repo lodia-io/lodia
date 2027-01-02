@@ -27,6 +27,7 @@ import (
 )
 
 func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	now := stamp.Add(time.Hour)
 	newCA := func(name string) *certs.Certificate {
@@ -102,6 +103,7 @@ func TestARotationEndsOnlyByTheReportOfTheBundleWithoutTheOldCA(t *testing.T) {
 }
 
 func TestAnObjectThatHasWaitedSaysThatItsOwnRotationCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	turn := waiting(lodiav1alpha1.ReasonRotationInProgress, "")
 	turn.Type = lodiav1alpha1.ConditionReady
 	o := &lodiav1alpha1.CredentialRotation{Status: lodiav1alpha1.CredentialRotationStatus{Conditions: []metav1.Condition{turn}}}
@@ -129,6 +131,7 @@ func partOver(t *testing.T, objects ...client.Object) *Part {
 }
 
 func TestEachObjectOfAControlPlaneThatIsGoneIsToldOnceUnlessItIsCompleted(t *testing.T) {
+	t.Parallel()
 	key := client.ObjectKey{Namespace: "team-b", Name: "dev"}
 	var objects []client.Object
 	for _, reason := range []string{"", lodiav1alpha1.ReasonRotationInProgress, lodiav1alpha1.ReasonPrepared, lodiav1alpha1.ReasonControlPlaneNotFound, lodiav1alpha1.ReasonCompleted} {
@@ -165,6 +168,7 @@ func TestEachObjectOfAControlPlaneThatIsGoneIsToldOnceUnlessItIsCompleted(t *tes
 }
 
 func TestTheLineOfARotationsConditionNamesTheRotation(t *testing.T) {
+	t.Parallel()
 	o := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "rotate", UID: "rotation-uid"}}
 	r := partOver(t, o)
 	if err := r.Get(t.Context(), client.ObjectKeyFromObject(o), o); err != nil {

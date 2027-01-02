@@ -20,6 +20,7 @@ import (
 )
 
 func TestNotAfterIsTheEarliestExpiry(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	now := clocktesting.NewFakePassiveClock(start)
 	r := longLived()
@@ -80,6 +81,7 @@ func TestNotAfterMovesWithTheRenewalItNames(t *testing.T) {
 }
 
 func TestAnEtcdGenerationCountsInNotAfterUntilNoMemberRunsIt(t *testing.T) {
+	t.Parallel()
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now

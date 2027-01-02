@@ -443,6 +443,7 @@ func TestASignerSignsNoEarlierThanThePropagationAfterItsBundleWrite(t *testing.T
 }
 
 func TestTheNextKubeletSignerWaitsForARestartOnlyWhereAnOldOneMayBeTrustedBehindTheBundle(t *testing.T) {
+	t.Parallel()
 	due := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, clock *clocktesting.FakePassiveClock) {
 		t.Helper()
 		clock.SetTime(certs.RenewalTime(readClientCAs(t, cp).signer).Add(time.Minute))
@@ -573,6 +574,7 @@ func backdate(t *testing.T, cp *lodiav1alpha1.ControlPlane, by time.Duration) {
 }
 
 func TestALostKubeletSignerAndBundleAreKeyMissing(t *testing.T) {
+	t.Parallel()
 	beside := func(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Part) {
 		t.Helper()
 		r := newReconciler(time.Hour)
@@ -903,6 +905,7 @@ func TestASignerPutBackSignsAndTheOneThatWaitedStaysTrusted(t *testing.T) {
 }
 
 func TestTheNewestCopyOfTheSignerLetsItsNodesInAfterTheManagementClusterIsBackFromASnapshot(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "signer-snapshot")
 	first, signer, bundle := readClientCAs(t, cp), secretOf(t, cp, "dev-kubelet-signer"), secretOf(t, cp, "dev-client-ca")
 	o := newRotation(t, cp, "rotate", 3600, ofSigner)
@@ -922,6 +925,7 @@ func TestTheNewestCopyOfTheSignerLetsItsNodesInAfterTheManagementClusterIsBackFr
 }
 
 func TestADueSignerThatWasPutBackBeforeTheFirstEtcdIsRenewedAfterItAndRefusesNoNode(t *testing.T) {
+	t.Parallel()
 	old, _, clock := rotatingTenant(t, "signer-put-back-from")
 	copies := secretsOf(t, old)
 	signer := parseTLS(t, copies["dev-kubelet-signer"])

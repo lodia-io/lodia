@@ -61,6 +61,7 @@ func hasIP(c *x509.Certificate, want string) bool {
 }
 
 func TestTheFourCAsGetCALifetimeAndTheKubeletSignerAndTheRequestCALeafLifetime(t *testing.T) {
+	t.Parallel()
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now
@@ -83,6 +84,7 @@ func TestTheFourCAsGetCALifetimeAndTheKubeletSignerAndTheRequestCALeafLifetime(t
 }
 
 func TestAGatewayControlPlaneGetsTheTunnelsCertificate(t *testing.T) {
+	t.Parallel()
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock = now
@@ -169,6 +171,7 @@ func TestAnEndpointThatNamesATunnelInAnotherModeChangesNoSecret(t *testing.T) {
 }
 
 func TestACertificateOfAnotherProfileIsIssuedAgain(t *testing.T) {
+	t.Parallel()
 	both := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
 	client := certs.Profile{CommonName: contract.FrontProxyClientCommonName, Usages: clientAuth}
 	serving := certs.Profile{CommonName: "tunnel", DNSNames: []string{tunnelHost}, Usages: serverAuth}

@@ -423,6 +423,7 @@ func TestAClientCARotationRunsToCompleted(t *testing.T) {
 }
 
 func TestAKubeletSignerRotationRunsToCompleted(t *testing.T) {
+	t.Parallel()
 	const signs = "the controller manager signs with the new kubelet signer from %s on"
 	for _, c := range []struct {
 		name                 string
@@ -514,6 +515,7 @@ func TestAKubeletSignerRotationRunsToCompleted(t *testing.T) {
 }
 
 func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfig(t *testing.T) {
+	t.Parallel()
 	waited := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	for _, last := range waited {
 		t.Run(last, func(t *testing.T) {
@@ -557,6 +559,7 @@ func TestTheOldClientCAStaysWhileAKubeconfigIsNotOfTheNewOne(t *testing.T) {
 }
 
 func TestTheOldSignerStaysUntilTheNewOneSignsHoweverLateTheOperatorComes(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-floor-late")
 	first := readClientCAs(t, cp)
 	signerBegun(t, r, clock, cp, newRotation(t, cp, "rotate", 60, ofSigner))
@@ -596,6 +599,7 @@ func signerPrepared(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveCl
 }
 
 func TestTheGraceOfASignerRotationWithinTheYearlyRenewalIsItsOwn(t *testing.T) {
+	t.Parallel()
 	cp, r, clock := rotatingTenant(t, "rotation-within-renewal")
 	first := readClientCAs(t, cp).signer
 	clock.SetTime(certs.RenewalTime(first).Add(time.Minute))

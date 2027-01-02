@@ -316,6 +316,7 @@ func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
 }
 
 func TestAKubeletSignerRotationUnderATenantAPIServer(t *testing.T) {
+	t.Parallel()
 	t.Run("with a grace, in which a component's kubeconfig leaks", func(t *testing.T) {
 		t.Parallel()
 		a := underAPI(t, "pki-signer-tenant-grace")

@@ -26,6 +26,7 @@ import (
 )
 
 func TestTheLargestRequestKubeconfigFitsItsStatus(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "api", "crds", "lodia.io_kubeconfigrequests.yaml"))
 	if err != nil {
 		t.Fatal(err)

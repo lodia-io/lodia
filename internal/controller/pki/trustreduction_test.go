@@ -144,6 +144,7 @@ func TestAChangeOfWhatIsReadOnlyAtAStartMovesItsStampAlone(t *testing.T) {
 }
 
 func TestACertificateLeavingTheBundleMovesItsStampUnlessNothingItSignedCounts(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		extra  func(*testing.T, time.Time) *x509.Certificate

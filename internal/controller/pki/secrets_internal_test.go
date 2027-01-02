@@ -49,6 +49,7 @@ func applying(objs []client.Object, apply func() error) client.WithWatch {
 }
 
 func TestASecretThatGetsAnotherCertificateOrKeyIsALineAndTheRecordOfARotationInItIsNone(t *testing.T) {
+	t.Parallel()
 	ca := testCA(t)
 	issue := func(lifetime time.Duration) map[string][]byte {
 		c, err := ca.Issue(certs.Profile{CommonName: "leaf", Usages: clientAuth}, issuedAt, lifetime)
@@ -125,6 +126,7 @@ func TestASecretThatGetsAnotherCertificateOrKeyIsALineAndTheRecordOfARotationInI
 }
 
 func TestAWriteNamesTheVersionThatTheRunsOwnLastWriteLeft(t *testing.T) {
+	t.Parallel()
 	r := &Part{Client: fake.NewClientBuilder().Build()}
 	tn := newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "cp-uid"}}, issuedAt)
 	for _, value := range []string{"created", "patched", "patched again"} {
@@ -140,6 +142,7 @@ func TestAWriteNamesTheVersionThatTheRunsOwnLastWriteLeft(t *testing.T) {
 }
 
 func TestAGenerationOfEtcdsCertificatesIsOneLineOnceItIsWhole(t *testing.T) {
+	t.Parallel()
 	ca := testCA(t)
 	for fails, want := range map[int][]string{
 		0: {fmt.Sprintf(`"level"=0 "msg"="wrote a new generation of etcd's certificates" "generation"=2 "expires"=%q`, issuedAt.Add(24*time.Hour).Format(time.RFC3339))},
@@ -173,6 +176,7 @@ func TestAGenerationOfEtcdsCertificatesIsOneLineOnceItIsWhole(t *testing.T) {
 }
 
 func TestTheGenerationThatAnEtcdMayTakeIsTheNewestWhateverTheOrder(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "ns", UID: "cp-uid"}}
 	cp.APIVersion, cp.Kind = lodiav1alpha1.GroupVersion.String(), "ControlPlane"
 	mine := []metav1.OwnerReference{{APIVersion: cp.APIVersion, Kind: cp.Kind, Name: cp.Name, UID: cp.UID, Controller: new(true)}}
@@ -209,6 +213,7 @@ func TestTheGenerationThatAnEtcdMayTakeIsTheNewestWhateverTheOrder(t *testing.T)
 }
 
 func TestNoPodCanStartOnASecretThatIsMissingOrEmptyOrLacksWhatItNeeds(t *testing.T) {
+	t.Parallel()
 	cp := &lodiav1alpha1.ControlPlane{}
 	cp.Name = "dev"
 	whole := func() *tenant {
