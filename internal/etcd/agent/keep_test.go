@@ -152,7 +152,7 @@ func TestTheRetentionEndsTheUploadsThatAreOlderThanTwoHours(t *testing.T) {
 	w.store.Now = func() time.Time { return now.Add(-2*time.Hour + 10*time.Minute) }
 	w.store.StartUpload(young)
 	w.start()
-	w.await("the old upload is ended", func(etcdpage.Saves) bool { return !slices.Contains(w.uploads(), old) })
+	awaitLog(t, w, "ended an upload that broke off")
 	if got := w.uploads(); !slices.Equal(got, []string{young, foreign}) && !slices.Equal(got, []string{foreign, young}) {
 		t.Errorf("the uploads %q are left, want %q and %q", got, young, foreign)
 	}
@@ -223,7 +223,7 @@ func TestTheUploadsOfAnAgentThatDoesNotLeadAnyMoreAreEnded(t *testing.T) {
 	w.store.Next("AbortMultipartUpload", refused, refused)
 	w.store.Next("UploadPart", storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
 	w.start()
-	w.store.Await(t, "AbortMultipartUpload", 2)
+	w.await("the upload is not ended", func(p etcdpage.Saves) bool { return p.Failed.Uploads != nil })
 	etcd.leads(false)
 	w.await("the member does not lead", func(p etcdpage.Saves) bool { return !p.Leads })
 	if len(w.uploads()) == 0 {
