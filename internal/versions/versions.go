@@ -48,7 +48,8 @@ var EtcdArchives = map[string]string{
 	"etcd-v3.7.5-linux-arm64.tar.gz": "f213bf7cad661ff125d07dae8f9453425861a214e27946eab7d71babba20b9db",
 }
 
-// EtcdImage spells its tag out, so that a test sees the version move without the digest.
+// EtcdImage spells its tag out, and the unit test holds that text to EtcdVersion.
+// What runs by the digest is held by the e2e, which asks a tenant's etcd for its version.
 // The copy of a minor step's rehearsal needs the etcdctl and the etcdutl in it
 // (https://github.com/etcd-io/etcd/blob/v3.7.5/Dockerfile#L4-L6).
 const EtcdImage = "gcr.io/etcd-development/etcd:v3.7.5@sha256:330f243d2836a7d6af3d0468c64d308b7db17cc932e0836fabb0f2e28518c58b"

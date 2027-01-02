@@ -86,6 +86,7 @@ func TestDatastoreOnKind(t *testing.T) {
 			if started := records.Says.Started; started == nil || started.Cluster != records.Formed.Cluster || started.From != etcdpage.FromEmpty || started.Member != first.Name || started.Word == "" {
 				t.Errorf("the start on record is %+v, want that of the cluster %s in pod %s by a word", started, records.Formed.Cluster, first.Name)
 			}
+			expectEtcdVersion(ctx, t, cfg, k8s)
 			if quota := etcd.Quota(set); quota == nil || quota.String() != "4Gi" {
 				t.Errorf("etcd's quota is %v, want 4Gi", quota)
 			}
@@ -289,6 +290,22 @@ func secretVolumes(pod *corev1.Pod) []string {
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
+}
+
+func expectEtcdVersion(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client) {
+	t.Helper()
+	c, hangUp := dialEtcd(ctx, t, cfg, k8s, client.ObjectKey{Namespace: tenant, Name: controlPlane})
+	defer hangUp()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	said, err := c.Status(ctx, c.Endpoints()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the member's etcd is v%s", said.Version)
+	if "v"+said.Version != versions.EtcdVersion {
+		t.Errorf("the member's etcd is v%s and versions.EtcdVersion %s: give versions.EtcdImage the digest of that version's index", said.Version, versions.EtcdVersion)
+	}
 }
 
 func memberOn(ctx context.Context, t *testing.T, k8s client.Client, generation int) (*appsv1.StatefulSet, *corev1.Pod, etcd.Records) {
