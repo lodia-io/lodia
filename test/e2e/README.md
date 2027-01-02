@@ -10,14 +10,14 @@ The minutes are the whole job's.
 
 | `make` | CI, minutes | Test | It proves |
 |---|---|---|---|
-| `e2e` | PR, 19 | `TestPhase1Gate` | **The phase 1 gate.** A tenant is `Ready` within 90 seconds, a node joins, `logs`, `exec` and `port-forward` reach its pods, and an API server rollout loses no request. A renewed certificate reaches the running konnectivity-server. Network policies limit the control plane's egress. Kubeconfigs follow RBAC. A deletion needs its confirmation, and the API server ends before the `Etcd`. A component's credential works through the tenant's Service, and ends within 15 seconds of its deletion. A deleted CoreDNS comes back. Every minor's CoreDNS forwards zones, except the cluster's, and follows edits. **G7.** The operator's leader serves the tenants' metrics, to those allowed. |
+| `e2e` | PR, 19 | `TestPhase1Gate` | **The phase 1 gate.** A tenant is `Ready` within 90 seconds, a node joins, `logs`, `exec` and `port-forward` reach its pods, and an API server rollout loses no request. A renewed certificate reaches the running konnectivity-server. Network policies limit the control plane's egress, and etcd's to its members and the DNS. Kubeconfigs follow RBAC. A deletion needs its confirmation, and the API server ends before etcd. A component's credential works through the tenant's Service, and ends within 15 seconds of its deletion. A deleted CoreDNS comes back. Every minor's CoreDNS forwards zones, except the cluster's, and follows edits. **G7.** The operator's leader serves the tenants' metrics, to those allowed. |
 | | | `TestStructuredAuthenticationOnKind` | A token of an OIDC provider, in the tenant or beside Lodia, signs a user in, and another provider needs no restart. |
 | | | `TestAuditOnKind` | The audit log holds a request as its policy says, also after an edit. Core Events above a limit are refused, and no other request. Namespaces without a label are `restricted`, `kube-system` excepted. |
-| | | `TestDatastoreOnKind` | etcd moves to new certificates of the same CA. With etcd down, a deletion waits for no API server. |
-| | | `TestAPIServerOnKind`, `TestOperatorFromTheChart` | The operator's pods and a control plane's, all but etcd's, pass Pod Security `restricted`. |
+| | | `TestDatastoreOnKind` | A tenant's etcd begins one cluster, and serves it on through a move to new certificates of the same CA. With etcd down, a deletion waits for no API server. |
+| | | `TestAPIServerOnKind`, `TestOperatorFromTheChart` | The chart runs Lodia's own programs alone. The operator's pods and a control plane's, etcd's too, pass Pod Security `restricted`. |
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept [the examples](../../docs/examples/). |
 | `e2e-upgrade` | PR, 10 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. Its `Backup` says `NoBackupStore`, since the class names no store, and the upgrade goes on. |
-| `e2e-ha` | PR, 12 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes, and takes writes again within 10 seconds. Both API servers end before its `Etcd`. |
+| `e2e-ha` | none | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes, and takes writes again within 10 seconds. Both API servers end before its etcd. |
 | `e2e-maintenance` | PR, 10 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |
 | `e2e-gateway` | PR, 14 | `TestGatewayGate` | **The gateway gate.** Behind a shared Gateway each hostname has one owner, nodes and pods reach the API, and its rollout loses no request. |
 | | | `TestPublicDiscoveryOnKind` | A running tenant's ServiceAccount issuer becomes public without a refused token, and outsiders can verify its tokens. |
@@ -40,6 +40,8 @@ The minutes are the whole job's.
 A step's name says what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists the first test's.
 
 No run proves the network policies on another engine than kind's kindnet.
+Lodia does not yet make an etcd of three members, which a highly available tenant has.
+Until it does, no job runs G2, and the nightly tests with such a tenant fail.
 
 ## Run one yourself
 
@@ -104,8 +106,9 @@ Where to look first:
 1. The job's log, at `the dump failure is in`.
    Beside it stands what the step waited for and saw last.
 2. `objects/controlplanes.lodia.io.yaml`, for the first [condition](../../docs/reference/conditions.md) that is not true.
-3. `logs/lodia-system/`, for etcd-druid and the operator, of whose replicas only the leader works.
-4. `containers/`, if a node is not `Ready` or a tenant's pod does not start.
+3. `objects/statefulsets.apps.yaml`, for what the members of etcd say, in the annotation `lodia.io/etcd-says`.
+4. `logs/lodia-system/`, for the operator, of whose replicas only the leader works.
+5. `containers/`, if a node is not `Ready` or a tenant's pod does not start.
 
 A second run mostly passes:
 
@@ -121,10 +124,10 @@ Half of them take a new connection each, and half share one.
 For now:
 
 - **G2, `nightly-last-release` and `TestEveryRotationAtOnce`: each loop may lose one request on each kind of connection when a member of etcd goes.**
-  It is answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
-  This ends once etcd-druid gives etcd's gRPC a listener of its own ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
+  It is answered 500, since an etcd whose gRPC shares a port with HTTP ends calls without a status when it stops ([`loops.go`](loops.go)).
+  Lodia's etcd gives gRPC a port of its own, so the first run of G2 on it shows whether this can go.
 - **`nightly-ha`: `Ready` may drop while high availability is taken away.**
-  etcd-druid then restarts the last member ([`todo.md`](../../todo.md#asks-of-other-projects)).
+  The template of etcd's pods follows the availability, so the last one then restarts.
 - **`nightly-last-release`: it skips itself while the newest release is the one that the test names as broken on purpose.**
   Until the API is frozen a change [may break](../../docs/reference/versions.md#the-api) tenants, but a release waits until the test runs again.
 

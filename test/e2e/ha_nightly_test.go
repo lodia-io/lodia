@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +32,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/etcd"
 )
 
 func TestHighAvailabilityRemovedAndRestored(t *testing.T) {
@@ -117,23 +117,16 @@ func setHighAvailability(ctx context.Context, t *testing.T, k8s client.Client, k
 	t.Logf("highAvailability is %+v at generation %d", ha, cp.Generation)
 }
 
-func shaped(ctx context.Context, k8s client.Client, key client.ObjectKey, members, replicas int32) error {
+func shaped(ctx context.Context, k8s client.Client, key client.ObjectKey, members int, replicas int32) error {
 	if err := controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{}); err != nil {
 		return err
 	}
-	etcd := &druidv1alpha1.Etcd{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
-		return err
-	}
-	if etcd.Spec.Replicas != members || ptr.Deref(etcd.Status.ObservedGeneration, 0) != etcd.Generation || etcd.Status.ReadyReplicas != members || len(etcd.Status.Members) != int(members) || !druidv1alpha1.HasScaleOperationCompleted(etcd) {
-		return fmt.Errorf("Etcd %s asks for %d members, generation %d observed %d, %d ready, members %+v, conditions %+v", etcd.Name, etcd.Spec.Replicas, etcd.Generation, ptr.Deref(etcd.Status.ObservedGeneration, 0), etcd.Status.ReadyReplicas, etcd.Status.Members, etcd.Status.Conditions)
-	}
 	sts := &appsv1.StatefulSet{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: etcd.Name}, sts); err != nil {
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, sts); err != nil {
 		return err
 	}
-	if s := sts.Status; ptr.Deref(sts.Spec.Replicas, 0) != members || s.ObservedGeneration != sts.Generation || s.CurrentRevision != s.UpdateRevision || s.UpdatedReplicas != members || s.ReadyReplicas != members {
-		return fmt.Errorf("StatefulSet %s asks for %d, generation %d observed %d, revision %s of %s, %d updated, %d ready", sts.Name, ptr.Deref(sts.Spec.Replicas, 0), sts.Generation, s.ObservedGeneration, s.CurrentRevision, s.UpdateRevision, s.UpdatedReplicas, s.ReadyReplicas)
+	if _, err := etcdAtRest(sts, members); err != nil {
+		return err
 	}
 	for _, component := range []string{lodiav1alpha1.APIServerComponent, "kube-controller-manager", "kube-scheduler"} {
 		name := key.Name + "-" + component
@@ -157,7 +150,7 @@ func shaped(ctx context.Context, k8s client.Client, key client.ObjectKey, member
 
 func leasesRenewed(ctx context.Context, k8s, tenant client.Client, key client.ObjectKey) error {
 	member := &corev1.Pod{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name) + "-0"}, member); err != nil {
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdPodName(key.Name, 0)}, member); err != nil {
 		return err
 	}
 	for _, name := range []string{contract.ControllerManagerLease, contract.SchedulerLease} {
@@ -179,10 +172,10 @@ func explainEtcd(ctx context.Context, t *testing.T, k8s client.Client, key clien
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: name}, sts); err != nil {
 		t.Log(err)
 	} else {
-		t.Logf("StatefulSet %s: current revision %s, update revision %s, %d of %d ready", name, sts.Status.CurrentRevision, sts.Status.UpdateRevision, sts.Status.ReadyReplicas, ptr.Deref(sts.Spec.Replicas, 0))
+		t.Logf("StatefulSet %s: update revision %s, %d of %d ready", name, sts.Status.UpdateRevision, sts.Status.ReadyReplicas, ptr.Deref(sts.Spec.Replicas, 0))
 	}
 	pods := &corev1.PodList{}
-	if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: name}); err != nil {
+	if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels(etcd.PodLabels(key.Name))); err != nil {
 		t.Log(err)
 	}
 	for i := range pods.Items {
@@ -191,7 +184,7 @@ func explainEtcd(ctx context.Context, t *testing.T, k8s client.Client, key clien
 		for _, c := range pod.Status.ContainerStatuses {
 			restarts += c.RestartCount
 		}
-		t.Logf("pod %s: UID %s, created %s, revision %s, %d restarts, ready: %v", pod.Name, pod.UID, pod.CreationTimestamp.UTC().Format(time.RFC3339), pod.Labels[appsv1.StatefulSetRevisionLabel], restarts, running(pod))
+		t.Logf("pod %s: UID %s, created %s, revision %s, %d restarts, ready: %v", pod.Name, pod.UID, pod.CreationTimestamp.UTC().Format(time.RFC3339), pod.Labels[appsv1.ControllerRevisionHashLabelKey], restarts, running(pod))
 	}
 	events := &corev1.EventList{}
 	if err := k8s.List(ctx, events, client.InNamespace(key.Namespace)); err != nil {

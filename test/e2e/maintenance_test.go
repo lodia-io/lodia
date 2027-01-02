@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -41,6 +40,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/etcd"
 )
 
 const (
@@ -48,6 +48,7 @@ const (
 	buildBPatch       = "testdata/build-b.patch"
 	buildBMark        = "lodia.io/e2e-build"
 	buildBClusterRole = "kubeadm:get-nodes"
+	buildBRevisions   = 9
 )
 
 func TestOperatorUpgradeInWindows(t *testing.T) {
@@ -99,7 +100,7 @@ func TestOperatorUpgradeInWindows(t *testing.T) {
 			}
 			closedWas = recordClosed(ctx, t, k8s, closed)
 			if closedWas.etcdRevision != revisionA {
-				t.Fatalf("closed's Etcd is stamped %q, want %q", closedWas.etcdRevision, revisionA)
+				t.Fatalf("closed's etcd is stamped %q, want %q", closedWas.etcdRevision, revisionA)
 			}
 			fleet = watchFleet(ctx, t, k8s, open, closed, anytime)
 			return ctx
@@ -111,7 +112,7 @@ func TestOperatorUpgradeInWindows(t *testing.T) {
 			upgraded = time.Now()
 			return ctx
 		}).
-		Assess("within 3 minutes open and anytime run revision B with signer B and B's Etcd and object in the tenant, Maintaining then Idle, and stay Ready", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("within 3 minutes open and anytime run revision B with signer B and B's etcd and object in the tenant, Maintaining then Idle, and stay Ready", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			for _, key := range []client.ObjectKey{open, anytime} {
 				until(ctx, t, 3*time.Minute-time.Since(upgraded), key.Namespace+" runs revision B in every part and is Idle", func(ctx context.Context) error {
 					cp := &lodiav1alpha1.ControlPlane{}
@@ -425,11 +426,11 @@ func recordClosed(ctx context.Context, t *testing.T, k8s client.Client, key clie
 	for _, p := range pods.Items {
 		s.pods[p.Name] = p.UID
 	}
-	etcd := &druidv1alpha1.Etcd{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
+	set := &appsv1.StatefulSet{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, set); err != nil {
 		t.Fatal(err)
 	}
-	s.etcd, s.etcdRevision = etcd.Generation, etcd.Annotations[lodiav1alpha1.OperatorRevisionAnnotation]
+	s.etcd, s.etcdRevision = set.Generation, etcd.Revision(set)
 	tenant := openTenant(ctx, t, k8s, key).client
 	inventory := &corev1.ConfigMap{}
 	if err := tenant.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceSystem, Name: "lodia-inventory"}, inventory); err != nil {
@@ -445,12 +446,12 @@ func recordClosed(ctx context.Context, t *testing.T, k8s client.Client, key clie
 
 func buildBApplied(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) error {
 	t.Helper()
-	etcd := &druidv1alpha1.Etcd{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
+	set := &appsv1.StatefulSet{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, set); err != nil {
 		return err
 	}
-	if s := etcd.Spec.Etcd.ClientService; s == nil || s.Annotations[buildBMark] != "b" {
-		return fmt.Errorf("Etcd %s's spec.etcd.clientService is %+v, without B's %s", etcd.Name, s, buildBMark)
+	if kept := ptr.Deref(set.Spec.RevisionHistoryLimit, 0); kept != buildBRevisions {
+		return fmt.Errorf("StatefulSet %s's spec.revisionHistoryLimit is %d, and B renders %d", set.Name, kept, buildBRevisions)
 	}
 	role := &rbacv1.ClusterRole{}
 	if err := openTenant(ctx, t, k8s, key).client.Get(ctx, client.ObjectKey{Name: buildBClusterRole}, role); err != nil {
