@@ -524,6 +524,7 @@ type Scheduler struct {
 	// A gate that needs an alpha or beta API needs that API in apiServer.extraArgs' runtime-config too, or kube-scheduler never becomes ready.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
+	// +kubebuilder:validation:XValidation:rule="!('ClientsAllowCARotation' in self) || self['ClientsAllowCARotation']",message="ClientsAllowCARotation must stay on: kube-scheduler reads a new cluster CA only with it"
 	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))",message="a key must be a gate's bare name, such as CoordinatedLeaderElection, without spaces or a prefix such as kube:"
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, since the gates they set change with each minor version: name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
