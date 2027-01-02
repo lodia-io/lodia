@@ -695,7 +695,7 @@ func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
 		{"NodeRestriction disabled after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("disable-admission-plugins", "NodeRestriction")}, "disable-admission-plugins cannot name NodeRestriction"},
 		{"two refused flags among others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("etcd-servers", "https://elsewhere:2379"), arg("v", "4"), arg("audit-log-path", "-")},
 			"spec.apiServer.extraArgs[1]: Invalid value: Lodia sets --etcd-servers itself, spec.apiServer.extraArgs[3]: Invalid value: set spec.apiServer.audit instead of --audit-log-path"},
-		{"an event-ttl under 1h after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "30m")}, "event-ttl must be at least 1h"},
+		{"an event-ttl under 1s after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "500ms")}, "event-ttl must be at least 1s"},
 		{"merged flags beside others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("enable-admission-plugins", "PodSecurity"), arg("api-audiences", "sts.amazonaws.com")}, ""},
 		{"controllers beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-ttl-controller")}, ""},
 		{"controllers turning off the signer beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-csrsigning")}, "controllers cannot turn off a controller nodes join by"},
@@ -750,7 +750,7 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		lifetime = "service-account-max-token-expiration must be written as 720h or 1h30m"
 		masks    = "a node mask size must be a number such as 24"
 		grammar  = "event-ttl must be a duration such as 2h or 90m"
-		floor    = "event-ttl must be at least 1h"
+		floor    = "event-ttl must be at least 1s"
 		bound4   = "node-cidr-mask-size-ipv4 must be at most 32"
 		bound6   = "a node mask size must be at most 128"
 		single4  = "node-cidr-mask-size must be at most 32 with an IPv4 pod range"
@@ -870,12 +870,12 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"event-ttl of an hour", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1h"})}, ""},
 		{"event-ttl of an hour as Go prints it", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1h0m0s"})}, ""},
 		{"event-ttl of an hour in minutes", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "60m"})}, ""},
-		{"event-ttl of an hour in seconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600s"})}, ""},
-		{"event-ttl of an hour in milliseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000ms"})}, ""},
-		{"event-ttl of an hour in microseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000000us"})}, ""},
-		{"event-ttl of an hour in microseconds with a micro sign", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000000µs"})}, ""},
-		{"event-ttl of an hour in microseconds with a Greek mu", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000000μs"})}, ""},
-		{"event-ttl of an hour in nanoseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3600000000000ns"})}, ""},
+		{"event-ttl of a second", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1s"})}, ""},
+		{"event-ttl of a second in milliseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000ms"})}, ""},
+		{"event-ttl of a second in microseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000000us"})}, ""},
+		{"event-ttl of a second in microseconds with a micro sign", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000000µs"})}, ""},
+		{"event-ttl of a second in microseconds with a Greek mu", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000000μs"})}, ""},
+		{"event-ttl of a second in nanoseconds", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1000000000ns"})}, ""},
 		{"event-ttl of an hour with a sign", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "+1h"})}, ""},
 		{"event-ttl of an hour with a leading zero", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "01h"})}, ""},
 		{"event-ttl of an hour in two halves", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "30m30m"})}, ""},
@@ -884,10 +884,9 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"event-ttl of an hour with a point and no fraction", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "1.h"})}, ""},
 		{"event-ttl of an hour and a quarter with a leading point", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": ".5h45m"})}, ""},
 		{"event-ttl of an hour in minutes after zero hours", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "0h60m"})}, ""},
-		{"event-ttl of a second short of an hour", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "59m59s"})}, floor},
-		{"event-ttl of a nanosecond short of an hour", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "3599999999999ns"})}, floor},
-		{"event-ttl of half an hour", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "30m"})}, floor},
-		{"event-ttl of half an hour with a leading point", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": ".5h"})}, floor},
+		{"event-ttl of a millisecond short of a second", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "999ms"})}, floor},
+		{"event-ttl of a nanosecond short of a second", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "999999999ns"})}, floor},
+		{"event-ttl of half a second with a leading point", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": ".5s"})}, floor},
 		{"event-ttl of zero", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "0"})}, floor},
 		{"event-ttl of zero with a unit", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "0h"})}, floor},
 		{"event-ttl of zero with a sign", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"event-ttl": "-0"})}, floor},

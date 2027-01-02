@@ -1058,11 +1058,10 @@ spec:
                         <= duration('8760h'))
                     - message: event-ttl must be a duration such as 2h or 90m
                       rule: self.all(a, a.name != 'event-ttl' || a.value.matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$'))
-                    - message: 'event-ttl must be at least 1h: Events that expire
-                        sooner can break a restore, and with 0 they never expire and
-                        fill etcd'
+                    - message: 'event-ttl must be at least 1s: with less, Events never
+                        expire and fill etcd'
                       rule: self.all(a, a.name != 'event-ttl' || duration(a.value)
-                        >= duration('1h'))
+                        >= duration('1s'))
                     - message: runtime-config must be pairs of an API and true or
                         false, joined by commas without spaces, such as coordination.k8s.io/v1beta1=true,api/alpha=false
                       rule: self.all(a, a.name != 'runtime-config' || a.value.matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false)(,[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false))*$'))
@@ -1095,8 +1094,7 @@ spec:
                       rule: '!(''StructuredAuthenticationConfigurationEgressSelector''
                         in self) || self[''StructuredAuthenticationConfigurationEgressSelector'']'
                     - message: 'UnknownVersionInteroperabilityProxy must stay off:
-                        it reaches no other replica here, and its etcd lease can break
-                        a restore'
+                        it reaches no other replica here'
                       rule: '!(''UnknownVersionInteroperabilityProxy'' in self) ||
                         !self[''UnknownVersionInteroperabilityProxy'']'
                     - message: 'a key must be a gate''s bare name, such as CoordinatedLeaderElection,
