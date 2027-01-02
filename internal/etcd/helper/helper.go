@@ -326,7 +326,11 @@ func (h *Helper) follow(l *launch) (leaves bool, err error) {
 	}
 	if !l.noted {
 		h.probes(func(r *running) { r.noted = false })
-		err := h.note(l.words)
+		// A word that is noted before its data is on the disk would after a power loss be obeyed without any.
+		err := flushLog(filepath.Join(h.member(), "wal"))
+		if err == nil {
+			err = h.note(l.words)
+		}
 		if err != nil {
 			// Without both notes the word would be obeyed again on an emptied volume, so the cluster is none to rely on yet.
 			page.Cluster = nil

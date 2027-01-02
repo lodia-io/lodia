@@ -72,11 +72,11 @@ func write(dir, name string, what any) error {
 	return flush(dir)
 }
 
-// flush writes the names in dir to the disk.
-func flush(dir string) error {
-	d, err := os.Open(dir)
+// flush puts a file's content, or the names in a directory, on the disk.
+func flush(file string) error {
+	f, err := os.Open(file)
 	if err != nil {
 		return err
 	}
-	return errors.Join(d.Sync(), d.Close())
+	return errors.Join(f.Sync(), f.Close())
 }
