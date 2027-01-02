@@ -12,7 +12,7 @@ What serves the API server over a Unix socket, loopback or a shared file runs in
 Three starts wait for another component:
 
 - An API server waits until the agents on the nodes have found its konnectivity-server, for a minute at most.
-- Each start of kube-apiserver waits [until etcd is ready](an-api-server-waits-for-etcd.md).
+- Each start of kube-apiserver waits [until etcd answers](an-api-server-waits-for-etcd.md).
 - Each start of kube-scheduler waits until the API server answers, however long that takes.
 
 For the last two the init container `install` copies `lodia-exec` into the pod.
