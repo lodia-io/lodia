@@ -24,9 +24,10 @@ const given = "the store moved no byte for 30s"
 
 func inMemory(t *testing.T) (*storetest.S3, *objectstore.Handle) {
 	t.Helper()
-	f := storetest.InMemory(t, bucket)
+	pipes := storetest.NewPipes()
+	f := storetest.On(t, bucket, pipes)
 	h := handle(t, f)
-	h.ConnectBy(f.Dial)
+	h.ConnectBy(pipes.Dial)
 	return f, h
 }
 
@@ -108,7 +109,7 @@ func TestACallThatMovesBytesSlowlyIsNotGivenUp(t *testing.T) {
 	storetest.Clean(t)
 	defer objectstore.SetPatience(bound)()
 	f := storetest.New(t, bucket)
-	l, c, _ := overTLS(t, f, false)
+	l, c, _ := overTLS(t, f, false, nil)
 	h := opened(t, l, c)
 	body := content(partSize)
 	f.Next("UploadPart", storetest.Fault{Rate: 8 * mib})
@@ -223,43 +224,46 @@ func TestAReaderThatTakesItsTimeIsNotTheStoresFault(t *testing.T) {
 }
 
 func TestACallThatStandsIsGivenUpWhileAnotherMovesBytes(t *testing.T) {
-	storetest.Clean(t)
-	defer objectstore.SetPatience(300 * time.Millisecond)()
-	f := storetest.New(t, bucket)
-	f.Write(stored, content(2*mib))
-	l, c, pool := overTLS(t, f, true)
-	trusting := opened(t, l, c)
-	delete(c, "trustedCaCert")
-	system := opened(t, l, c)
-	system.TrustRoots(pool)
-	hold := make(chan struct{})
-	t.Cleanup(func() { close(hold) })
-	for name, h := range map[string]*objectstore.Handle{"with the Secret's CA": trusting, "with the system's CAs": system} {
+	for name, named := range map[string]bool{"with the Secret's CA": true, "with the system's CAs": false} {
 		t.Run(name, func(t *testing.T) {
-			f.Next("GetObject", storetest.Fault{Rate: mib})
-			r, _, err := h.Get(t.Context(), savedKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			read := make(chan error, 1)
-			go func() {
-				_, err := io.Copy(io.Discard, r)
-				read <- err
-			}()
-			f.Next("ListObjectsV2", storetest.Fault{Hold: hold})
-			_, err = h.List(t.Context(), directory)
-			select {
-			case err := <-read:
-				t.Fatalf("the listing that stood outlasted the body that moved, which ended with %v", err)
-			default:
-			}
-			if err == nil || objectstore.Quote(err) != "the store moved no byte for 300ms" {
-				t.Errorf("got %v, want the listing given up", err)
-			}
-			if err := <-read; err != nil {
-				t.Errorf("the body that moved failed: %v", err)
-			}
-			_ = r.Close()
+			synctest.Test(t, func(t *testing.T) {
+				storetest.Clean(t)
+				f, pipes := storetest.On(t, bucket, storetest.NewPipes()), storetest.NewPipes()
+				f.Write(stored, content(2*mib))
+				l, c, pool := overTLS(t, f, true, pipes)
+				if !named {
+					delete(c, "trustedCaCert")
+				}
+				h := opened(t, l, c)
+				if !named {
+					h.TrustRoots(pool)
+				}
+				h.ConnectBy(pipes.Dial)
+				hold := make(chan struct{})
+				t.Cleanup(func() { close(hold) })
+				f.Next("GetObject", storetest.Fault{Rate: mib / 32})
+				r, _, err := h.Get(t.Context(), savedKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := make(chan error, 1)
+				go func() {
+					_, err := io.Copy(io.Discard, r)
+					read <- err
+				}()
+				f.Next("ListObjectsV2", storetest.Fault{Hold: hold})
+				_, err = h.List(t.Context(), directory)
+				select {
+				case err := <-read:
+					t.Fatalf("the listing that stood outlasted the body that moved, which ended with %v", err)
+				default:
+				}
+				stands(t, err)
+				if err := <-read; err != nil {
+					t.Errorf("the body that moved failed: %v", err)
+				}
+				_ = r.Close()
+			})
 		})
 	}
 }

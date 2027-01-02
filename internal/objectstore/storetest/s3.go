@@ -70,7 +70,6 @@ type S3 struct {
 	faults   map[string][]Fault
 	requests []Request
 	closed   chan struct{}
-	dialed   chan net.Conn
 }
 
 // Entry is one version of an object, or a delete marker.
@@ -145,55 +144,19 @@ const (
 // New starts a store that closes with the test, and lets go of every call that it holds then.
 func New(t testing.TB, bucket string) *S3 {
 	t.Helper()
-	f := unstarted(t, bucket)
-	f.Start()
-	return f
+	return On(t, bucket, nil)
 }
 
-// InMemory is New for a test in a bubble of testing/synctest, whose clock stands still while a socket is read.
-// Only Dial reaches it, over connections that buffer nothing.
-func InMemory(t testing.TB, bucket string) *S3 {
+// On is New behind pipes, or behind a socket where there are none.
+func On(t testing.TB, bucket string, p *Pipes) *S3 {
 	t.Helper()
-	f := unstarted(t, bucket)
-	_ = f.Listener.Close()
-	f.Listener = inMemory{f}
-	f.Start()
-	return f
-}
-
-// Dial connects to a store in memory, whatever the address.
-func (f *S3) Dial(context.Context, string, string) (net.Conn, error) {
-	ours, theirs := net.Pipe()
-	select {
-	case f.dialed <- theirs:
-		return ours, nil
-	case <-f.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-type inMemory struct{ *S3 }
-
-func (m inMemory) Accept() (net.Conn, error) {
-	select {
-	case c := <-m.dialed:
-		return c, nil
-	case <-m.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-func (inMemory) Close() error   { return nil }
-func (inMemory) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
-
-func unstarted(t testing.TB, bucket string) *S3 {
 	f := &S3{
 		Bucket: bucket, Page: 1000, Now: time.Now,
 		Failing: map[string]Failure{}, Canned: map[string]Canned{}, Replace: map[string]func(string) string{}, Declared: map[string]int{},
 		KeyErrors: map[string]string{}, Sticky: map[string]bool{},
-		faults: map[string][]Fault{}, closed: make(chan struct{}), dialed: make(chan net.Conn),
+		faults: map[string][]Fault{}, closed: make(chan struct{}),
 	}
-	f.Server = httptest.NewUnstartedServer(f)
+	f.Server = Unstarted(f, p)
 	f.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		if secured, ok := c.(*tls.Conn); ok {
 			c = secured.NetConn()
@@ -204,6 +167,7 @@ func unstarted(t testing.TB, bucket string) *S3 {
 		}
 		return ctx
 	}
+	f.Start()
 	t.Cleanup(func() {
 		close(f.closed)
 		f.Close()
