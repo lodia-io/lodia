@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +30,7 @@ import (
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -179,6 +181,54 @@ func TestTheClassIsReadLive(t *testing.T) {
 	d.delete(t)
 	d.passUntilGone(t, d.reconciler(stale))
 	untouched(t, d.ns, "data-doomed-etcd-0")
+}
+
+func TestTheClaimsOfADeletionWaitForAPodThatOnlyTheAPIServerShows(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t)
+	serve(t, d.ns, doomedCP)
+	d.delete(t)
+	r := d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.PodList); ok {
+				return nil
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}))
+	for range 4 {
+		if _, err := passOf(t, r, d.ns, doomedCP); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if etcdOf(t, d) != nil {
+		t.Fatal("four passes did not delete the StatefulSet")
+	}
+	untouched(t, d.ns, "data-doomed-etcd-0")
+	if got, want := d.deleting(t), "the ControlPlane is being deleted: the StatefulSet is gone, and its claims go as the class says once its pods have ended: doomed-etcd-0"; got != want {
+		t.Errorf("DatastoreReady says\n%q, want\n%q", got, want)
+	}
+	if err := etcdtest.Collect(t.Context(), k8s, d.ns, doomedCP); err != nil {
+		t.Fatal(err)
+	}
+	d.passUntilGone(t, r)
+	deleted(t, d.ns, "data-doomed-etcd-0")
+}
+
+func TestARecordThatNobodyCanReadHoldsUpNoDeletion(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t)
+	etcd := etcdOf(t, d)
+	patch := client.MergeFrom(etcd.DeepCopy())
+	etcd.Annotations[lodiav1alpha1.EtcdSaysAnnotation] = "{no JSON"
+	if err := k8s.Patch(t.Context(), etcd, patch); err != nil {
+		t.Fatal(err)
+	}
+	d.delete(t)
+	d.passUntilGone(t, d.reconciler(k8s))
+	if etcdOf(t, d) != nil {
+		t.Error("the ControlPlane went, and its StatefulSet stands")
+	}
 }
 
 func TestARefusedStepOfADeletionIsToldWithItsAnswerAndHoldsTheRest(t *testing.T) {
