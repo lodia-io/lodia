@@ -58,6 +58,7 @@ func changing(name, group, resource, patch string) []client.Object {
 }
 
 func TestWhatAPolicyChangedComesBackOnceThePolicyIsGone(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-mutated")
 	var entries []string
 	var policies []client.Object
@@ -107,6 +108,7 @@ func TestWhatAPolicyChangedComesBackOnceThePolicyIsGone(t *testing.T) {
 }
 
 func TestWhatOthersAddBringsNoWrite(t *testing.T) {
+	t.Parallel()
 	const entry = "DaemonSet kube-system/kube-proxy"
 	cp, admin, r := tenantIn(t, "tenant-added", proxied)
 	want := content(t, admin, entry)
@@ -141,6 +143,7 @@ func TestWhatOthersAddBringsNoWrite(t *testing.T) {
 }
 
 func TestWhatTheRenderHasDroppedGoesWithTheFirstPassOfANewOperator(t *testing.T) {
+	t.Parallel()
 	const entry = "DaemonSet kube-system/kube-proxy"
 	cp, admin, _ := boundTenant(t, "tenant-dropped")
 	want := content(t, admin, entry)

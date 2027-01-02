@@ -73,6 +73,7 @@ func pass(t *testing.T, cp, cached *lodiav1alpha1.ControlPlane, dial dialFunc, f
 func paused(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }
 
 func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-cache-behind")
 	var requests testenv.Requests
 	server := requests.Server(k8s.(client.WithWatch))
@@ -84,6 +85,7 @@ func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
 }
 
 func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-conflict", paused)
 	refresh(t, cp)
 	r := &tenant.Reconciler{Client: snapshot{Client: testenv.Overtaken(k8s.(client.WithWatch)), cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
@@ -132,6 +134,7 @@ func wroteApplied(made []lodiav1alpha1.ControlPlaneStatus, reason, message strin
 }
 
 func TestTheAddonsVersionIsTheRenderOfAPassThatAppliedInFull(t *testing.T) {
+	t.Parallel()
 	cp, _ := servedTenant(t, "tenant-addons-full")
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
@@ -168,7 +171,9 @@ func TestTheAddonsVersionIsTheRenderOfAPassThatAppliedInFull(t *testing.T) {
 }
 
 func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
+	t.Parallel()
 	t.Run("the tenant refuses an object", func(t *testing.T) {
+		t.Parallel()
 		cp, admin := servedTenant(t, "tenant-addons-refused")
 		testenv.Eventually(t, func() error {
 			return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
@@ -181,7 +186,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		setAddons(t, cp, older)
 		refresh(t, cp)
 
-		made, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), nil)
+		made, err := pass(t, cp, cp.DeepCopy(), dial, nil)
 		if err == nil {
 			t.Fatal("a pass whose apply the tenant refuses succeeded")
 		}
@@ -195,6 +200,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 	})
 
 	t.Run("an object is another owner's", func(t *testing.T) {
+		t.Parallel()
 		cp, admin := servedTenant(t, "tenant-addons-owners")
 		setCoreDNS(t, cp, false)
 		testenv.Eventually(t, func() error {
@@ -222,7 +228,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		setAddons(t, cp, older)
 		refresh(t, cp)
 
-		made, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), nil)
+		made, err := pass(t, cp, cp.DeepCopy(), dial, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,6 +248,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 }
 
 func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
+	t.Parallel()
 	cp, _ := servedTenant(t, "tenant-addons-write")
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
@@ -259,7 +266,7 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 	refresh(t, cp)
 
 	injected := errors.New("injected: the API server did not answer")
-	made, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), injected)
+	made, err := pass(t, cp, cp.DeepCopy(), dial, injected)
 	if !errors.Is(err, injected) {
 		t.Fatalf("a pass whose status write fails returned %v, want the write's error", err)
 	}
@@ -270,7 +277,7 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 		t.Errorf("status.addons.version is %s after a failed write, want %s", got, older)
 	}
 
-	if _, err := pass(t, cp, cp.DeepCopy(), *dial.Load(), nil); err != nil {
+	if _, err := pass(t, cp, cp.DeepCopy(), dial, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := storedAddons(t, cp); got != version {
@@ -279,6 +286,7 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 }
 
 func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
+	t.Parallel()
 	r, cp, s := slowSetUp(t, "tenant-access-write", direct, false, 0)
 	applyStatus(t, cp, tenant.FieldManager, map[string]any{})
 	injected := errors.New("injected: the API server did not answer")
@@ -304,7 +312,9 @@ func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
 }
 
 func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
+	t.Parallel()
 	t.Run("the first pass", func(t *testing.T) {
+		t.Parallel()
 		cp := controlPlane(t, "tenant-addons-first", paused)
 		setAddons(t, cp, older)
 		refresh(t, cp)
@@ -328,6 +338,7 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 	})
 
 	t.Run("APIServerReady is not True", func(t *testing.T) {
+		t.Parallel()
 		cp := controlPlane(t, "tenant-addons-access", paused)
 		setAddons(t, cp, version)
 		refresh(t, cp)
@@ -351,6 +362,7 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 	})
 
 	t.Run("a Secret is missing", func(t *testing.T) {
+		t.Parallel()
 		cp := controlPlane(t, "tenant-addons-secret", paused)
 		setAddons(t, cp, older)
 		setAPIServerReady(t, cp)
@@ -366,6 +378,7 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 	})
 
 	t.Run("the render waits", func(t *testing.T) {
+		t.Parallel()
 		cp := controlPlane(t, "tenant-addons-render")
 		publish(t, cp)
 		writeCertificates(t, issuer(), cp)
@@ -391,6 +404,7 @@ func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 	})
 
 	t.Run("a component runs a version outside the table", func(t *testing.T) {
+		t.Parallel()
 		cp := controlPlane(t, "tenant-addons-outside")
 		publish(t, cp)
 		writeCertificates(t, issuer(), cp)

@@ -222,6 +222,7 @@ func trustIn(t *testing.T, r *Reconciler, cp *lodiav1alpha1.ControlPlane) *trust
 }
 
 func TestTheLookDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	kept := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+fileRefused, 1)
 	binding := accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, bindingFails, 2)
@@ -280,6 +281,7 @@ func TestTheLookDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 }
 
 func TestWhileTheLookWaitsTheBindingsAloneDecideAccessReady(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	reported := stamp.Add(-time.Hour)
 	want := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 2)
@@ -328,6 +330,7 @@ func TestWhileTheLookWaitsTheBindingsAloneDecideAccessReady(t *testing.T) {
 }
 
 func TestABundleThatCannotBeUsedStopsTheLookAlone(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	refused := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+fileRefused, 1)
 	want := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 2)
@@ -375,6 +378,7 @@ func TestABundleThatCannotBeUsedStopsTheLookAlone(t *testing.T) {
 }
 
 func TestACopyOfTheBundleFromBeforeALossReportsItsOwnStamp(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	reduced := stamp.Add(24 * time.Hour)
 	cp := rolledFor(reduced)
@@ -406,6 +410,7 @@ func TestACopyOfTheBundleFromBeforeALossReportsItsOwnStamp(t *testing.T) {
 }
 
 func TestAnExpiredCertificateIsNeitherPutBackNorAReasonToWrite(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	ca := newTestCA(t, "client-ca@2", stamp, 24*time.Hour)
 	expired := newTestCA(t, "kubelet-signer@1", stamp.Add(-48*time.Hour), time.Hour)
@@ -437,6 +442,7 @@ func TestAnExpiredCertificateIsNeitherPutBackNorAReasonToWrite(t *testing.T) {
 }
 
 func TestTheLookIsMadeWhileABindingIsRefused(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	const binding = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so"
 	file := pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)
@@ -483,6 +489,7 @@ func TestTheLookIsMadeWhileABindingIsRefused(t *testing.T) {
 }
 
 func TestARefusedBindingIsNamedThoughTheLookGetsNoAnswer(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	kept := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)
 	want := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server: the test says so", 1)
@@ -500,6 +507,7 @@ func TestARefusedBindingIsNamedThoughTheLookGetsNoAnswer(t *testing.T) {
 }
 
 func TestBindingsWithoutAnAnswerEndTheRequestsOfTheAccess(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	var (
 		mu       sync.Mutex
@@ -526,6 +534,7 @@ func TestBindingsWithoutAnAnswerEndTheRequestsOfTheAccess(t *testing.T) {
 }
 
 func TestTheFrontProxysCAIsHeldBesideTheClientCAs(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	clients := pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)
 	old, next := newTestCA(t, "front-proxy-ca@1", stamp, 24*time.Hour), newTestCA(t, "front-proxy-ca@2", stamp, 24*time.Hour)
@@ -581,6 +590,7 @@ func TestTheFrontProxysCAIsHeldBesideTheClientCAs(t *testing.T) {
 }
 
 func TestWithoutTheFrontProxysBundleNoFileIsWritten(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	cp := rolledFor(stamp)
 	secrets := bothBundles(ownBundle(cp, stamp, pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)))
@@ -590,6 +600,7 @@ func TestWithoutTheFrontProxysBundleNoFileIsWritten(t *testing.T) {
 }
 
 func TestHeldByReadsACAFileAsKubeAPIServerDoes(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	cas := []*certs.Certificate{newTestCA(t, "client-ca@1", now, time.Hour), newTestCA(t, "kubelet-signer@1", now, time.Hour), newTestCA(t, "someone-ca@1", now, time.Hour)}
 	trusted := []*x509.Certificate{cas[0].Cert, cas[1].Cert}

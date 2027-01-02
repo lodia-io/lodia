@@ -100,6 +100,7 @@ func heldApplied(status metav1.ConditionStatus, reason string) metav1.Condition 
 }
 
 func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	r, stored, noDryRun, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "no Status", http.StatusInternalServerError)
 	})
@@ -123,6 +124,7 @@ func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
 }
 
 func TestAHeldPassAsksNothingMoreAfterAWriteWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
 	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused), nil, FieldManager, nil)
 	objects := append(heldObjects(), &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": map[string]any{"namespace": "kube-system", "name": "kube-proxy"}}})
 	inventory, isMissing := inventoryListing(t, entriesOf(objects[1:])), answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound)
@@ -153,6 +155,7 @@ func TestAHeldPassAsksNothingMoreAfterAWriteWithoutAnAnswer(t *testing.T) {
 }
 
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
+	t.Parallel()
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	for _, c := range []struct {
 		name, reason      string
@@ -184,6 +187,7 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 }
 
 func TestAHeldPassComesBackAfterThePeriodAlsoWhileARolloutIsPending(t *testing.T) {
+	t.Parallel()
 	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonApplied), nil, FieldManager, nil)
 	r.ApplyPeriod = time.Hour
 	inventory := inventoryListing(t, []entry{dns})
@@ -204,6 +208,7 @@ func TestAHeldPassComesBackAfterThePeriodAlsoWhileARolloutIsPending(t *testing.T
 }
 
 func TestAHeldPassReportsARefusedFirstWriteOfTheInventory(t *testing.T) {
+	t.Parallel()
 	refuse := func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/configmaps/"+inventoryName) {
 			_, _ = w.Write([]byte(`{}`))
@@ -226,6 +231,7 @@ func TestAHeldPassReportsARefusedFirstWriteOfTheInventory(t *testing.T) {
 }
 
 func TestAHeldPassWhoseDryRunPassesEndsTheRefusalAndKeepsTheStatusItFound(t *testing.T) {
+	t.Parallel()
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	for _, c := range []struct {
 		status metav1.ConditionStatus
@@ -248,6 +254,7 @@ func TestAHeldPassWhoseDryRunPassesEndsTheRefusalAndKeepsTheStatusItFound(t *tes
 }
 
 func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
+	t.Parallel()
 	left := entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "left-the-render"}
 	var deletes []metav1.DeleteOptions
 	r, stored, api, requests, _, _ := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns, left}, FieldManager, func(w http.ResponseWriter, req *http.Request) {
@@ -274,6 +281,7 @@ func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 }
 
 func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
+	t.Parallel()
 	var entries []entry
 	var objects []*unstructured.Unstructured
 	for i := range 12 {
@@ -334,6 +342,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 }
 
 func TestAHeldPassWithoutARenderTriesNothing(t *testing.T) {
+	t.Parallel()
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	for _, applied := range []metav1.Condition{heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), heldApplied(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)} {
 		t.Run(applied.Reason, func(t *testing.T) {
@@ -354,6 +363,7 @@ func TestAHeldPassWithoutARenderTriesNothing(t *testing.T) {
 }
 
 func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
+	t.Parallel()
 	const want = "a dry run shows that the tenant would refuse the next write of Deployment kube-system/coredns: kept out"
 	refuse := func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/deployments/coredns") {
@@ -395,6 +405,7 @@ func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
 }
 
 func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
+	t.Parallel()
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	const applied = "the 2 objects the inventory lists are applied; this release of Lodia (operator revision next) has not reached this cluster yet: Progressing says what it waits for"
 	for _, c := range []struct {
@@ -428,6 +439,7 @@ func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 }
 
 func TestAHeldPassWhoseTrialCannotReadTheInventoryWritesNoStatus(t *testing.T) {
+	t.Parallel()
 	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, nil)
 	inventory := inventoryListing(t, []entry{configMap, dns})
 	var reads atomic.Int32
