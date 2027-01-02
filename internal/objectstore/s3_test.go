@@ -45,6 +45,10 @@ type recorder struct {
 }
 
 func (r *recorder) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	if request.Header.Get("Authorization") == "" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	body, err := io.ReadAll(request.Body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)

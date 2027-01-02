@@ -24,6 +24,7 @@ func call(t *testing.T, method, url, body string) (status int, etag, answer stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("Authorization", "AWS4-HMAC-SHA256")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -98,5 +99,19 @@ func TestAPartOnItsWayBringsAnEndedUploadBack(t *testing.T) {
 	}
 	if _, uploads := f.Under(""); len(uploads) != 1 {
 		t.Errorf("the store keeps the uploads %v, want the one that the part brought back", uploads)
+	}
+}
+
+func TestARequestWithoutCredentialsIsNoCallOfAStore(t *testing.T) {
+	s3, gcs := storetest.New(t, "bucket"), storetest.NewGCS(t, "bucket")
+	for address, operations := range map[string]func() []string{s3.URL: s3.Operations, gcs.URL: gcs.Operations} {
+		response, err := http.Get(address + "/raft/stream/message/5137d67ba85991ab")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if calls := operations(); len(calls) > 0 {
+			t.Errorf("another program's request counted as %v", calls)
+		}
 	}
 }

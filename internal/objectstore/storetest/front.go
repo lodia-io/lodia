@@ -126,6 +126,11 @@ func (f *front) Await(t testing.TB, operation string, calls int) {
 
 // serve has work answer a call, with what the call's fault does to it.
 func (f *front) serve(w http.ResponseWriter, r *http.Request, operation, key string, work func(answer http.ResponseWriter, body []byte)) {
+	if operation != "Token" && r.Header.Get("Authorization") == "" {
+		// The port may have been another program's a moment ago, whose peers still ask it: no call, and no fault goes to it.
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	f.mu.Lock()
 	f.requests = append(f.requests, Request{Operation: operation, Method: r.Method, Query: r.URL.RawQuery, Key: key, Header: r.Header.Clone()})
 	var fault Fault
