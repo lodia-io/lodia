@@ -20,6 +20,7 @@ import (
 )
 
 func TestTheReadBackOfRefusedObjectsDecidesOnlyOnAnAnswer(t *testing.T) {
+	t.Parallel()
 	previous := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonApplied, Message: "39 objects are applied and the inventory is pruned", ObservedGeneration: 1}
 	failures := []*failure{
 		{entry: configMap, reason: lodiav1alpha1.ReasonRefused, verdict: "is refused by the tenant's API server: kept out"},
@@ -64,6 +65,7 @@ func TestTheReadBackOfRefusedObjectsDecidesOnlyOnAnAnswer(t *testing.T) {
 }
 
 func TestTheRefusalNamesThreeObjectsAndCountsTheRest(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("n", 253)
 	verdict := tenantclient.Refused(&apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: strings.Repeat("a long answer ", 5000)}})
 	failures := make([]*failure, 0, maxEntries)
@@ -80,6 +82,7 @@ func TestTheRefusalNamesThreeObjectsAndCountsTheRest(t *testing.T) {
 }
 
 func TestTheRefusalNamesTheObjectsOfAnotherOwnerBesideTheRefusedOnes(t *testing.T) {
+	t.Parallel()
 	const refusedOne = "ConfigMap kube-system/coredns is refused by the tenant's API server: kept out"
 	other := func(name string) foreignObject {
 		return foreignObject{entry: entry{Version: "v1", Kind: "ServiceAccount", Namespace: "kube-system", Name: name}, managers: managers{names: []string{"kubectl-create"}}}
@@ -121,6 +124,7 @@ func TestTheRefusalNamesTheObjectsOfAnotherOwnerBesideTheRefusedOnes(t *testing.
 }
 
 func TestTheObjectsThatGoWithADisabledAddonAreKnownByName(t *testing.T) {
+	t.Parallel()
 	cp := gatewayControlPlane("240.0.0.1")
 	enabled := entriesOf(rendered(t, cp))
 	cp.Spec.Addons = &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Enabled: new(false)}, CoreDNS: &lodiav1alpha1.CoreDNS{Enabled: new(false)}}
@@ -133,6 +137,7 @@ func TestTheObjectsThatGoWithADisabledAddonAreKnownByName(t *testing.T) {
 }
 
 func TestTheRefusalNamesWhatTheDryRunOfTheGrantFound(t *testing.T) {
+	t.Parallel()
 	const (
 		refusedOne = "ConfigMap kube-system/coredns is refused by the tenant's API server: kept out"
 		otherOne   = "ServiceAccount kube-system/coredns exists and is not Lodia's: it has no field manager; delete it or disable the addon"

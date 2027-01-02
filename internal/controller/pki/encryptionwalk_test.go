@@ -670,6 +670,13 @@ func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 			w.walk(t, begun(walkedEncryption{walkedFile: fileOf(firstWalkedKey)}, firstWalkedKey, c.events), c.kinds)
 		})
 	}
+	for first, behind := range map[int8]int8{4: 5, plain: 3} {
+		t.Run(fmt.Sprintf("key %d of a change beside an object with a grace of 0 has never written, behind %s", behind, providerNamed(walkedProvider(first))), func(t *testing.T) {
+			s := begun(walkedEncryption{walkedFile: fileOf(first, firstWalkedKey, behind), After: firstWalkedKey, Grace: graceZero, UIDs: 1, Begun: true}, first, 3)
+			s.Objects[0], s.Kept.walkedFile = walkedAsk{State: completed, Born: firstWalkedKey, Zero: true}, fileOf(firstWalkedKey, first)
+			w.walk(t, s, "eas")
+		})
+	}
 	for _, c := range []struct {
 		file  walkedFile
 		value int8

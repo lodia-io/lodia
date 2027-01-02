@@ -25,6 +25,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 func TestAPredecessorsSecretsBlockEveryWriteUntilTheyAreGone(t *testing.T) {
@@ -260,7 +261,8 @@ func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
 			reconcile(t, r, cp)
 			secrets := secretsOf(t, cp)
 			s := secrets[c.secret]
-			s.Data = c.data
+			maps.DeleteFunc(s.Data, func(key string, _ []byte) bool { return key != volumewatch.TimeFile })
+			maps.Copy(s.Data, c.data)
 			if err := k8s.Update(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
@@ -274,7 +276,7 @@ func TestKeyMaterialPKICannotReadIsNeverReplaced(t *testing.T) {
 				t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 			}
 			after := secretsOf(t, cp)
-			if !maps.EqualFunc(after[c.secret].Data, c.data, bytes.Equal) {
+			if !maps.EqualFunc(after[c.secret].Data, s.Data, bytes.Equal) {
 				t.Errorf("%s, which the run cannot read, was replaced", c.secret)
 			}
 			if after["dev-cakey-kubeconfig-requests"] == nil {

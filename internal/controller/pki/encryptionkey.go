@@ -94,9 +94,9 @@ func (rec encryptionRecord) target(want lodiav1alpha1.EncryptionProvider) int {
 
 // encryptionFacts are what the pass has found beside the record.
 type encryptionFacts struct {
-	// open and lowest are the queue's.
-	open   bool
-	lowest *int64
+	// open, own and lowest are the queue's.
+	open        bool
+	own, lowest *int64
 	// loaded says that every API server reads with the stored file.
 	loaded bool
 	// lacks says that a value needs a key that the file lacks, so that nothing is added or put first: the newest copy is to take its place.
@@ -115,9 +115,9 @@ func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish,
 	at := rec.target(want)
 	if w != nil && !f.open && at <= 0 {
 		rec.record, rec.after = record{uids: w.uids}, rec.newest()
-		at, f.lowest = rec.target(want), w.grace
+		at, f.own, f.lowest = rec.target(want), w.grace, w.grace
 	}
-	grace := shorter(rec.grace, f.lowest)
+	grace := rec.counts(f.lowest)
 	switch {
 	case at >= 0 && f.uncopied && (grace == nil || *grace > 0):
 		// Nobody copies the file meanwhile, so the grace begins anew after that. One of 0 waits for no copy.
@@ -127,9 +127,10 @@ func (rec encryptionRecord) step(want lodiav1alpha1.EncryptionProvider, w *wish,
 		if err != nil {
 			return encryptionRecord{}, err
 		}
-		return rec.begun(f.lowest, now).with(append(slices.Clone(rec.providers), added)...)
+		// What an object that waits asks for is not stored, since it counts only while that is there.
+		return rec.begun(f.own, now).with(append(slices.Clone(rec.providers), added)...)
 	case at > 0 && rec.since.IsZero():
-		return rec.begun(grace, now), nil
+		return rec.begun(rec.grace, now), nil
 	case at > 0 && f.loaded && !now.Before(rec.writes(f.lowest)):
 		rec.grace = grace
 		first := rec.providers[at]
@@ -146,10 +147,22 @@ func (rec encryptionRecord) begun(grace *int64, now time.Time) encryptionRecord 
 	return rec
 }
 
+// counts is the grace that counts now.
+// Less than a day is an object's word for its own key: once that writes, only an object that is there asks for less.
+// An identity in front has no name that says whether it was there before, so then the word does not count either.
+func (rec encryptionRecord) counts(lowest *int64) *int64 {
+	grace := rec.grace
+	provider, first := encryptionkeys.Name(rec.providers[0])
+	if written := provider == encryptionkeys.Identity || first > rec.after; written && grace != nil && *grace < absentGrace {
+		grace = new(absentGrace)
+	}
+	return shorter(grace, lowest)
+}
+
 // writes is when what was added may write, by the grace that counts now.
 // A lowered one is stored with the next step, since each write has every API server load the file again.
 func (rec encryptionRecord) writes(lowest *int64) time.Time {
-	rec.grace = shorter(rec.grace, lowest)
+	rec.grace = rec.counts(lowest)
 	return rec.graceEnd()
 }
 
@@ -216,7 +229,7 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	switch {
 	case rec.file != nil:
 		facts := encryptionFacts{
-			open: q.open != "", lowest: q.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion,
+			open: q.open != "", own: q.own, lowest: q.lowest, loaded: t.cp.Status.Encryption.Loaded == stored.ResourceVersion,
 			lacks: lacks, uncopied: t.uncopied(),
 		}
 		if rec, err = rec.step(want, q.wish, facts, t.now); err == nil && !rec.since.IsZero() && rec.target(want) > 0 {
@@ -238,9 +251,12 @@ func (r *Part) encryptionKey(ctx context.Context, t *tenant) error {
 	return nil
 }
 
+// copyWaits is at most what the daily copy waits for CertificatesReady: else a grace could end while no copy was made.
+const copyWaits = time.Minute
+
 func (t *tenant) uncopied() bool {
 	own := meta.FindStatusCondition(t.cp.Status.Conditions, lodiav1alpha1.ConditionCertificatesReady)
-	return own != nil && own.Status == metav1.ConditionFalse && t.now.Sub(own.LastTransitionTime.Time) > time.Minute
+	return own != nil && own.Status == metav1.ConditionFalse && t.now.Sub(own.LastTransitionTime.Time) > copyWaits
 }
 
 // encryptionStatus is what the reconciler of the encryption keys has said of the Secret as it is stored now.
@@ -256,7 +272,7 @@ func (t *tenant) encryptionStatus() (rewritten bool, waitsFor string) {
 func (t *tenant) encryptionRecord() (left encryptionRecord, at int) {
 	left = readEncryption(t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)])
 	if at = left.target(t.encryptionProvider()); at > 0 {
-		left.grace = shorter(left.grace, t.queues[lodiav1alpha1.RotationCredentialEncryptionKey].lowest)
+		left.grace = left.counts(t.queues[lodiav1alpha1.RotationCredentialEncryptionKey].lowest)
 	}
 	return left, at
 }

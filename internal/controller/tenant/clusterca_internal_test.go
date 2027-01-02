@@ -27,6 +27,7 @@ func answerConfigMap(manager, key, value string) http.HandlerFunc {
 }
 
 func TestTheClusterCAsTimeOfAHeldTenantWaitsForBothCopies(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)
 	const bundle, old = "the new bundle", "the old bundle"
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}

@@ -21,6 +21,7 @@ import (
 var renderedFile = &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "kube-system", "name": "coredns"}, "data": map[string]any{"a": "b"}}}
 
 func TestAnApplyThatDidNotLandIsRememberedUntilOneLands(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name       string
 		answer     http.HandlerFunc
@@ -86,6 +87,7 @@ func TestAnApplyThatDidNotLandIsRememberedUntilOneLands(t *testing.T) {
 }
 
 func TestNothingIsKeptOfATenantThatIsForgotten(t *testing.T) {
+	t.Parallel()
 	r, key := &Reconciler{}, types.NamespacedName{Namespace: "team-a", Name: "dev"}
 	if _, err := r.reach(key, kubeconfigFor(t, "https://127.0.0.1:1")); err != nil || len(r.records) != 1 {
 		t.Fatalf("a pass keeps %d records and returned %v, want one", len(r.records), err)
@@ -96,6 +98,7 @@ func TestNothingIsKeptOfATenantThatIsForgotten(t *testing.T) {
 }
 
 func TestWhatDidNotLandGoesLastInItsTurnAndAWorkloadBehindItsFile(t *testing.T) {
+	t.Parallel()
 	file := readAtStart[proxy.id()]
 	named := func(name string) entry { return entry{Kind: "ConfigMap", Namespace: "kube-system", Name: name} }
 	objects := make([]*unstructured.Unstructured, 0, 5)
@@ -122,6 +125,7 @@ func TestWhatDidNotLandGoesLastInItsTurnAndAWorkloadBehindItsFile(t *testing.T) 
 }
 
 func TestNoWriteOfASecretReturnsWhatAWebhookSaidOfIt(t *testing.T) {
+	t.Parallel()
 	const said = "tls.key is LS0tLS1CRUdJTg"
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

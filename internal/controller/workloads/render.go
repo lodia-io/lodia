@@ -422,7 +422,7 @@ type rendering struct {
 	restarts     map[string]string
 	restartTimes map[string]time.Time
 	// secretTimes are the times of the Secrets themselves, also where one goes back with a copy.
-	// An API server waits until it has its bundles and keys as of their times or later, and a controller manager its root-ca-file.
+	// An API server waits until it has its bundles, keys and certificates as of their times or later, and a controller manager its root-ca-file.
 	secretTimes map[lodiav1alpha1.Secret]time.Time
 	defaults    map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
@@ -603,6 +603,18 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		},
 	}
 	sidecars := []corev1.Container{konnectivity, signer}
+	asked := map[string]lodiav1alpha1.Secret{
+		"client-ca-file":               lodiav1alpha1.ClientCASecret,
+		"etcd-cafile":                  lodiav1alpha1.EtcdCASecret,
+		"keys-dir":                     lodiav1alpha1.ServiceAccountKeysSecret,
+		"requestheader-client-ca-file": lodiav1alpha1.FrontProxyCASecret,
+		"tls-cert-file":                lodiav1alpha1.APIServerServingSecret,
+	}
+	// @todo: goes once every konnectivity-server that a tenant can run reloads its certificate (todo.md).
+	if !r.images.KonnectivityReloads() {
+		asked["cluster-cert"] = lodiav1alpha1.KonnectivityServerSecret
+		sidecars = slices.Insert(sidecars, 0, r.waitSecrets("cluster-cert", konnectivityFlags["cluster-cert"], "konnectivity-server"))
+	}
 	secrets := map[string]lodiav1alpha1.Secret{
 		"serving":                 lodiav1alpha1.APIServerServingSecret,
 		"client-ca":               lodiav1alpha1.ClientCASecret,
@@ -646,12 +658,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
 	}, "wait-etcd"))
-	r.asks(d, map[string]lodiav1alpha1.Secret{
-		"client-ca-file":               lodiav1alpha1.ClientCASecret,
-		"etcd-cafile":                  lodiav1alpha1.EtcdCASecret,
-		"keys-dir":                     lodiav1alpha1.ServiceAccountKeysSecret,
-		"requestheader-client-ca-file": lodiav1alpha1.FrontProxyCASecret,
-	})
+	r.asks(d, asked)
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		// The last number is the most that a connection keeps in the memory of kube-apiserver for a client that does not read (docs/decisions/a-session-of-the-tunnel-is-bounded.md).
 		// Without a Gateway a distant client dials the pod itself, and this would slow it.
@@ -660,12 +667,14 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	return d
 }
 
-// asks has the pods of d ask for the Secret behind each flag as of its time.
+// asks has the pods of d ask for the Secret behind each flag as of its time, where it has one.
 // By an annotation, since a held tenant gets no other change of its pods (repairs).
 func (r rendering) asks(d *appsv1.Deployment, byFlag map[string]lodiav1alpha1.Secret) {
 	var out []string
 	for _, flag := range slices.Sorted(maps.Keys(byFlag)) {
-		out = append(out, flag+"="+annotated(metav1.NewTime(r.secretTimes[byFlag[flag]])))
+		if at := r.secretTimes[byFlag[flag]]; !at.IsZero() {
+			out = append(out, flag+"="+annotated(metav1.NewTime(at)))
+		}
 	}
 	d.Spec.Template.Annotations[secretTimesAnnotation] = strings.Join(out, ",")
 }
@@ -769,18 +778,8 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		VolumeMounts:             mounts("kubeconfig", "client-ca", "front-proxy-ca", "kubelet-signer", "ca-bundle"),
 	}
 	d := r.deployment(controllerManager, defaultReplicas(cp), corev1.PodSpec{
-		// Once for a pod: a kubelet asks for no Secret older than the one it last saw, and only one that has restarted may bring an older copy back
-		// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/client-go/tools/cache/reflector.go#L1112-L1133).
-		InitContainers: []corev1.Container{{
-			Name:                     "wait-secrets",
-			Image:                    r.execImage,
-			Args:                     []string{"wait-secrets", "--root-ca-file=" + flags["root-ca-file"]},
-			Env:                      askedTimes(),
-			TerminationMessagePolicy: messagePolicy("wait-secrets"),
-			Resources:                small(),
-			VolumeMounts:             mounts("ca-bundle"),
-		}},
-		Containers: []corev1.Container{container},
+		InitContainers: []corev1.Container{r.waitSecrets("root-ca-file", flags["root-ca-file"], "ca-bundle")},
+		Containers:     []corev1.Container{container},
 		Volumes: secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{
 			"kubeconfig":     lodiav1alpha1.ControllerManagerKubeconfigSecret,
 			"client-ca":      lodiav1alpha1.ClientCASecret,
@@ -794,6 +793,22 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		d.Spec.Replicas = new(int32(0))
 	}
 	return d
+}
+
+// waitSecrets is for a program that cannot wait itself.
+// Once for a pod: a kubelet asks for no Secret older than the one it last saw.
+// Only its first list, where no stream answers, may bring an older one
+// (https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L1112-L1133).
+func (r rendering) waitSecrets(flag, file, volume string) corev1.Container {
+	return corev1.Container{
+		Name:                     "wait-secrets",
+		Image:                    r.execImage,
+		Args:                     []string{"wait-secrets", "--" + flag + "=" + file},
+		Env:                      askedTimes(),
+		TerminationMessagePolicy: messagePolicy("wait-secrets"),
+		Resources:                small(),
+		VolumeMounts:             mounts(volume),
+	}
 }
 
 func (r rendering) scheduler() *appsv1.Deployment {

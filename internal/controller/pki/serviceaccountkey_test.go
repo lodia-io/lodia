@@ -394,7 +394,7 @@ func TestALowerGraceOfAServiceAccountKey(t *testing.T) {
 				since = signs
 			}
 			k.says(t, o, lodiav1alpha1.ReasonCompleting, "the old ServiceAccount key has left Secret dev-sa-keys"+podsRefused+
-				"; add the new one, key id "+s.signing+", which signs since "+stampOf(since)+", to the documents of https://id.example"+apiServersRestart, since)
+				"; the documents of https://id.example need the new one, key id "+s.signing+", which signs since "+stampOf(since)+apiServersRestart, since)
 			k.restarted(t)
 			k.says(t, o, lodiav1alpha1.ReasonCompleted, keyCompleted+"; the old key can leave the documents of https://id.example", since)
 		})

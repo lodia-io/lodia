@@ -11,6 +11,7 @@ import (
 )
 
 func TestAnObjectStandsWhereAnApplyOfItsRenderWouldChangeNothing(t *testing.T) {
+	t.Parallel()
 	rendered := map[string]any{
 		"apiVersion": "apps/v1",
 		"kind":       "Deployment",

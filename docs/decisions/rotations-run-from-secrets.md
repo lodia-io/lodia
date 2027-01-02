@@ -8,7 +8,7 @@ Decided 2026-12-28.
   The write that makes it records what was asked in the same Secret: the UIDs of the objects and the grace.
   From then on the rotation goes by that Secret, and of its objects only by a lowered `gracePeriodSeconds`.
   What follows holds for keys, too, but a lost encryption key is replaced for no object.
-- **One object replaces one credential**, and waits for no other's, but where [the signer and the bundle](lost-keys-are-put-back.md) are both lost.
+- **One object replaces one credential**, and waits for no other's, but where [the signer and the bundle](lost-keys-are-put-back.md) are both lost, or a restart waits for [a lost Secret](upgrades-and-maintenance-windows.md#consequences).
 - Deleting the object stops nothing.
 - **Every object gets a CA that is younger than itself.**
   It never takes over a rotation under way, so `Completed` means that nothing older than the object is trusted but what its message names.
@@ -20,7 +20,7 @@ Decided 2026-12-28.
   One of the kubelet signer takes only a 0 from it, since only its own object knows which nodes are left.
 - **The first credential is for nobody.**
   An object from before it gets another once there is an `Etcd`, so that its message can speak of an old one.
-  The cluster CA alone is replaced before that, too, since [an empty etcd waits for it](etcd-data-belongs-to-a-uid.md).
+  The cluster CA alone is replaced earlier, since [an empty etcd waits for it](etcd-data-belongs-to-a-uid.md).
 - **What is lost is replaced once an object that waits says `ifLost: Replace`**, and until then each is `WaitingForCertificates`.
   That is the owner's word that no copy will come, and it counts for all that wait.
   Once the object's own grace has begun it counts no more, since by then [the keys are copied again](../operate/ca-keys.md#copy-them).
@@ -35,7 +35,7 @@ Decided 2026-12-28.
 
 - **A finalizer on the object:** nothing waits for it.
 - **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring it back to rotate again.
-- **Refusing an object while another rotates:** it would stay in Git and never do anything.
+- **Refusing an object while another rotates:** it would stay in Git and do nothing.
   A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts it up to a month later.
 - **Taking over the rotation under way:** its CA can be older than the leak.
 - **A mark on each object that Lodia has acted on**, so that a restored one rotates nothing again.
@@ -47,7 +47,7 @@ Decided 2026-12-28.
 - A Secret lost midway and put back brings its rotation back.
   Without a copy its objects wait as if it had never begun.
 - PKI creates a Secret that it has not found, and patches any other, locked on the version it read.
-  So an operator that another took over from puts no old key over a new one.
+  So an old leader puts no old key over a new one.
 - The patch removes each key that PKI does not write, so no old time or record stays.
 - Once there is an `Etcd`, Lodia renews the request CA and the kubelet signer when the rotation before is over, and at once where one is lost or has ended.
   Before that it renews neither: a signer that is due then was put back, and the nodes' certificates are of it.
