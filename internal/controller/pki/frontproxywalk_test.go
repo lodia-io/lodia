@@ -275,7 +275,6 @@ func (w *frontProxyWalker) rest(s frontProxyWalk) string {
 
 func TestNoOrderOfEventsHasAnExtensionAPIServerRefuseAnAPIServer(t *testing.T) {
 	t.Parallel()
-	w := &frontProxyWalker{walkCertificates: newWalkCertificates(t), runs: map[frontProxyWalk]*frontProxyStep{}}
 	for _, c := range []struct {
 		name, kinds string
 		events      int8
@@ -286,7 +285,8 @@ func TestNoOrderOfEventsHasAnExtensionAPIServerRefuseAnAPIServer(t *testing.T) {
 		{"an operator whose clock is behind", "knect", 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			w.t = t
+			t.Parallel()
+			w := &frontProxyWalker{walkCertificates: newWalkCertificates(t), runs: map[frontProxyWalk]*frontProxyStep{}}
 			first := proxyingAPIServer{Trust: 1 << 1, Pair: numberedLeaf{1}}
 			begin := frontProxyWalk{CA: numberedCA{Own: 1}, Bundle: 1 << 1, Pair: first.Pair, API: [2]proxyingAPIServer{first, first}, Copy: 1 << 1, Followed: true, CAs: 1, Left: c.events}
 			walk(t, begin, walkSpace[frontProxyWalk]{

@@ -422,7 +422,6 @@ func (w *clusterWalker) rest(s clusterWalk) string {
 
 func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testing.T) {
 	t.Parallel()
-	w := newClusterWalker(t)
 	for _, c := range []struct {
 		name, kinds string
 		events      int8
@@ -435,12 +434,13 @@ func TestNoOrderOfEventsHasANodeRefuseTheClusterCAUnlessItsOwnerWasTold(t *testi
 		{"a copy from the middle that nobody is told any more", "lwcomj", 6},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newClusterWalker(t)
 			leaf := numberedLeaf{1}
 			begin := clusterWalk{
 				CA: numberedCA{Own: 1}, Bundle: 1 << 1, Conf: 1 << 1, Info: 1 << 1, Leaves: [2]numberedLeaf{leaf, leaf}, Shown: [2]numberedLeaf{leaf, leaf},
 				Nodes: [2]caNumbers{1 << 1, 1 << 1}, Safe: [2]bool{true, true}, CAs: 1, Left: c.events,
 			}
-			w.t = t
 			walk(t, begin, walkSpace[clusterWalk]{
 				steps:  w.steps,
 				events: func(s clusterWalk) []clusterStep { return w.events(s, c.kinds) },

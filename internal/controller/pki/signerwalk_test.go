@@ -456,7 +456,6 @@ func (w *signerWalker) rest(s signerWalk, blind bool) string {
 
 func TestNoOrderOfEventsHasTheKubeletSignerRefuseWhoIsToBeLetInOrLetInWhoIsNot(t *testing.T) {
 	t.Parallel()
-	w := newSignerWalker(t)
 	for _, c := range []struct {
 		name, kinds string
 		events      int8
@@ -473,13 +472,14 @@ func TestNoOrderOfEventsHasTheKubeletSignerRefuseWhoIsToBeLetInOrLetInWhoIsNot(t
 		{"an object with 0 from before the first signer", "hxs", 3, zeroSeconds},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSignerWalker(t)
 			first := numberedSigner{Own: 1, Pair: 1, Grace: leftOut, Since: true}
 			begin := signerWalk{Secret: first, Phase: 2, Bundle: 1 << 1, API: [2]caNumbers{1 << 1, 1 << 1}, Manager: 1, Nodes: [2]int8{1, 1}, Made: 1, Left: c.events}
 			if c.before != noneNamed {
 				begin = signerWalk{First: true, Waiting: walkedRotation{There: true, Grace: c.before}, Left: c.events}
 			}
 			blind := strings.ContainsAny(c.kinds, "bp")
-			w.t = t
 			walk(t, begin, walkSpace[signerWalk]{
 				steps:  w.steps,
 				events: func(s signerWalk) []signerStep { return w.events(s, c.kinds) },

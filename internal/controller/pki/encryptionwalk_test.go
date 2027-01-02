@@ -637,7 +637,7 @@ func (w *encryptionWalker) rest(s encryptionWalk) string {
 
 func (w *encryptionWalker) walk(t *testing.T, begin encryptionWalk, kinds string) {
 	t.Helper()
-	w.t, w.kinds = t, kinds
+	w.kinds = kinds
 	walk(t, w.normal(begin), walkSpace[encryptionWalk]{
 		steps:  w.steps,
 		events: w.events,
@@ -656,7 +656,6 @@ func begun(e walkedEncryption, value int8, events int8) encryptionWalk {
 
 func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 	t.Parallel()
-	w := newEncryptionWalker(t)
 	for _, c := range []struct {
 		name, kinds string
 		events      int8
@@ -674,14 +673,16 @@ func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 		{"a day without the file, beside a change of the provider", "esd", 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			w.walk(t, begun(walkedEncryption{walkedFile: fileOf(firstWalkedKey)}, firstWalkedKey, c.events), c.kinds)
+			t.Parallel()
+			newEncryptionWalker(t).walk(t, begun(walkedEncryption{walkedFile: fileOf(firstWalkedKey)}, firstWalkedKey, c.events), c.kinds)
 		})
 	}
 	for first, behind := range map[int8]int8{4: 5, plain: 3} {
 		t.Run(fmt.Sprintf("key %d of a change beside an object with a grace of 0 has never written, behind %s", behind, providerNamed(walkedProvider(first))), func(t *testing.T) {
+			t.Parallel()
 			s := begun(walkedEncryption{walkedFile: fileOf(first, firstWalkedKey, behind), After: firstWalkedKey, Grace: graceZero, UIDs: 1, Begun: true}, first, 3)
 			s.Objects[0], s.Kept.walkedFile = walkedAsk{State: completed, Born: firstWalkedKey, Zero: true}, fileOf(firstWalkedKey, first)
-			w.walk(t, s, "eas")
+			newEncryptionWalker(t).walk(t, s, "eas")
 		})
 	}
 	for _, c := range []struct {
@@ -692,7 +693,8 @@ func TestNoOrderOfEventsLosesASecretOrLeavesOneOnAnOldKey(t *testing.T) {
 	} {
 		for _, want := range []int8{plain, firstWalkedKey, firstWalkedKey + 1} {
 			t.Run(fmt.Sprintf("restored from %+v, with %s in spec", c.file, providerNamed(want)), func(t *testing.T) {
-				w.t = t
+				t.Parallel()
+				w := newEncryptionWalker(t)
 				first, err := firstEncryption(providerNamed(want), w.now, w.record(walkedEncryption{walkedFile: c.file}).providers)
 				if err != nil {
 					t.Fatal(err)

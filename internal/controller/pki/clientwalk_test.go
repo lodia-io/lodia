@@ -428,7 +428,6 @@ func (w *walkCertificates) rest(s clientWalk, blind bool) string {
 
 func TestNoOrderOfEventsHasTheClientCARefuseWhoIsToBeLetIn(t *testing.T) {
 	t.Parallel()
-	w := newWalkCertificates(t)
 	for _, c := range []struct {
 		name, kinds string
 		events      int8
@@ -441,9 +440,10 @@ func TestNoOrderOfEventsHasTheClientCARefuseWhoIsToBeLetIn(t *testing.T) {
 		{"an operator whose clock is behind", "knet", 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWalkCertificates(t)
 			begin := clientWalk{CA: numberedCA{Own: 1}, Bundle: 1 << 1, Kubeconfig: numberedLeaf{1}, API: [2]caNumbers{1 << 1, 1 << 1}, Client: numberedLeaf{1}, CAs: 1, Left: c.events}
 			blind := strings.ContainsAny(c.kinds, "bp")
-			w.t = t
 			walk(t, begin, walkSpace[clientWalk]{
 				steps:  w.steps,
 				events: func(s clientWalk) []clientStep { return w.events(s, c.kinds) },
