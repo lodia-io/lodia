@@ -37,7 +37,7 @@ func TestRenovateSeesEveryPinnedToolAndEachManagerFindsAVersionInItsFiles(t *tes
 	}
 	files := strings.Fields(string(tracked))
 
-	found := map[string][][]int{}
+	digest, found := regexp.MustCompile(`[a-f0-9]{64}`), map[string][][]int{}
 	for _, manager := range config.CustomManagers {
 		unmatched := manager.MatchStrings
 		for _, pattern := range manager.ManagerFilePatterns {
@@ -55,7 +55,11 @@ func TestRenovateSeesEveryPinnedToolAndEachManagerFindsAVersionInItsFiles(t *tes
 				}
 				before := len(found[file])
 				for _, expression := range manager.MatchStrings {
-					matches := regexp.MustCompile(expression).FindAllIndex(content, -1)
+					compiled := regexp.MustCompile(expression)
+					if text := compiled.Find(content); digest.Match(text) && compiled.SubexpIndex("currentDigest") < 0 {
+						t.Errorf("Renovate would move %q in %s without its digest", text, file)
+					}
+					matches := compiled.FindAllIndex(content, -1)
 					if len(matches) == 0 {
 						continue
 					}
