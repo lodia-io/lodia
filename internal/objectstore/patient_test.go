@@ -13,13 +13,22 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectstore/storetest"
 )
 
-const given = "the store moved no byte for 200ms"
+const given = "the store moved no byte for 30s"
+
+func inMemory(t *testing.T) (*storetest.S3, *objectstore.Handle) {
+	t.Helper()
+	f := storetest.InMemory(t, bucket)
+	h := handle(t, f)
+	h.ConnectBy(f.Dial)
+	return f, h
+}
 
 func stands(t *testing.T, err error) {
 	t.Helper()
@@ -35,7 +44,6 @@ func stands(t *testing.T, err error) {
 }
 
 func TestACallThatMovesNoByteIsGivenUpAndNotSentAgain(t *testing.T) {
-	defer objectstore.SetPatience(200 * time.Millisecond)()
 	first := saved(objectstore.CauseFirst)
 	for _, c := range []struct {
 		operation string
@@ -75,21 +83,22 @@ func TestACallThatMovesNoByteIsGivenUpAndNotSentAgain(t *testing.T) {
 			name += fmt.Sprintf(" after %d bytes", c.fault.Bytes)
 		}
 		t.Run(name, func(t *testing.T) {
-			f := storetest.New(t, bucket)
-			h := handle(t, f)
-			c.fault.Hold = make(chan struct{})
-			f.Next(c.operation, c.fault)
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			if c.call == nil {
-				stands(t, h.Put(ctx, savedKey, bytes.NewReader(content(partSize))))
-			} else {
-				f.Write(stored, content(1<<10))
-				stands(t, c.call(ctx, h))
-			}
-			if got := asked(f, c.operation); got != 1 {
-				t.Errorf("the store was asked %d times for %s, want once", got, c.operation)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				f, h := inMemory(t)
+				c.fault.Hold = make(chan struct{})
+				f.Next(c.operation, c.fault)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+				defer cancel()
+				if c.call == nil {
+					stands(t, h.Put(ctx, savedKey, bytes.NewReader(content(partSize))))
+				} else {
+					f.Write(stored, content(1<<10))
+					stands(t, c.call(ctx, h))
+				}
+				if got := asked(f, c.operation); got != 1 {
+					t.Errorf("the store was asked %d times for %s, want once", got, c.operation)
+				}
+			})
 		})
 	}
 }
