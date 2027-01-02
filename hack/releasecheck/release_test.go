@@ -84,10 +84,19 @@ type workflow struct {
 		Strategy        struct {
 			Matrix struct {
 				Version []string `json:"version"`
+				Suites  []string `json:"suites"`
 			} `json:"matrix"`
 		} `json:"strategy"`
 		Steps []step `json:"steps"`
 	} `json:"jobs"`
+}
+
+func (w workflow) needs(job string) []string {
+	var names []string
+	for _, name := range w.Jobs[job].Needs.([]any) {
+		names = append(names, name.(string))
+	}
+	return names
 }
 
 func workflowFile(name string) string {

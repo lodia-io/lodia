@@ -14,9 +14,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # main requires verify and test by name, and GitHub takes a skipped check for a passed one.
+  # So each runs whatever became of its parts, and passes only when every part has passed.
   verify:
+    needs: [checks, race]
+    if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  test:
+    needs: [suites]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,8 +46,20 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # The first job that ends fills a key: docs has the default one, verify this one, and test shares a third with the e2e jobs.
-          cache-dependency-path: '**/go.mod'
+          cache: false
+      # Only main saves the Go caches of checks and race: one more of each pull request would put them out of the 10 GB that the repository holds.
+      # A pull request with another go.mod starts from them.
+      # Those of setup-go a pull request saves too: docs has one under go.mod, and the e2e jobs share one under go.sum.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: go
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-checks-${{ runner.os }}-${{ hashFiles('**/go.mod') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('go-checks-{0}-', runner.os) || '' }}
+      # The go command deletes from its cache what no command used for five days, and a restored file has the age of its save.
+      - run: mkdir -p ~/.cache/go-build && date +%s > ~/.cache/go-build/trim.txt
       # The cache brings the results of the tests too, and a run has to run them.
       - run: go clean -testcache
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -38,7 +72,9 @@ jobs:
         with:
           path: ~/.cache/golangci-lint
           key: golangci-lint-${{ runner.os }}-${{ hashFiles('**/go.mod') }}-${{ github.run_id }}
-          restore-keys: golangci-lint-${{ runner.os }}-${{ hashFiles('**/go.mod') }}-
+          restore-keys: |
+            golangci-lint-${{ runner.os }}-${{ hashFiles('**/go.mod') }}-
+            golangci-lint-${{ runner.os }}-
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.1
@@ -75,11 +111,19 @@ jobs:
         with:
           path: work/kube-scheduler
           key: ${{ steps.kube-scheduler.outputs.cache-primary-key }}
-      - run: make verify VERIFY_SKIP='chart verify-release test-suites'
+      - run: make verify VERIFY_SKIP='chart verify-release test-suites test-race restore-keys'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.cache-primary-key }}
 
-  test:
+  # A machine of its own, since the tests of health measure a pass.
+  race:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,23 +131,55 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: go
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-${{ runner.os }}-${{ hashFiles('**/go.mod') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('go-race-{0}-', runner.os) || '' }}
+      - run: mkdir -p ~/.cache/go-build && date +%s > ~/.cache/go-build/trim.txt
+      - run: go clean -testcache
+      - run: make test-race restore-keys
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.cache-primary-key }}
+
+  suites:
+    strategy:
+      fail-fast: false
+      matrix:
+        suites: [pki-workloads, datastore-tenant, others]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The cache of checks has what the tests are built from, and the one under go.sum is left to the e2e jobs, which build kind and ko too.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-checks-${{ runner.os }}-${{ hashFiles('**/go.mod') }}
+          restore-keys: go-checks-${{ runner.os }}-
+      - run: mkdir -p ~/.cache/go-build && date +%s > ~/.cache/go-build/trim.txt
       - run: go clean -testcache
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.1
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: kube-scheduler
-        with:
-          path: work/kube-scheduler
-          key: kube-scheduler-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/schedulerbinary/main.go', 'test/schedulerconfig/*/go.mod', 'test/schedulerconfig/*/go.sum') }}
-      - run: make kube-scheduler
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.kube-scheduler.outputs.cache-hit != 'true'
-        with:
-          path: work/kube-scheduler
-          key: ${{ steps.kube-scheduler.outputs.cache-primary-key }}
-      - run: make test-suites
+      - run: make test-suites SUITES=${{ matrix.suites }} SUITES_TIMEOUT=15m
 
   docs:
     runs-on: ubuntu-24.04
@@ -301,7 +377,7 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    needs: [verify, test, docs, e2e, e2e-ha, e2e-restore, e2e-snapshots, e2e-gateway, e2e-loadbalancer, e2e-upgrade, e2e-maintenance]
+    needs: [verify, test, checks, race, suites, docs, e2e, e2e-ha, e2e-restore, e2e-snapshots, e2e-gateway, e2e-loadbalancer, e2e-upgrade, e2e-maintenance]
     if: github.event_name == 'push' && github.repository == 'lodia-io/lodia'
     runs-on: ubuntu-24.04
     timeout-minutes: 30

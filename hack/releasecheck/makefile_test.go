@@ -241,7 +241,7 @@ func TestTheMakefileVerifiesTheImagesAndTheChartOfTheRelease(t *testing.T) {
 }
 
 func TestNoSuiteRunsWhereItsKubernetesCannotBeFetched(t *testing.T) {
-	for _, target := range []string{"test-suites", "test-rest", "fleet", "restore-keys"} {
+	for _, target := range []string{"test-suites", "test-race", "test-rest", "fleet", "restore-keys"} {
 		t.Run(target, func(t *testing.T) {
 			box := newToolbox(t, map[string]string{"go": goWithoutEnvtest})
 			env, fleet := []string{"KUBEBUILDER_ASSETS=the caller's"}, "FLEET_DIR="+box.dir
