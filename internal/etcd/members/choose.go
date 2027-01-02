@@ -375,7 +375,7 @@ func unanswered(r *reading, m memory, now time.Time) []step {
 	lived := r.records.Formed != nil || r.records.Born != nil
 	only := r.only()
 	switch {
-	case !lived && start == nil && r.birth != nil:
+	case !lived && start == nil && r.begins():
 		records := r.records
 		records.Seeding = &etcd.Seeding{From: r.birth.From, Member: r.podName(0), Words: []string{r.fresh}}
 		return []step{{do: writeRecords, records: records, replicas: r.replicas()}}
@@ -402,7 +402,7 @@ func unanswered(r *reading, m memory, now time.Time) []step {
 		}
 	}
 	left := r.which(func(i int) bool { return i >= r.replicas() && r.claimStays(i) })
-	if r.records.Formed == nil && r.birth == nil && len(left) > 0 && lasts(m.unanswered, silence, now) {
+	if r.records.Formed == nil && !r.begins() && len(left) > 0 && lasts(m.unanswered, silence, now) {
 		return []step{{do: writeRecords, records: r.records, replicas: left[len(left)-1] + 1}}
 	}
 	return nil

@@ -435,15 +435,7 @@ func TestAGrowthAfterAShrinkWaitsUntilTheClaimsOfTheFormerMembersAreGone(t *test
 	if waits := n.waits(); waits != "Pod dev-etcd-1 joins the etcd cluster once PersistentVolumeClaim data-dev-etcd-1 of a former member is gone" {
 		t.Errorf("it waits for %q", waits)
 	}
-	n.reads = func(obj runtime.Object) error {
-		if _, claim := obj.(*corev1.PersistentVolumeClaim); claim {
-			return apierrors.NewServiceUnavailable("the API server is overloaded")
-		}
-		return nil
-	}
-	n.fails = apierrors.IsServiceUnavailable
-	stays(1)
-	n.reads, n.fails = nil, nil
+	n.whileNoClaimCanBeRead(func() { stays(1) })
 	n.restart()
 	letsIt[0]()
 	n.until("the second has a pod", func() bool { return *n.set().Spec.Replicas == 2 })
@@ -455,19 +447,40 @@ func TestAGrowthAfterAShrinkWaitsUntilTheClaimsOfTheFormerMembersAreGone(t *test
 	}
 }
 
+func (n *tenant) whileNoClaimCanBeRead(do func()) {
+	n.reads = func(obj runtime.Object) error {
+		if _, claim := obj.(*corev1.PersistentVolumeClaim); claim {
+			return apierrors.NewServiceUnavailable("the API server is overloaded")
+		}
+		return nil
+	}
+	n.fails = apierrors.IsServiceUnavailable
+	do()
+	n.reads, n.fails = nil, nil
+}
+
 func (n *tenant) losesTheStatefulSet() {
+	n.t.Helper()
+	var claims []corev1.PersistentVolumeClaim
+	for i := range etcd.MostMembers {
+		if claim := n.claimOf(i); claim.Name != "" {
+			claims = append(claims, *claim)
+		}
+	}
+	n.losesTheStatefulSetToARenderThatSaw(claims)
+}
+
+func (n *tenant) losesTheStatefulSetToARenderThatSaw(claims []corev1.PersistentVolumeClaim) {
 	n.t.Helper()
 	if err := env.Client.Delete(n.t.Context(), n.set()); err != nil {
 		n.t.Fatal(err)
 	}
-	n.in.Claims = nil
-	for i := range etcd.MostMembers {
-		n.in.Claims = append(n.in.Claims, *n.claimOf(i))
-	}
-	n.born, n.formed = "", ""
+	n.in.Claims, n.born, n.formed = claims, "", ""
 	n.build()
 	for i := range etcd.MostMembers {
-		n.drains(i)
+		if n.podOf(i).Name != "" {
+			n.drains(i)
+		}
 	}
 	n.untilGone()
 }
@@ -497,6 +510,51 @@ func TestAStatefulSetMadeAnewOverThreeVotersBringsThemBackAfterAMinute(t *testin
 	}
 	if err := w.lostBy(2); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestALateStatefulSetWithABirthBeginsNoClusterBesideTheDataOfTheOneBefore(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		members int
+		before  func(*testing.T) *tenant
+		lost    func(*tenant)
+	}{
+		"of one, whose claim has no mark in the cache": {1, func(t *testing.T) *tenant {
+			n := newTenant(t)
+			n.bears()
+			return n
+		}, func(n *tenant) {
+			claim := n.claim()
+			claim.Annotations = nil
+			n.members.Client, n.shutOut = &stale{Client: n.members.Client, shows: claim}, true
+		}},
+		"of three, of which the first has lost its claim": {3, newTenantOfThree, (*tenant).marksTheClaim},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := c.before(t)
+			cluster := n.records().Formed.Cluster
+			c.lost(n)
+			n.losesTheStatefulSetToARenderThatSaw(nil)
+			vote := func() bool {
+				if start := n.records().Seeding; start != nil {
+					t.Fatalf("beside the data of the cluster %s a start is on record: %+v", cluster, start)
+				}
+				return n.vote(c.members)
+			}
+			passes := func() { n.passes(2); vote() }
+			n.whileNoClaimCanBeRead(passes)
+			passes()
+			n.shutOut = false
+			n.restart()
+			n.passes(1)
+			n.after(time.Minute)
+			n.until("they vote", vote)
+			if formed := n.records().Formed; formed.Cluster != cluster || formed.From != etcd.FromFound {
+				t.Errorf("the record says %+v, want the cluster %s as found", formed, cluster)
+			}
+		})
 	}
 }
 

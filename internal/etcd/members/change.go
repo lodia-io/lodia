@@ -63,6 +63,11 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 	switch s.do {
 	case wait:
 	case writeRecords:
+		if read.records.Seeding == nil && s.records.Seeding != nil {
+			if begins, err := r.stillBegins(ctx, read); err != nil || !begins {
+				return nil, err
+			}
+		}
 		log.Info("the record of the etcd cluster changes", "formed", s.records.Formed, "seeding", s.records.Seeding, "replicas", s.replicas)
 		return nil, r.keep(ctx, read, s.records, s.replicas, m, now)
 	case join:
@@ -178,6 +183,19 @@ func (r *Reconciler) readLive(ctx context.Context, read *reading, members ...int
 		}
 	}
 	return &live, nil
+}
+
+// stillBegins asks the API server for each claim, since a start stays on record, and the cache may lack a claim or its mark.
+func (r *Reconciler) stillBegins(ctx context.Context, read *reading) (bool, error) {
+	live := *read
+	for i := range live.members {
+		claim := &corev1.PersistentVolumeClaim{}
+		if err := client.IgnoreNotFound(r.Reader.Get(ctx, client.ObjectKey{Namespace: read.cp.Namespace, Name: read.claimName(i)}, claim)); err != nil {
+			return false, err
+		}
+		live.members[i].claim = claim
+	}
+	return live.begins(), nil
 }
 
 // stillStarts asks the API server, since by an older copy of the start the pod would begin the cluster of a word that is no longer the newest.

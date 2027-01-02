@@ -322,8 +322,8 @@ func (n *tenant) holds() {
 	if formed != "" && born == "" {
 		n.t.Fatalf("the cluster %s is on record and no first one", formed)
 	}
-	if formed != "" && n.formed == "" && !n.marked(0) {
-		n.t.Fatalf("the cluster %s is on record before the claim of its first voter says that it has held data", formed)
+	if formed != "" && n.formed == "" && !slices.ContainsFunc([]int{0, 1, 2}, n.marked) {
+		n.t.Fatalf("the cluster %s is on record before a claim says that it has held data", formed)
 	}
 	if n.born != "" && born != n.born || n.formed != "" && formed != n.formed {
 		n.t.Fatalf("the record of %s, first %s, became %s, first %s", n.formed, n.born, formed, born)
@@ -536,8 +536,10 @@ func TestABirthPutsTheClusterThatEtcdReportsOnRecord(t *testing.T) {
 	if len(pod) != 3 {
 		t.Errorf("the pod was patched %d times, want the word, go and its removal", len(pod))
 	}
-	if live := asked.Take(); !slices.Equal(live, []string{"get StatefulSet dev-etcd"}) {
-		t.Errorf("the birth reads %q past the cache, want the StatefulSet once", live)
+	if live := asked.Take(); !slices.Equal(live, []string{
+		"get PersistentVolumeClaim data-dev-etcd-0", "get PersistentVolumeClaim data-dev-etcd-1", "get PersistentVolumeClaim data-dev-etcd-2", "get StatefulSet dev-etcd",
+	}) {
+		t.Errorf("the birth reads %q past the cache, want each claim and the StatefulSet once", live)
 	}
 }
 

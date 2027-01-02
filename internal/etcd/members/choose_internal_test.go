@@ -327,6 +327,9 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 
 		{"a member that joins carries a word of a start while nobody answers", three(joining(2), silent(0), silent(1), carries(2, etcdpage.Word{ID: word1})), memory{}, off(2), none},
 		{"claims lie beyond the last pod of a StatefulSet that was made anew", three(noRecord, silent(0), silent(1), silent(2), replicas(1), noPod(1), noPod(2)), since(time.Minute), step{do: writeRecords, replicas: 3}, none},
+		{"member 0 is empty beside claims that have held data, and the StatefulSet has a birth", three(noRecord, unmarked(0), stopped(0, etcdpage.StateNoData), silent(1), silent(2), replicas(1), noPod(1), noPod(2), func(r *reading) {
+			r.birth = &etcd.Birth{From: etcdpage.FromEmpty}
+		}), since(time.Minute), step{do: writeRecords, replicas: 3}, none},
 		{"claims lie beyond the last pod, and the record was taken off", three(silent(0), silent(1), silent(2), replicas(1), noPod(1), noPod(2), func(r *reading) { r.records.Formed = nil }), since(time.Minute), step{do: writeRecords, records: etcd.Records{Born: new(other)}, replicas: 3}, none},
 	}
 	for _, made := range []struct {
@@ -592,6 +595,7 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a formed tenant whose volume shows nothing", one(formed, shows(etcdpage.StateNoData, "")), time.Hour},
 		{"a tenant that was born and whose volume shows nothing", one(born, shows(etcdpage.StateNoData, "")), time.Hour},
 		{"a StatefulSet without a birth", one(noBirth, shows(etcdpage.StateNoData, "")), time.Hour},
+		{"a StatefulSet with a birth beside a claim that has held data", one(marked(0), shows(etcdpage.StateNoData, "")), time.Hour},
 		{"a word while another cluster than the one on record answers", one(formed, answers(makes(word1)), carried), time.Hour},
 		{"a start beside a cluster on record", one(formed, start("", word1), shows(etcdpage.StateNoData, "")), 0},
 

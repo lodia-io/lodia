@@ -308,6 +308,10 @@ func (r *reading) claimStays(i int) bool {
 	return r.members[i].claim != nil && !r.claimEnds(i)
 }
 
+// begins says that the StatefulSet may begin an empty cluster.
+// Its create can land late, beside the claims of another that stood meanwhile and was lost.
+func (r *reading) begins() bool { return r.birth != nil && len(r.which(r.heldData)) == 0 }
+
 func (r *reading) heldData(i int) bool {
 	claim := r.members[i].claim
 	return claim != nil && claim.Annotations[lodiav1alpha1.EtcdDataAnnotation] == holdsData
