@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package etcdtest stands in for the StatefulSet controller and the kubelet of a tenant's etcd, for test files alone.
-// It runs lodia-etcd and etcd's release binary by the command of the pod, on directories that stand for the pod's volumes.
+// StandIn runs lodia-etcd and etcd's release binary by the command of the pod, on directories that stand for the pod's volumes.
+// Serve runs nothing, and writes what those two and the members' controller leave of an etcd.
 package etcdtest
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -42,6 +44,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/testetcd"
 )
 
@@ -198,9 +201,9 @@ func (s *StandIn) Pass(ctx context.Context, key types.NamespacedName) error {
 	if err != nil {
 		return err
 	}
-	status := appsv1.StatefulSetStatus{ObservedGeneration: set.Generation, CurrentRevision: revision, UpdateRevision: revision, CollisionCount: set.Status.CollisionCount}
+	var pods []*corev1.Pod
 	for i := range int(ptr.Deref(set.Spec.Replicas, 1)) {
-		stands, err := s.stands(ctx, set, revision, i)
+		stands, err := standing(ctx, s.c, set, revision, i, node)
 		if err != nil {
 			return err
 		}
@@ -210,30 +213,49 @@ func (s *StandIn) Pass(ctx context.Context, key types.NamespacedName) error {
 		if err := s.run(ctx, stands); err != nil {
 			return err
 		}
+		pods = append(pods, stands)
+	}
+	before := set.DeepCopy()
+	set.Status = counted(set, revision, pods)
+	return report(ctx, s.c, set, before)
+}
+
+// counted is the status of a StatefulSet whose newest revision is this one and that has these pods
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/statefulset/stateful_set_control.go#L374-L403).
+// Until each of them is of it and ready, the current revision stays the one before
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/statefulset/stateful_set_utils.go#L645-L651).
+func counted(set *appsv1.StatefulSet, revision string, pods []*corev1.Pod) appsv1.StatefulSetStatus {
+	status := appsv1.StatefulSetStatus{
+		ObservedGeneration: set.Generation, CurrentRevision: cmp.Or(set.Status.CurrentRevision, revision), UpdateRevision: revision,
+		CollisionCount: set.Status.CollisionCount,
+	}
+	for _, pod := range pods {
 		status.Replicas++
-		if stands.Labels[appsv1.ControllerRevisionHashLabelKey] == revision {
-			status.UpdatedReplicas++
-			status.CurrentReplicas++
-		}
-		if slices.ContainsFunc(stands.Status.Conditions, func(c corev1.PodCondition) bool {
-			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-		}) {
+		if podstatus.Ready(pod) {
 			status.ReadyReplicas++
 			status.AvailableReplicas++
 		}
+		runs := pod.Labels[appsv1.ControllerRevisionHashLabelKey]
+		if runs == status.CurrentRevision {
+			status.CurrentReplicas++
+		}
+		if runs == revision {
+			status.UpdatedReplicas++
+		}
 	}
-	before := set.DeepCopy()
-	set.Status = status
-	return s.report(ctx, set, before)
+	if wanted := ptr.Deref(set.Spec.Replicas, 1); status.UpdatedReplicas == wanted && status.ReadyReplicas == wanted && status.Replicas == wanted {
+		status.CurrentRevision, status.CurrentReplicas = revision, wanted
+	}
+	return status
 }
 
 // report sends nothing where the object's status stays.
-func (s *StandIn) report(ctx context.Context, obj, before client.Object) error {
+func report(ctx context.Context, c client.Client, obj, before client.Object) error {
 	patch := client.MergeFrom(before)
 	if data, err := patch.Data(obj); err != nil || string(data) == "{}" {
 		return err
 	}
-	return client.IgnoreNotFound(s.c.Status().Patch(ctx, obj, patch))
+	return client.IgnoreNotFound(c.Status().Patch(ctx, obj, patch))
 }
 
 func revisionOf(set *appsv1.StatefulSet) (string, error) {
@@ -246,12 +268,15 @@ func revisionOf(set *appsv1.StatefulSet) (string, error) {
 	return fmt.Sprintf("%s-%08x", set.Name, sum.Sum32()), nil
 }
 
-// stands is the pod of an ordinal, made with its claims where there is none, and nil while one of these is being deleted
+// node is the name of the one that takes each pod, so that only a forced deletion or a terminal phase ends the pod.
+const node = "node-1"
+
+// standing is the pod of an ordinal, made with its claims where there is none, and nil while one of these is being deleted
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/statefulset/stateful_pod_control.go#L381-L405).
-func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision string, ordinal int) (*corev1.Pod, error) {
+func standing(ctx context.Context, c client.Client, set *appsv1.StatefulSet, revision string, ordinal int, on string) (*corev1.Pod, error) {
 	name := set.Name + "-" + strconv.Itoa(ordinal)
 	found := &corev1.Pod{}
-	if err := s.c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: name}, found); err == nil || !apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: name}, found); err == nil || !apierrors.IsNotFound(err) {
 		return found, err
 	}
 	made := &corev1.Pod{ObjectMeta: *set.Spec.Template.ObjectMeta.DeepCopy(), Spec: *set.Spec.Template.Spec.DeepCopy()}
@@ -260,13 +285,14 @@ func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision 
 	made.Labels = maps.Clone(made.Labels)
 	made.Labels[appsv1.ControllerRevisionHashLabelKey] = revision
 	made.Labels[appsv1.StatefulSetPodNameLabel] = name
-	made.Spec.Hostname, made.Spec.Subdomain, made.Spec.NodeName = name, set.Spec.ServiceName, "node-1"
+	made.Labels[appsv1.PodIndexLabel] = strconv.Itoa(ordinal)
+	made.Spec.Hostname, made.Spec.Subdomain, made.Spec.NodeName = name, set.Spec.ServiceName, on
 	for _, template := range set.Spec.VolumeClaimTemplates {
 		claim, stored := template.DeepCopy(), &corev1.PersistentVolumeClaim{}
 		claim.Name, claim.Namespace = template.Name+"-"+name, set.Namespace
-		switch err := s.c.Get(ctx, client.ObjectKeyFromObject(claim), stored); {
+		switch err := c.Get(ctx, client.ObjectKeyFromObject(claim), stored); {
 		case apierrors.IsNotFound(err):
-			if err := s.c.Create(ctx, claim); err != nil {
+			if err := c.Create(ctx, claim); err != nil {
 				return nil, err
 			}
 		case err != nil:
@@ -278,7 +304,7 @@ func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision 
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name},
 		}})
 	}
-	return made, s.c.Create(ctx, made)
+	return made, c.Create(ctx, made)
 }
 
 // run is the kubelet's pass over one pod.
@@ -501,24 +527,32 @@ func (s *StandIn) tell(ctx context.Context, stands *corev1.Pod, p *pod, containe
 	if p.last != nil {
 		status.LastTerminationState.Terminated = p.last
 	}
-	phase := corev1.PodRunning
 	if waits {
-		phase = corev1.PodPending
 		status.State.Waiting = &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: fmt.Sprintf("Back-off pulling image %q", container.Image)}
 	} else {
 		status.State.Running = &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(p.runs.started).Rfc3339Copy()}
 		status.Started = new(true)
 		status.Ready = ready(ctx, "http://127.0.0.1:"+p.runs.ports[strconv.Itoa(etcdpage.PortHelper)]+container.ReadinessProbe.HTTPGet.Path)
 	}
-	is := corev1.ConditionFalse
-	if status.Ready {
-		is = corev1.ConditionTrue
-	}
 	before := stands.DeepCopy()
-	stands.Status.Phase, stands.Status.PodIP, stands.Status.PodIPs = phase, p.ip, []corev1.PodIP{{IP: p.ip}}
-	stands.Status.ContainerStatuses = []corev1.ContainerStatus{status}
-	stands.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}, {Type: corev1.PodReady, Status: is}}
-	return s.report(ctx, stands, before)
+	saysOf(stands, p.ip, status)
+	return report(ctx, s.c, stands, before)
+}
+
+// saysOf is what the kubelet says of a pod on its node, by the container of etcd alone.
+// The pod waits only until that container has run once
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/kubelet_pods.go#L1713-L1951).
+func saysOf(pod *corev1.Pod, ip string, container corev1.ContainerStatus) {
+	phase, ready := corev1.PodRunning, corev1.ConditionFalse
+	if container.State.Waiting != nil && container.LastTerminationState.Terminated == nil {
+		phase = corev1.PodPending
+	}
+	if container.Ready {
+		ready = corev1.ConditionTrue
+	}
+	pod.Status.Phase, pod.Status.PodIP, pod.Status.PodIPs = phase, ip, []corev1.PodIP{{IP: ip}}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{container}
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue}, {Type: corev1.PodReady, Status: ready}}
 }
 
 func ready(ctx context.Context, url string) bool {

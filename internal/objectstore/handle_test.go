@@ -13,7 +13,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -184,6 +183,61 @@ func TestAReaderThatFailsLeavesNothing(t *testing.T) {
 			nothingLeft(t, f)
 			if asked(f, "CompleteMultipartUpload") > 0 {
 				t.Error("the upload was completed after its reader failed")
+			}
+		})
+	}
+}
+
+type closer struct {
+	io.Reader
+	closed chan struct{}
+}
+
+func (c *closer) Close() error {
+	close(c.closed)
+	return nil
+}
+
+func TestAReaderIsClosedAsSoonAsItIsReadNoMore(t *testing.T) {
+	refuse := storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}
+	for _, c := range []struct {
+		name   string
+		size   int
+		faults map[string]storetest.Fault
+		before string
+	}{
+		{"before its last part is sent", 100, nil, "UploadPart"},
+		{"before the upload that failed is ended", partSize + 1, map[string]storetest.Fault{"UploadPart": refuse}, "AbortMultipartUpload"},
+		{"where no upload began", partSize + 1, map[string]storetest.Fault{"CreateMultipartUpload": refuse}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := storetest.New(t, bucket)
+			h := handle(t, f)
+			for operation, fault := range c.faults {
+				f.Next(operation, fault)
+			}
+			r := &closer{Reader: bytes.NewReader(content(c.size)), closed: make(chan struct{})}
+			hold, ended := make(chan struct{}), make(chan error, 1)
+			if c.before != "" {
+				f.Next(c.before, storetest.Fault{Hold: hold})
+			}
+			go func() { ended <- h.Put(t.Context(), savedKey, r) }()
+			if c.before != "" {
+				f.Await(t, c.before, 1)
+				select {
+				case <-r.closed:
+				default:
+					t.Errorf("the reader is open as the store is asked for %s", c.before)
+				}
+			}
+			close(hold)
+			if err := <-ended; (err == nil) != (c.faults == nil) {
+				t.Errorf("the put ended with %v", err)
+			}
+			select {
+			case <-r.closed:
+			default:
+				t.Error("the put left its reader open")
 			}
 		})
 	}
@@ -662,9 +716,9 @@ func TestAHandleKeepsTheCredentialsThatItWasMadeWith(t *testing.T) {
 	}
 }
 
-func overTLS(t *testing.T, f *storetest.S3, h2 bool) (objectstore.Location, objectstore.Credentials, *x509.CertPool) {
+func overTLS(t *testing.T, f *storetest.S3, h2 bool, pipes *storetest.Pipes) (objectstore.Location, objectstore.Credentials, *x509.CertPool) {
 	t.Helper()
-	server := httptest.NewUnstartedServer(f)
+	server := storetest.Unstarted(f, pipes)
 	server.EnableHTTP2 = h2
 	server.Config.ConnContext = f.Config.ConnContext
 	server.StartTLS()
@@ -684,7 +738,7 @@ func TestAPartCarriesAChecksumOnlyWhereTheSecretAsksForOne(t *testing.T) {
 				f := storetest.New(t, bucket)
 				l, c := location(f, ownPrefix), secret("")
 				if tls {
-					l, c, _ = overTLS(t, f, false)
+					l, c, _ = overTLS(t, f, false, nil)
 				}
 				if asks != "" {
 					c["requestChecksumCalculation"] = []byte(asks)

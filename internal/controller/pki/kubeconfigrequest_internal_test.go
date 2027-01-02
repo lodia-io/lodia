@@ -70,7 +70,7 @@ func TestTheLargestRequestKubeconfigFitsItsStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := longest(func() (*x509.Certificate, error) { return signer.Certify(signer.Cert, signer.Cert.NotAfter) })
+	link := longest(func() (*x509.Certificate, error) { return signer.Certify(signer.Cert) })
 	modulus, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 11022))
 	if err != nil {
 		t.Fatal(err)

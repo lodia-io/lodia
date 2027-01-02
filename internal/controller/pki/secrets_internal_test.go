@@ -113,7 +113,7 @@ func TestASecretThatGetsAnotherCertificateOrKeyIsALineAndTheRecordOfARotationInI
 			}
 			var lines []string
 			ctx := logf.IntoContext(t.Context(), funcr.New(func(_, args string) { lines = append(lines, args) }, funcr.Options{}))
-			r.applySecret(ctx, tn, s.Name, c.typ, c.content, nil, nil, false)
+			r.applySecret(ctx, tn, s.Name, c.typ, c.content, nil)
 			if tn.writeErr != nil {
 				t.Fatal(tn.writeErr)
 			}
@@ -128,7 +128,7 @@ func TestAWriteNamesTheVersionThatTheRunsOwnLastWriteLeft(t *testing.T) {
 	r := &Part{Client: fake.NewClientBuilder().Build()}
 	tn := newTenant(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "cp-uid"}}, issuedAt)
 	for _, value := range []string{"created", "patched", "patched again"} {
-		r.applySecret(t.Context(), tn, "dev-a", corev1.SecretTypeOpaque, map[string][]byte{"key": []byte(value)}, nil, nil, false)
+		r.applySecret(t.Context(), tn, "dev-a", corev1.SecretTypeOpaque, map[string][]byte{"key": []byte(value)}, nil)
 		if tn.writeErr != nil {
 			t.Fatal(tn.writeErr)
 		}
@@ -176,7 +176,6 @@ func TestTheGenerationThatAnEtcdMayTakeIsTheNewestWhateverTheOrder(t *testing.T)
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "ns", UID: "cp-uid"}}
 	cp.APIVersion, cp.Kind = lodiav1alpha1.GroupVersion.String(), "ControlPlane"
 	mine := []metav1.OwnerReference{{APIVersion: cp.APIVersion, Kind: cp.Kind, Name: cp.Name, UID: cp.UID, Controller: new(true)}}
-	other := []metav1.OwnerReference{{APIVersion: cp.APIVersion, Kind: cp.Kind, Name: cp.Name, UID: "other-uid", Controller: new(true)}}
 	now := metav1.NewTime(time.Now())
 	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}
 	for _, c := range []struct {
@@ -185,14 +184,12 @@ func TestTheGenerationThatAnEtcdMayTakeIsTheNewestWhateverTheOrder(t *testing.T)
 		want   int
 	}{
 		{"whole", metav1.ObjectMeta{Labels: labels, OwnerReferences: mine}, 12},
-		{"without its label", metav1.ObjectMeta{OwnerReferences: mine}, 11},
 		{"being deleted", metav1.ObjectMeta{Labels: labels, OwnerReferences: mine, DeletionTimestamp: &now}, 11},
-		{"another owner's", metav1.ObjectMeta{Labels: labels, OwnerReferences: other}, 11},
-		{"nobody's", metav1.ObjectMeta{Labels: labels}, 11},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newTenant(cp, now.Time)
 			for _, g := range []int{2, 9, 11, 12} {
+				tn.generations[g] = true
 				for _, role := range contract.EtcdCertificateRoles() {
 					s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Labels: labels, OwnerReferences: mine}}
 					if g == 12 {
@@ -225,8 +222,8 @@ func TestNoPodCanStartOnASecretThatIsMissingOrEmptyOrLacksWhatItNeeds(t *testing
 		"":                          func(*tenant) {},
 		"dev-front-proxy-client":    func(tn *tenant) { delete(tn.existing, "dev-front-proxy-client") },
 		"dev-kubelet-signer":        func(tn *tenant) { tn.existing["dev-kubelet-signer"].Data[lodiav1alpha1.TLSCertKey] = []byte{} },
-		"dev-sa-keys":               func(tn *tenant) { tn.unreadable = []string{"dev-sa-keys"} },
-		"dev-encryption-config":     func(tn *tenant) { tn.lackedKey = "key1" },
+		"dev-sa-keys":               func(tn *tenant) { tn.lost[lodiav1alpha1.RotationCredentialServiceAccountKey] = "lost" },
+		"dev-encryption-config":     func(tn *tenant) { tn.lost[lodiav1alpha1.RotationCredentialEncryptionKey] = "it lacks a key" },
 		"dev-apiserver-etcd-client": func(tn *tenant) { tn.etcdPairAwaited = true },
 	} {
 		tn := whole()

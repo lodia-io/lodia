@@ -26,12 +26,11 @@ type Images struct {
 	KonnectivityAgent  string
 }
 
-// CoreDNS is kubeadm's pin for each minor (kubernetes/kubernetes cmd/kubeadm/app/constants/constants.go at v1.35.0, v1.36.0, v1.37.1 and v1.38.0).
+// CoreDNS is kubeadm's pin for each minor (kubernetes/kubernetes cmd/kubeadm/app/constants/constants.go at v1.36.0, v1.37.1 and v1.38.0).
 // Konnectivity 0.NN serves Kubernetes 1.NN (apiserver-network-proxy README).
 // @todo: 1.38 runs 0.37, as Kubernetes' own manifests at v1.38.0 do, until there is a 0.38 (todo.md).
 // The newest patch is in https://dl.k8s.io/release/stable-<minor>.txt, and the End of Life in https://kubernetes.io/releases/.
 var minors = map[string]struct{ coreDNS, konnectivity, latest, endOfSupport string }{
-	"1.35": {"v1.13.1", "v0.35.0", "v1.35.12", "2027-02-28"},
 	"1.36": {"v1.14.2", "v0.36.0", "v1.36.8", "2027-06-28"},
 	"1.37": {"v1.14.6", "v0.37.3", "v1.37.4", "2027-10-28"},
 	"1.38": {"v1.15.0", "v0.37.3", "v1.38.0", "2028-02-28"},
@@ -49,7 +48,7 @@ var EtcdArchives = map[string]string{
 	"etcd-v3.5.27-linux-arm64.tar.gz": "1277309f540c5a0329c428f95455c9f76d24f768c8d28fd2753e891c379053fa",
 }
 
-// EngineEtcdVersion is the etcd that the tests of lodia-etcd, of internal/etcdpage and under internal/etcd run.
+// EngineEtcdVersion is the etcd that the tests of lodia-etcd, of internal/etcdpage and under internal/etcd run, and some of lodia-exec.
 // lodia-etcd reads that etcd's log with the packages of its server, which go.mod has at the same version.
 const EngineEtcdVersion = "v3.7.5"
 
@@ -104,24 +103,14 @@ func withTag(image, tag string) string {
 	return name + ":" + tag
 }
 
-var konnectivityReload, clientReread = version.MustParseSemantic("v0.37.3"), version.MustParseSemantic("v1.36.0")
+var konnectivityReload = version.MustParseSemantic("v0.37.3")
 
 // KonnectivityReloads says that this konnectivity-server has --enable-tls-certificate-reload
 // (https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.3/cmd/server/app/options/options.go#L179).
 // An earlier one refuses to start with it.
 func (i Images) KonnectivityReloads() bool {
-	return tagAtLeast(i.KonnectivityServer, konnectivityReload)
-}
-
-// SchedulerRereadsCA says that this kube-scheduler, a client of the API server, reads its kubeconfig's CA file again while it runs
-// (https://github.com/kubernetes/client-go/blob/v0.36.0/features/known_features.go#L115).
-func (i Images) SchedulerRereadsCA() bool {
-	return tagAtLeast(i.Scheduler, clientReread)
-}
-
-func tagAtLeast(image string, least *version.Version) bool {
-	v, err := version.ParseSemantic(image[strings.LastIndex(image, ":")+1:])
-	return err == nil && v.AtLeast(least)
+	v, err := version.ParseSemantic(i.KonnectivityServer[strings.LastIndex(i.KonnectivityServer, ":")+1:])
+	return err == nil && v.AtLeast(konnectivityReload)
 }
 
 func Minor(version string) (string, bool) {

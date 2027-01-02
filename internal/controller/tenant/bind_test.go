@@ -237,7 +237,7 @@ func TestTheBindThroughTheBootstrapAppliesAsLodiaTenantForcingAndClosesItsConnec
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, err := before.Certify(ca.Cert, ca.Cert.NotAfter)
+	link, err := before.Certify(ca.Cert)
 	if err != nil {
 		t.Fatal(err)
 	}

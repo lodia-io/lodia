@@ -56,7 +56,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
   A refused write of a file or of the Deployment does not stop it, nor does a lost key: only its annotation goes out.
 - Both repairs wait while the tenant is paused, and for a deleted `Etcd` to serve again.
   They also wait while a Secret or a file of the pods is missing or unusable, a file's write is unanswered, or a file or the Deployment is another owner's.
-- A renewal restarts etcd outside the window, and the API server where konnectivity is older than v0.37.3, [about every eight months](../guides/rotate-credentials.md).
+- A renewal restarts etcd outside the window, and the API server where konnectivity is older than v0.37.3, [about every eight months](../guides/upgrade-kubernetes.md#maintenance-windows).
 
 ## Code
 

@@ -119,10 +119,6 @@ func restartsFor(images versions.Images) map[string][]lodiav1alpha1.Secret {
 	if !images.KonnectivityReloads() {
 		out[apiServer] = append(out[apiServer], lodiav1alpha1.KonnectivityServerSecret)
 	}
-	// @todo: goes with Kubernetes 1.35 (todo.md).
-	if !images.SchedulerRereadsCA() {
-		out[scheduler] = []lodiav1alpha1.Secret{lodiav1alpha1.APIServerServingSecret}
-	}
 	return out
 }
 
@@ -657,9 +653,8 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"requestheader-client-ca-file": lodiav1alpha1.FrontProxyCASecret,
 	})
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		// The last number bounds what each socket of kube-apiserver keeps of what a client does not read
-		// (https://github.com/torvalds/linux/blob/v6.17/net/ipv4/tcp_input.c#L440-L470).
-		// Without a Gateway it would slow a distant client, which dials the pod itself.
+		// The last number is the most that a connection keeps in the memory of kube-apiserver for a client that does not read (docs/decisions/a-session-of-the-tunnel-is-bounded.md).
+		// Without a Gateway a distant client dials the pod itself, and this would slow it.
 		d.Spec.Template.Spec.SecurityContext.Sysctls = []corev1.Sysctl{{Name: "net.ipv4.tcp_wmem", Value: "4096 16384 524288"}}
 	}
 	return d
@@ -861,7 +856,7 @@ func (r rendering) waitingFirst(pod corev1.PodSpec, wait ...string) corev1.PodSp
 }
 
 // small is for an init container of lodia-exec.
-// What install writes stays in its memory until the disk has it, beside the program that it reads: 25 MiB each.
+// What install writes stays in its memory until the disk has it, beside the program that it reads, so the limit holds the program twice.
 func small() corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},

@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	serviceAccountKeyLost = "put the newest copy of dev-sa-keys back, or have a CredentialRotation of the ServiceAccount key with ifLost Replace, which refuses every token of the old one at once" + seeRunbook
+	serviceAccountKeyLost = "Secret dev-sa-keys is lost or cannot be read: put its newest copy back, or have a CredentialRotation of ServiceAccountKey with ifLost Replace, which refuses every token of the old one at once" + seeRunbook
 	apiServersRestart     = "; the rotation ends once every API server has restarted; if that takes long, the conditions of ControlPlane dev say why"
 	podsRefused           = ", and pods are refused until their kubelets renew their tokens or are restarted"
 	keyCompleted          = "no API server accepts a token of the old ServiceAccount key; a party outside that keeps the issuer's keys does until it reads them again"
@@ -161,6 +161,7 @@ func documentsWith(at time.Time, ids ...string) *metav1.PartialObjectMetadata {
 }
 
 func TestAServiceAccountKeyRotationRunsToCompleted(t *testing.T) {
+	t.Parallel()
 	stopped := issuers("https://id.example", "https://before.example")
 	stopped[1].StoppedSigningTime = new(metav1.Now())
 	for _, c := range []struct {
@@ -222,6 +223,7 @@ func TestAServiceAccountKeyRotationRunsToCompleted(t *testing.T) {
 }
 
 func TestAnIssuerThatHasStoppedSigningIsAskedForNoNewKey(t *testing.T) {
+	t.Parallel()
 	for _, grace := range []int64{0, 3600} {
 		t.Run(strconv.FormatInt(grace, 10), func(t *testing.T) {
 			t.Parallel()
@@ -253,6 +255,7 @@ func TestAnIssuerThatHasStoppedSigningIsAskedForNoNewKey(t *testing.T) {
 }
 
 func TestAServiceAccountKeyRotationWaitsForThePublicDocuments(t *testing.T) {
+	t.Parallel()
 	const slow = "; if they take long, APIServerReady of ControlPlane dev says why"
 	k := keyTenant(t, "sa-key-documents")
 	k.seen.Issuers.Public = &issuers("https://oidc.example/uid")[0]
@@ -287,6 +290,7 @@ func TestAServiceAccountKeyRotationWaitsForThePublicDocuments(t *testing.T) {
 }
 
 func TestAServiceAccountKeyRotationWhoseWriteIsRefusedSaysWhereItStands(t *testing.T) {
+	t.Parallel()
 	k := keyTenant(t, "sa-key-refused-writes")
 	k.restarted(t)
 	first := k.keys(t).signing
@@ -304,10 +308,8 @@ func TestAServiceAccountKeyRotationWhoseWriteIsRefusedSaysWhereItStands(t *testi
 }
 
 func TestAServiceAccountKeyRotationWithoutItsObjectIsToldUntilItEnds(t *testing.T) {
-	const (
-		issued   = "every certificate verifies and is valid beyond its renewal time"
-		undriven = issued + "; a rotation of the ServiceAccount key that no CredentialRotation drives runs to its end"
-	)
+	t.Parallel()
+	const issued = "every certificate verifies"
 	k := keyTenant(t, "sa-key-undriven")
 	certificatesSay := func(when, want string) {
 		t.Helper()
@@ -323,18 +325,19 @@ func TestAServiceAccountKeyRotationWithoutItsObjectIsToldUntilItEnds(t *testing.
 		t.Fatal(err)
 	}
 	k.pass(t)
-	k.says(t, second, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the ServiceAccount key is under way, which no CredentialRotation asks for; the rotation for this object starts by itself after that", time.Time{})
+	k.says(t, second, lodiav1alpha1.ReasonRotationInProgress, "a rotation of the ServiceAccount key that no CredentialRotation drives is under way; the rotation for this object starts by itself, at the latest after that", time.Time{})
 	if err := k8s.Delete(t.Context(), second); err != nil {
 		t.Fatal(err)
 	}
 	signs := appliedAt(t, k.keys(t).secret).Add(propagation + time.Second)
 	k.passAt(t, signs)
-	certificatesSay("in the grace", undriven)
+	certificatesSay("in the grace", issued+"; the rotation of the ServiceAccount key runs to its end without its CredentialRotation, with a grace until "+stampOf(signs.Add(time.Hour)))
 	k.passAt(t, signs.Add(time.Hour))
 	certificatesSay("after the end", issued)
 }
 
 func TestALowerGraceOfAServiceAccountKey(t *testing.T) {
+	t.Parallel()
 	const added, used = 2, 3
 	for _, c := range []struct {
 		name          string
@@ -399,6 +402,7 @@ func TestALowerGraceOfAServiceAccountKey(t *testing.T) {
 }
 
 func TestOnlyAnObjectThatSaysReplaceReplacesALostServiceAccountKeyAndServesAllThatWait(t *testing.T) {
+	t.Parallel()
 	k := keyTenant(t, "sa-key-lost")
 	first := newRotation(t, k.cp, "first", 90000, ofServiceAccountKey)
 	k.pass(t)
@@ -409,10 +413,10 @@ func TestOnlyAnObjectThatSaysReplaceReplacesALostServiceAccountKeyAndServesAllTh
 
 	deleteSecrets(t, k.cp, "dev-sa-keys")
 	k.pass(t)
-	if c := certificatesReady(t, k.cp); c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != "missing or unreadable: dev-sa-keys; "+serviceAccountKeyLost+wayBack(k.cp) {
+	if c := certificatesReady(t, k.cp); c.Reason != lodiav1alpha1.ReasonKeyMissing || c.Message != serviceAccountKeyLost {
 		t.Errorf("CertificatesReady is %s: %q, want both ways to a key", c.Reason, c.Message)
 	}
-	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	expectRotation(t, first, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 
 	replaces := newRotation(t, k.cp, "replaces", 90000, ofServiceAccountKey, replacing)
 	k.refusedPass(t)
@@ -421,12 +425,13 @@ func TestOnlyAnObjectThatSaysReplaceReplacesALostServiceAccountKeyAndServesAllTh
 	if s.signing == was.signing || s.signing == was.next || s.stamp != stampOf(k.clock.Now()) {
 		t.Errorf("dev-sa-keys signs with %s, for a restart at %s, want a key of its own and a restart at %s", s.signing, s.stamp, stampOf(k.clock.Now()))
 	}
-	for _, o := range []*lodiav1alpha1.CredentialRotation{waits, replaces} {
+	for _, o := range []*lodiav1alpha1.CredentialRotation{first, waits, replaces} {
 		k.says(t, o, lodiav1alpha1.ReasonCompleting, "the old ServiceAccount key has left Secret dev-sa-keys"+podsRefused+apiServersRestart, k.clock.Now().Truncate(time.Second))
 	}
 }
 
 func TestACopyOfTheServiceAccountKeysThatIsPutBackGoesOnFromWhereItWas(t *testing.T) {
+	t.Parallel()
 	k := keyTenant(t, "sa-key-copy")
 	first := k.keys(t)
 	o := newRotation(t, k.cp, "rotate", 3600, ofServiceAccountKey)
@@ -438,7 +443,7 @@ func TestACopyOfTheServiceAccountKeysThatIsPutBackGoesOnFromWhereItWas(t *testin
 
 	deleteSecrets(t, k.cp, "dev-sa-keys")
 	k.pass(t)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 	putBack(t, k.cp, added.secret)
 	k.pass(t)
 	k.holds(t, first.signing, added.next, added.next)
@@ -461,6 +466,7 @@ func TestACopyOfTheServiceAccountKeysThatIsPutBackGoesOnFromWhereItWas(t *testin
 }
 
 func TestAServiceAccountKeyRotationUnderATenantAPIServerAcrossEachStop(t *testing.T) {
+	t.Parallel()
 	k := keyTenant(t, "sa-key-tenant")
 	const refreshHint = time.Second
 	socketDir, err := os.MkdirTemp("", "signer")

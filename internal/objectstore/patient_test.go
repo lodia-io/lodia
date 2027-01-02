@@ -13,13 +13,23 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/objectstore/storetest"
 )
 
-const given = "the store moved no byte for 200ms"
+const given = "the store moved no byte for 30s"
+
+func inMemory(t *testing.T) (*storetest.S3, *objectstore.Handle) {
+	t.Helper()
+	pipes := storetest.NewPipes()
+	f := storetest.On(t, bucket, pipes)
+	h := handle(t, f)
+	h.ConnectBy(pipes.Dial)
+	return f, h
+}
 
 func stands(t *testing.T, err error) {
 	t.Helper()
@@ -35,7 +45,6 @@ func stands(t *testing.T, err error) {
 }
 
 func TestACallThatMovesNoByteIsGivenUpAndNotSentAgain(t *testing.T) {
-	defer objectstore.SetPatience(200 * time.Millisecond)()
 	first := saved(objectstore.CauseFirst)
 	for _, c := range []struct {
 		operation string
@@ -75,21 +84,22 @@ func TestACallThatMovesNoByteIsGivenUpAndNotSentAgain(t *testing.T) {
 			name += fmt.Sprintf(" after %d bytes", c.fault.Bytes)
 		}
 		t.Run(name, func(t *testing.T) {
-			f := storetest.New(t, bucket)
-			h := handle(t, f)
-			c.fault.Hold = make(chan struct{})
-			f.Next(c.operation, c.fault)
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			if c.call == nil {
-				stands(t, h.Put(ctx, savedKey, bytes.NewReader(content(partSize))))
-			} else {
-				f.Write(stored, content(1<<10))
-				stands(t, c.call(ctx, h))
-			}
-			if got := asked(f, c.operation); got != 1 {
-				t.Errorf("the store was asked %d times for %s, want once", got, c.operation)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				f, h := inMemory(t)
+				c.fault.Hold = make(chan struct{})
+				f.Next(c.operation, c.fault)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+				defer cancel()
+				if c.call == nil {
+					stands(t, h.Put(ctx, savedKey, bytes.NewReader(content(partSize))))
+				} else {
+					f.Write(stored, content(1<<10))
+					stands(t, c.call(ctx, h))
+				}
+				if got := asked(f, c.operation); got != 1 {
+					t.Errorf("the store was asked %d times for %s, want once", got, c.operation)
+				}
+			})
 		})
 	}
 }
@@ -99,7 +109,7 @@ func TestACallThatMovesBytesSlowlyIsNotGivenUp(t *testing.T) {
 	storetest.Clean(t)
 	defer objectstore.SetPatience(bound)()
 	f := storetest.New(t, bucket)
-	l, c, _ := overTLS(t, f, false)
+	l, c, _ := overTLS(t, f, false, nil)
 	h := opened(t, l, c)
 	body := content(partSize)
 	f.Next("UploadPart", storetest.Fault{Rate: 8 * mib})
@@ -160,6 +170,41 @@ func TestTheEndOfAnUploadHasABoundOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestTheEndOfAnUploadIsGivenUpSoonOnceThePutsContextHasEnded(t *testing.T) {
+	defer objectstore.SetLeaving(200 * time.Millisecond)()
+	for name, c := range map[string]struct {
+		part    storetest.Fault
+		endedAt string
+	}{
+		"while a part was sent":      {storetest.Fault{Hold: make(chan struct{})}, "UploadPart"},
+		"while the upload was ended": {storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}, "AbortMultipartUpload"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t, bucket)
+			h := handle(t, f)
+			f.Next("UploadPart", c.part)
+			f.Next("AbortMultipartUpload", storetest.Fault{Hold: make(chan struct{})})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() { ended <- h.Put(ctx, savedKey, bytes.NewReader(content(100))) }()
+			f.Await(t, c.endedAt, 1)
+			cancel()
+			select {
+			case err := <-ended:
+				if err == nil || !strings.Contains(err.Error(), "was not ended") {
+					t.Errorf("the put failed with %v, want the upload that is left", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("5 s after its context ended the put goes on")
+			}
+			if asked(f, "AbortMultipartUpload") != 1 {
+				t.Errorf("the store was asked for %v, want the end of the upload", f.Operations())
+			}
+		})
+	}
+}
+
 func TestAReaderThatTakesItsTimeIsNotTheStoresFault(t *testing.T) {
 	defer objectstore.SetPatience(200 * time.Millisecond)()
 	f := storetest.New(t, bucket)
@@ -179,43 +224,46 @@ func TestAReaderThatTakesItsTimeIsNotTheStoresFault(t *testing.T) {
 }
 
 func TestACallThatStandsIsGivenUpWhileAnotherMovesBytes(t *testing.T) {
-	storetest.Clean(t)
-	defer objectstore.SetPatience(300 * time.Millisecond)()
-	f := storetest.New(t, bucket)
-	f.Write(stored, content(2*mib))
-	l, c, pool := overTLS(t, f, true)
-	trusting := opened(t, l, c)
-	delete(c, "trustedCaCert")
-	system := opened(t, l, c)
-	system.TrustRoots(pool)
-	hold := make(chan struct{})
-	t.Cleanup(func() { close(hold) })
-	for name, h := range map[string]*objectstore.Handle{"with the Secret's CA": trusting, "with the system's CAs": system} {
+	for name, named := range map[string]bool{"with the Secret's CA": true, "with the system's CAs": false} {
 		t.Run(name, func(t *testing.T) {
-			f.Next("GetObject", storetest.Fault{Rate: mib})
-			r, _, err := h.Get(t.Context(), savedKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			read := make(chan error, 1)
-			go func() {
-				_, err := io.Copy(io.Discard, r)
-				read <- err
-			}()
-			f.Next("ListObjectsV2", storetest.Fault{Hold: hold})
-			_, err = h.List(t.Context(), directory)
-			select {
-			case err := <-read:
-				t.Fatalf("the listing that stood outlasted the body that moved, which ended with %v", err)
-			default:
-			}
-			if err == nil || objectstore.Quote(err) != "the store moved no byte for 300ms" {
-				t.Errorf("got %v, want the listing given up", err)
-			}
-			if err := <-read; err != nil {
-				t.Errorf("the body that moved failed: %v", err)
-			}
-			_ = r.Close()
+			synctest.Test(t, func(t *testing.T) {
+				storetest.Clean(t)
+				f, pipes := storetest.On(t, bucket, storetest.NewPipes()), storetest.NewPipes()
+				f.Write(stored, content(2*mib))
+				l, c, pool := overTLS(t, f, true, pipes)
+				if !named {
+					delete(c, "trustedCaCert")
+				}
+				h := opened(t, l, c)
+				if !named {
+					h.TrustRoots(pool)
+				}
+				h.ConnectBy(pipes.Dial)
+				hold := make(chan struct{})
+				t.Cleanup(func() { close(hold) })
+				f.Next("GetObject", storetest.Fault{Rate: mib / 32})
+				r, _, err := h.Get(t.Context(), savedKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := make(chan error, 1)
+				go func() {
+					_, err := io.Copy(io.Discard, r)
+					read <- err
+				}()
+				f.Next("ListObjectsV2", storetest.Fault{Hold: hold})
+				_, err = h.List(t.Context(), directory)
+				select {
+				case err := <-read:
+					t.Fatalf("the listing that stood outlasted the body that moved, which ended with %v", err)
+				default:
+				}
+				stands(t, err)
+				if err := <-read; err != nil {
+					t.Errorf("the body that moved failed: %v", err)
+				}
+				_ = r.Close()
+			})
 		})
 	}
 }

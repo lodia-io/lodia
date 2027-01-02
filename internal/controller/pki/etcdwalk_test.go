@@ -65,6 +65,7 @@ type etcdWalk struct {
 	Pair        numberedLeaf
 	API         [walkAPIServers]etcdWalkAPIServer
 	Ended       int8
+	ClockBehind int8
 	CAs, Left   int8
 	Saved       etcdWalkSaved
 }
@@ -79,7 +80,7 @@ type etcdRunKey struct {
 	Startable, Runs, Alone, Paired, Behind bool
 	Bundle                                 caNumbers
 	Pair                                   numberedLeaf
-	Ended, CAs                             int8
+	Ended, ClockBehind, CAs                int8
 }
 
 type etcdWrite struct {
@@ -115,6 +116,13 @@ func newEtcdWalker(t *testing.T) *etcdWalker {
 	return w
 }
 
+func (w *etcdWalker) now(behind int8) time.Time {
+	if behind == 0 {
+		return w.base
+	}
+	return w.cas[behind].Cert.NotBefore.Add(-time.Second)
+}
+
 func (w *etcdWalker) leaf(l numberedLeaf, ended int8) *certs.Certificate {
 	if l[0] == 0 {
 		return nil
@@ -132,15 +140,6 @@ func (w *etcdWalker) generation(g etcdWalkGeneration, number, ended int8) etcdGe
 		roots = nil
 	}
 	return etcdGeneration{number: int(number), roots: roots, leaves: []*certs.Certificate{w.leaf(g.Leaf, ended)}, full: g.whole(), whole: g.whole()}
-}
-
-func (w *etcdWalker) record(ca numberedCA) record {
-	rec := record{authority: authority{replaced: w.roots(ca.Replaced)}}
-	if ca.Own != 0 {
-		own := w.cas[ca.Own]
-		rec.own = &certs.Certificate{Cert: own.Cert, Key: own.Key, Links: w.chain(ca.leaf())}
-	}
-	return rec
 }
 
 func (s etcdWalk) newest() etcdWalkGeneration { return s.Gens[s.N-1] }
@@ -180,7 +179,7 @@ func (s etcdWalk) key() etcdRunKey {
 	k := etcdRunKey{
 		CA: s.CA, Asked: s.Asked, First: !s.Under, Wait: s.Wait, Named: max(0, s.Named-least+1), Startable: s.startable(), Runs: s.runsNamed(), Alone: s.Size == 1 && s.Away != 0,
 		Paired: !slices.ContainsFunc(s.API[:], func(a etcdWalkAPIServer) bool { return a.Pair != s.Pair }), Behind: !s.restarted(),
-		Bundle: s.Bundle, Pair: s.Pair, Ended: s.Ended, CAs: s.CAs,
+		Bundle: s.Bundle, Pair: s.Pair, Ended: s.Ended, ClockBehind: s.ClockBehind, CAs: s.CAs,
 	}
 	if !s.Lost {
 		k.N = int8(copy(k.Gens[:], s.Gens[least:s.N]))
@@ -213,15 +212,15 @@ func (w *etcdWalker) write(k etcdRunKey) *etcdWrite {
 }
 
 func (w *etcdWalker) run(k etcdRunKey) *etcdWrite {
-	rec, f, now := w.record(k.CA), w.facts(k), w.base
+	rec, f, now := w.counted(k), w.facts(k), w.now(k.ClockBehind)
 	told := f.told()
 	var q *wish
-	if lost := w.counted(k).own == nil; k.Asked && (lost && !w.patient || !lost && k.First) {
-		q = &wish{}
+	if lost := rec.own == nil; k.Asked && (lost && !w.patient || !lost && k.First) {
+		q = &wish{replace: true}
 	}
 	pair := w.leaf(k.Pair, k.Ended)
 	gone := k.Paired && rec.own != nil && pair != nil && rec.etcdLeaves(f, pair.Cert, now)
-	rec, err := rec.internalStep(told, q, internalFacts{gone: gone}, func(there set) (*certs.Certificate, error) {
+	rec, err := rec.step(told, q, false, gone, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[k.CAs+1].Cert) || there.has(w.cas[k.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", k.CAs+1)
 		}
@@ -355,6 +354,9 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 			t.Asked, t.Wait, t.Under, t.Old, t.Deleted = s.Wait, false, false, 0, false
 		})
 	}
+	if s.ClockBehind != 0 {
+		add("the operator's clock comes to the time of the others", func(t *etcdWalk) { t.ClockBehind = 0 })
+	}
 	if s.Away != 0 {
 		add(fmt.Sprintf("member %d is back", s.Away-1), func(t *etcdWalk) { t.Away = 0 })
 	}
@@ -416,6 +418,9 @@ func (w *etcdWalker) events(s etcdWalk, kinds string) []etcdStep {
 		add("l", "A ROTATION", func(t *etcdWalk) { t.Asked = true })
 	case s.Under && !s.Wait:
 		add("n", "ANOTHER OBJECT", func(t *etcdWalk) { t.Wait = true })
+	}
+	if s.ClockBehind == 0 {
+		add("i", "AN OPERATOR WHOSE CLOCK IS BEHIND THE NEWEST CA TAKES OVER", func(t *etcdWalk) { t.ClockBehind = s.CAs })
 	}
 	if s.CA.Own != 0 {
 		add("k", "THE CA'S SECRET is lost", func(t *etcdWalk) { t.CA = numberedCA{} })
@@ -553,6 +558,8 @@ func TestNoOrderOfEventsHasEtcdRefuseAMemberAnAPIServerOrLodia(t *testing.T) {
 		{"all of it from the middle of a rotation, and what is lost waits for ifLost", "lks", 1, 3, true, false, false},
 		{"all of it from the middle of a rotation", "lks", 1, 2, false, false, false},
 		{"a member that is away", "lnkac", 3, 3, false, false, false},
+		{"an operator whose clock is behind", "lnkbi", 3, 3, false, false, false},
+		{"an operator whose clock is behind", "lnkbi", 1, 4, false, false, false},
 		{"a way on without a person, whatever is lost of one etcd or has ended", "lnkbpgxart", 1, 4, false, true, false},
 		{"a way on without a person, whatever is lost but etcd's certificates", "lnkbpa", 3, 4, false, true, false},
 		{"a way on without a person, whatever is lost but etcd's key", "lnbpgart", 3, 4, false, true, false},

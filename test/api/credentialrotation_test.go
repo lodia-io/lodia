@@ -17,7 +17,9 @@ import (
 
 func rotation(t *testing.T, name string) *unstructured.Unstructured {
 	t.Helper()
-	return example(t, "credentialrotation.yaml", name)
+	o := example(t, "credentialrotation.yaml", name)
+	set(t, o, int64(604800), "spec", "gracePeriodSeconds")
+	return o
 }
 
 func readyCondition(status, reason string) map[string]any {
@@ -44,24 +46,12 @@ func requestCA(grace int64) func(*testing.T, *unstructured.Unstructured) {
 	return func(t *testing.T, o *unstructured.Unstructured) {
 		set(t, o, "KubeconfigRequestCA", "spec", "credential")
 		set(t, o, grace, "spec", "gracePeriodSeconds")
-		unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
 	}
-}
-
-func serviceAccountKey(t *testing.T, o *unstructured.Unstructured) {
-	requestCA(3600)(t, o)
-	set(t, o, "ServiceAccountKey", "spec", "credential")
-}
-
-func encryptionKey(t *testing.T, o *unstructured.Unstructured) {
-	requestCA(3600)(t, o)
-	set(t, o, "EncryptionKey", "spec", "credential")
 }
 
 func clusterCA(t *testing.T, o *unstructured.Unstructured) {
 	set(t, o, "ClusterCA", "spec", "credential")
 	noGrace(t, o)
-	unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
 }
 
 func ifLost(credential func(*testing.T, *unstructured.Unstructured), value string) func(*testing.T, *unstructured.Unstructured) {
@@ -77,9 +67,22 @@ func ifLost(credential func(*testing.T, *unstructured.Unstructured), value strin
 
 func unchanged(*testing.T, *unstructured.Unstructured) {}
 
-func internalCAs(t *testing.T, o *unstructured.Unstructured) {
-	clusterCA(t, o)
-	set(t, o, "InternalCAs", "spec", "credential")
+func signerAtOnce(t *testing.T, o *unstructured.Unstructured) {
+	set(t, o, int64(0), "spec", "gracePeriodSeconds")
+}
+
+func withoutGrace(credential string) func(*testing.T, *unstructured.Unstructured) {
+	return func(t *testing.T, o *unstructured.Unstructured) {
+		clusterCA(t, o)
+		set(t, o, credential, "spec", "credential")
+	}
+}
+
+func withGrace(credential string) func(*testing.T, *unstructured.Unstructured) {
+	return func(t *testing.T, o *unstructured.Unstructured) {
+		requestCA(3600)(t, o)
+		set(t, o, credential, "spec", "credential")
+	}
 }
 
 func noGrace(_ *testing.T, o *unstructured.Unstructured) {
@@ -90,10 +93,10 @@ func TestCredentialRotationValidation(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	const (
-		requestKubelet   = "kubeletCertificates is set only with ClientCA"
-		keepGrace        = "gracePeriodSeconds is set only with ClusterCA, KubeconfigRequestCA, ServiceAccountKey or EncryptionKey, or with ClientCA and kubeletCertificates Revoke"
+		nothingWaits     = "gracePeriodSeconds is set only with ClusterCA, KubeletSigner, KubeconfigRequestCA, ServiceAccountKey or EncryptionKey"
 		graceWithReplace = "gracePeriodSeconds is set with ClusterCA only beside ifLost Replace"
-		notLost          = "ifLost is set only with ClusterCA, InternalCAs, ClientCA or ServiceAccountKey"
+		replaceWithZero  = "ifLost Replace is set with KubeletSigner only beside gracePeriodSeconds 0"
+		notLost          = "ifLost is set only with ClusterCA, KubeletSigner, ClientCA, EtcdCA, FrontProxyCA or ServiceAccountKey"
 	)
 	clusterCAWithGrace := func(t *testing.T, o *unstructured.Unstructured) {
 		clusterCA(t, o)
@@ -104,7 +107,7 @@ func TestCredentialRotationValidation(t *testing.T) {
 		mutate func(*testing.T, *unstructured.Unstructured)
 		want   string
 	}{
-		{"the example", func(t *testing.T, o *unstructured.Unstructured) {}, ""},
+		{"the kubelet signer with a grace of a week", unchanged, ""},
 		{"a controlPlaneRef to a ControlPlane that does not exist", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "nowhere", "spec", "controlPlaneRef", "name")
 		}, ""},
@@ -132,50 +135,33 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"the cluster CA with a grace and ifLost Replace", ifLost(clusterCAWithGrace, "Replace"), ""},
 		{"the cluster CA with ifLost Wait", ifLost(clusterCA, "Wait"), ""},
 		{"the cluster CA with ifLost Replace", ifLost(clusterCA, "Replace"), ""},
-		{"the internal CAs with ifLost Replace", ifLost(internalCAs, "Replace"), ""},
-		{"the client CA with ifLost Replace", ifLost(unchanged, "Replace"), ""},
-		{"the ServiceAccount key with ifLost Replace", ifLost(serviceAccountKey, "Replace"), ""},
+		{"the client CA with ifLost Replace", ifLost(withoutGrace("ClientCA"), "Replace"), ""},
+		{"etcd's CA with ifLost Replace", ifLost(withoutGrace("EtcdCA"), "Replace"), ""},
+		{"the front-proxy CA with ifLost Replace", ifLost(withoutGrace("FrontProxyCA"), "Replace"), ""},
+		{"the kubelet signer with ifLost Replace and a grace", ifLost(unchanged, "Replace"), replaceWithZero},
+		{"the kubelet signer with ifLost Replace and no gracePeriodSeconds", ifLost(noGrace, "Replace"), replaceWithZero},
+		{"the kubelet signer with ifLost Replace and a grace of 0", ifLost(signerAtOnce, "Replace"), ""},
+		{"the kubelet signer with ifLost Wait and a grace", ifLost(unchanged, "Wait"), ""},
+		{"the ServiceAccount key with ifLost Replace", ifLost(withGrace("ServiceAccountKey"), "Replace"), ""},
 		{"the request CA with ifLost Replace", ifLost(requestCA(3600), "Replace"), notLost},
 		{"the request CA with ifLost Wait", ifLost(requestCA(3600), "Wait"), notLost},
-		{"the encryption key with ifLost Replace", ifLost(encryptionKey, "Replace"), notLost},
+		{"the encryption key with ifLost Replace", ifLost(withGrace("EncryptionKey"), "Replace"), notLost},
 		{"another ifLost", ifLost(unchanged, "Make"), `spec.ifLost: Unsupported value: "Make"`},
-		{"the cluster CA with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
-			clusterCA(t, o)
-			set(t, o, "Revoke", "spec", "kubeletCertificates")
-		}, requestKubelet},
-		{"the internal CAs", internalCAs, ""},
-		{"the internal CAs with a grace", func(t *testing.T, o *unstructured.Unstructured) {
-			internalCAs(t, o)
-			set(t, o, int64(3600), "spec", "gracePeriodSeconds")
-		}, keepGrace},
-		{"the internal CAs with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
-			internalCAs(t, o)
-			set(t, o, "Keep", "spec", "kubeletCertificates")
-		}, requestKubelet},
+		{"the client CA", withoutGrace("ClientCA"), ""},
+		{"the client CA with a grace", withGrace("ClientCA"), nothingWaits},
+		{"etcd's CA", withoutGrace("EtcdCA"), ""},
+		{"etcd's CA with a grace", withGrace("EtcdCA"), nothingWaits},
+		{"the front-proxy CA", withoutGrace("FrontProxyCA"), ""},
+		{"the front-proxy CA with a grace", withGrace("FrontProxyCA"), nothingWaits},
 		{"the request CA", requestCA(3600), ""},
 		{"the request CA with no grace", requestCA(0), ""},
 		{"the request CA with a grace of 30 days", requestCA(2592000), ""},
-		{"the request CA with kubeletCertificates Keep", func(t *testing.T, o *unstructured.Unstructured) {
-			requestCA(3600)(t, o)
-			set(t, o, "Keep", "spec", "kubeletCertificates")
-		}, requestKubelet},
-		{"the request CA with kubeletCertificates Revoke", func(t *testing.T, o *unstructured.Unstructured) {
-			requestCA(3600)(t, o)
-			set(t, o, "Revoke", "spec", "kubeletCertificates")
-		}, requestKubelet},
-		{"the ServiceAccount key with a grace", serviceAccountKey, ""},
-		{"the ServiceAccount key with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
-			serviceAccountKey(t, o)
-			set(t, o, "Keep", "spec", "kubeletCertificates")
-		}, requestKubelet},
-		{"the encryption key with a grace", encryptionKey, ""},
-		{"the encryption key with kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
-			encryptionKey(t, o)
-			set(t, o, "Keep", "spec", "kubeletCertificates")
-		}, requestKubelet},
+		{"the ServiceAccount key with a grace", withGrace("ServiceAccountKey"), ""},
+		{"the encryption key with a grace", withGrace("EncryptionKey"), ""},
 		{"a credential in lower case", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "clientca", "spec", "credential")
 		}, `spec.credential: Unsupported value: "clientca"`},
+		{"the internal CAs as one credential", withoutGrace("InternalCAs"), `spec.credential: Unsupported value: "InternalCAs"`},
 		{"no requester", func(t *testing.T, o *unstructured.Unstructured) {
 			unstructured.RemoveNestedField(o.Object, "spec", "requestedBy")
 		}, "spec.requestedBy: Required value"},
@@ -200,27 +186,6 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"a grace of 30 days and a second", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, int64(2592001), "spec", "gracePeriodSeconds")
 		}, "spec.gracePeriodSeconds in body should be less than or equal to 2592000"},
-		{"kubeletCertificates Keep with a grace of 0", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "Keep", "spec", "kubeletCertificates")
-			set(t, o, int64(0), "spec", "gracePeriodSeconds")
-		}, keepGrace},
-		{"kubeletCertificates left out with a grace of 0", func(t *testing.T, o *unstructured.Unstructured) {
-			unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
-			set(t, o, int64(0), "spec", "gracePeriodSeconds")
-		}, keepGrace},
-		{"kubeletCertificates Keep with the grace left out", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "Keep", "spec", "kubeletCertificates")
-			noGrace(t, o)
-		}, ""},
-		{"an empty kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "", "spec", "kubeletCertificates")
-		}, "spec.kubeletCertificates"},
-		{"kubeletCertificates in lower case", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "keep", "spec", "kubeletCertificates")
-		}, `spec.kubeletCertificates: Unsupported value: "keep"`},
-		{"another kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "Cut", "spec", "kubeletCertificates")
-		}, `spec.kubeletCertificates: Unsupported value: "Cut"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -273,20 +238,10 @@ func TestCredentialRotationTransitions(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	const (
-		kubelet = "kubeletCertificates cannot be set, unset or changed after creation"
 		lowered = "gracePeriodSeconds can only be lowered"
+		atOnce  = "gracePeriodSeconds cannot be lowered to 0 with KubeletSigner"
 		stays   = "ifLost stays Replace once it is"
 	)
-	kubeletAt := func(value string) func(*testing.T, *unstructured.Unstructured) {
-		return func(t *testing.T, o *unstructured.Unstructured) {
-			noGrace(t, o)
-			if value == "" {
-				unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
-				return
-			}
-			set(t, o, value, "spec", "kubeletCertificates")
-		}
-	}
 	graceAt := func(seconds int64) func(*testing.T, *unstructured.Unstructured) {
 		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, seconds, "spec", "gracePeriodSeconds") }
 	}
@@ -302,14 +257,19 @@ func TestCredentialRotationTransitions(t *testing.T) {
 			set(t, o, "someone-else", "spec", "requestedBy")
 		}, "requestedBy cannot change"},
 		{"the grace lowered", nil, graceAt(3600), ""},
-		{"the grace lowered to 0", nil, graceAt(0), ""},
+		{"the grace lowered to 0 with the kubelet signer", nil, graceAt(0), atOnce},
+		{"a grace of 0 set after it was left out with the kubelet signer", noGrace, graceAt(0), atOnce},
+		{"the grace lowered to 0 with the request CA", requestCA(3600), graceAt(0), ""},
 		{"the grace kept beside a label", nil, func(t *testing.T, o *unstructured.Unstructured) {
 			o.SetLabels(map[string]string{"owner": "team-a"})
 		}, ""},
 		{"the grace raised", nil, graceAt(604801), lowered},
-		{"a grace of 25 hours set after it was left out", noGrace, graceAt(90000), ""},
-		{"a grace of 25 hours and a second set after it was left out", noGrace, graceAt(90001), lowered},
-		{"a grace of more than 25 hours left out", nil, noGrace, ""},
+		{"a grace of 25 hours set after it was left out", withoutGrace("ServiceAccountKey"), graceAt(90000), ""},
+		{"a grace of 25 hours and a second set after it was left out", withoutGrace("ServiceAccountKey"), graceAt(90001), lowered},
+		{"a grace of more than 25 hours left out", requestCA(90001), noGrace, ""},
+		{"a grace of less than 25 hours left out", requestCA(89999), noGrace, lowered},
+		{"a grace of 30 days set after it was left out with the kubelet signer", noGrace, graceAt(2592000), ""},
+		{"a grace of less than 30 days left out with the kubelet signer", graceAt(2591999), noGrace, lowered},
 		{"a grace of 30 days set after it was left out with the cluster CA", ifLost(clusterCA, "Replace"), graceAt(2592000), ""},
 		{"a grace of 30 days set beside ifLost Replace with the cluster CA", clusterCA, ifLost(graceAt(2592000), "Replace"), ""},
 		{"a grace set with the cluster CA without ifLost", clusterCA, graceAt(3600), "gracePeriodSeconds is set with ClusterCA only beside ifLost Replace"},
@@ -317,31 +277,16 @@ func TestCredentialRotationTransitions(t *testing.T) {
 			ifLost(clusterCA, "Replace")(t, o)
 			graceAt(2591999)(t, o)
 		}, noGrace, lowered},
-		{"ifLost set to Replace after it was left out", nil, ifLost(unchanged, "Replace"), ""},
+		{"ifLost set to Replace after it was left out", signerAtOnce, ifLost(unchanged, "Replace"), ""},
 		{"ifLost set to Wait after it was left out", nil, ifLost(unchanged, "Wait"), ""},
-		{"ifLost changed from Wait to Replace", ifLost(unchanged, "Wait"), ifLost(unchanged, "Replace"), ""},
+		{"ifLost changed from Wait to Replace", ifLost(signerAtOnce, "Wait"), ifLost(unchanged, "Replace"), ""},
 		{"ifLost unset from Wait", ifLost(unchanged, "Wait"), ifLost(unchanged, ""), ""},
-		{"ifLost changed from Replace to Wait", ifLost(unchanged, "Replace"), ifLost(unchanged, "Wait"), stays},
-		{"ifLost unset from Replace", ifLost(unchanged, "Replace"), ifLost(unchanged, ""), stays},
-		{"ifLost kept at Replace beside a lowered grace", ifLost(unchanged, "Replace"), graceAt(3600), ""},
-		{"ifLost set to Replace with the ServiceAccount key", serviceAccountKey, ifLost(serviceAccountKey, "Replace"), ""},
-		{"ifLost set to Replace with the request CA", requestCA(3600), ifLost(requestCA(3600), "Replace"), "ifLost is set only with ClusterCA, InternalCAs, ClientCA or ServiceAccountKey"},
-		{"a grace of less than 25 hours left out", graceAt(89999), noGrace, lowered},
-		{"a grace of 25 hours and a second set after it was left out with the ServiceAccount key", func(t *testing.T, o *unstructured.Unstructured) {
-			serviceAccountKey(t, o)
-			noGrace(t, o)
-		}, graceAt(90001), lowered},
+		{"ifLost changed from Replace to Wait", ifLost(signerAtOnce, "Replace"), ifLost(unchanged, "Wait"), stays},
+		{"ifLost unset from Replace", ifLost(signerAtOnce, "Replace"), ifLost(unchanged, ""), stays},
+		{"ifLost kept at Replace beside a lowered grace", ifLost(withGrace("ServiceAccountKey"), "Replace"), graceAt(60), ""},
+		{"ifLost set to Replace with the ServiceAccount key", withGrace("ServiceAccountKey"), ifLost(withGrace("ServiceAccountKey"), "Replace"), ""},
+		{"ifLost set to Replace with the request CA", requestCA(3600), ifLost(requestCA(3600), "Replace"), "ifLost is set only with ClusterCA, KubeletSigner, ClientCA, EtcdCA, FrontProxyCA or ServiceAccountKey"},
 		{"the grace kept at 0", graceAt(0), graceAt(0), ""},
-		{"kubeletCertificates set after it was left out", kubeletAt(""), kubeletAt("Keep"), kubelet},
-		{"kubeletCertificates set to Revoke after it was left out", kubeletAt(""), kubeletAt("Revoke"), kubelet},
-		{"kubeletCertificates unset from Keep", kubeletAt("Keep"), kubeletAt(""), kubelet},
-		{"kubeletCertificates unset from Revoke", kubeletAt("Revoke"), kubeletAt(""), kubelet},
-		{"kubeletCertificates changed from Keep", kubeletAt("Keep"), kubeletAt("Revoke"), kubelet},
-		{"kubeletCertificates changed from Revoke", kubeletAt("Revoke"), kubeletAt("Keep"), kubelet},
-		{"kubeletCertificates left out beside a lowered grace", requestCA(7200), graceAt(3600), ""},
-		{"kubeletCertificates left out beside a label", kubeletAt(""), func(t *testing.T, o *unstructured.Unstructured) {
-			o.SetLabels(map[string]string{"owner": "team-a"})
-		}, ""},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -373,14 +318,11 @@ func TestCredentialRotationSpecIsFrozenOnceReadyOrEnded(t *testing.T) {
 		{"Paused", []any{readyCondition("False", lodiav1alpha1.ReasonPaused)}, ""},
 		{"WaitingForCertificates", []any{readyCondition("False", lodiav1alpha1.ReasonWaitingForCertificates)}, ""},
 		{"RotationInProgress", []any{readyCondition("False", lodiav1alpha1.ReasonRotationInProgress)}, ""},
-		{"Unknown", []any{readyCondition("Unknown", lodiav1alpha1.ReasonReconciling)}, ""},
 		{"Completed", []any{readyCondition("True", lodiav1alpha1.ReasonCompleted)}, frozen},
-		{"True under a reason of no stage", []any{readyCondition("True", "Whatever")}, frozen},
 		{"Completing", []any{readyCondition("False", lodiav1alpha1.ReasonCompleting)}, frozen},
 		{"ControlPlaneNotFound", []any{readyCondition("False", lodiav1alpha1.ReasonControlPlaneNotFound)}, frozen},
 		{"PolicyNotEnforced", []any{readyCondition("False", lodiav1alpha1.ReasonPolicyNotEnforced)}, frozen},
-		{"RecordLost", []any{readyCondition("False", lodiav1alpha1.ReasonRecordLost)}, frozen},
-		{"RecordLost beside another condition", []any{other, readyCondition("False", lodiav1alpha1.ReasonRecordLost)}, frozen},
+		{"PolicyNotEnforced beside another condition", []any{other, readyCondition("False", lodiav1alpha1.ReasonPolicyNotEnforced)}, frozen},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -407,7 +349,7 @@ func TestAFrozenCredentialRotationTakesWhatChangesNoSpec(t *testing.T) {
 		expect(t, k8s.Update(ctx, obj), "")
 	})
 	t.Run("an annotation", func(t *testing.T) {
-		obj.SetAnnotations(map[string]string{lodiav1alpha1.DecidedUIDAnnotation: string(obj.GetUID())})
+		obj.SetAnnotations(map[string]string{"example.com/note": "a"})
 		expect(t, k8s.Update(ctx, obj), "")
 	})
 	t.Run("a status", func(t *testing.T) {
@@ -422,37 +364,6 @@ func TestAFrozenCredentialRotationTakesWhatChangesNoSpec(t *testing.T) {
 			t.Fatalf("want the apply refused as a change of a frozen spec, got %v", err)
 		}
 	})
-}
-
-func TestACredentialRotationWhoseStatusIsEmptiedByHandIsNotFrozen(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	ctx := context.Background()
-	obj := storedRotation(t, rotation(t, "emptied"), readyCondition("True", lodiav1alpha1.ReasonCompleted))
-	unstructured.RemoveNestedField(obj.Object, "status")
-	if err := k8s.Status().Update(ctx, obj); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "status"); found {
-		t.Fatalf("the status is still %v after it was emptied", obj.Object["status"])
-	}
-	set(t, obj, int64(3600), "spec", "gracePeriodSeconds")
-	expect(t, k8s.Update(ctx, obj), "")
-	set(t, obj, int64(3601), "spec", "gracePeriodSeconds")
-	expect(t, k8s.Update(ctx, obj), "gracePeriodSeconds can only be lowered")
-}
-
-func TestACredentialRotationWithAStatusOfNoConditionsIsNotFrozen(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	ctx := context.Background()
-	obj := storedRotation(t, rotation(t, "started"))
-	set(t, obj, map[string]any{"graceEndTime": "2026-12-16T10:05:00Z"}, "status")
-	if err := k8s.Status().Update(ctx, obj); err != nil {
-		t.Fatal(err)
-	}
-	set(t, obj, int64(3600), "spec", "gracePeriodSeconds")
-	expect(t, k8s.Update(ctx, obj), "")
 }
 
 func TestACredentialRotationsCredentialCannotChange(t *testing.T) {

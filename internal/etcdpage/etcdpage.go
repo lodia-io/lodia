@@ -16,6 +16,7 @@ const (
 	PortClients = 2379
 	PortPeers   = 2380
 	PortHelper  = 2381
+	PortAgent   = 2382
 	PortHTTP    = 2383
 	// PortTrialClients and PortTrialPeers are of the etcd that a trial runs while the member's does not.
 	PortTrialClients = 2384

@@ -95,13 +95,10 @@ type AuditPolicyRule struct {
 // AuditGroupResources are resources of one API group.
 // +kubebuilder:validation:XValidation:rule="!has(self.resourceNames) || size(self.resourceNames) == 0 || has(self.resources) && size(self.resources) > 0",message="resourceNames needs resources"
 type AuditGroupResources struct {
-	// @todo: refuses * while a tenant can run 1.35, whose kube-apiserver refuses it; remove with todo.md's item on the audit policy's group *.
-
-	// group is the resources' API group, empty for the core group.
+	// group is the resources' API group, empty for the core group and * for every group.
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:XValidation:rule="self == '' || self == '*' || self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')",message="must be empty, for the core group, or a lowercase DNS subdomain"
-	// +kubebuilder:validation:XValidation:rule="self != '*'",message="* matches every group only from Kubernetes 1.36, and kube-apiserver 1.35 refuses it: name each group"
+	// +kubebuilder:validation:XValidation:rule="self == '' || self == '*' || self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$')",message="must be empty for the core group, * for every group, or a lowercase DNS subdomain, such as apps"
 	Group string `json:"group,omitempty"`
 
 	// resources the rule matches in the group: pods, pods/log for a subresource, * for every resource and subresource, pods/* for every subresource of pods and */scale for every scale subresource; every resource of the group when empty.

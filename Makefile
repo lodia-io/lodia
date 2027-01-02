@@ -5,7 +5,7 @@
 # their dependency graphs would move the operator's own dependencies.
 
 ENVTEST_K8S_VERSION ?= 1.38.0
-ENVTEST_OLDEST_K8S_VERSION ?= 1.35.0
+ENVTEST_OLDEST_K8S_VERSION ?= 1.36.0
 VERIFY_SKIP ?=
 E2E_CLUSTER ?= lodia-e2e-local
 E2E_DIR ?= $(CURDIR)/work/e2e/$(E2E_CLUSTER)
@@ -19,6 +19,7 @@ E2E_HA_TEST ?= TestHighAvailabilityGate
 E2E_RESTORE_TEST ?= TestAFullEtcdTakesWritesAgain
 E2E_UPGRADE_TEST ?= TestMinorUpgradeGate
 E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
+E2E_ROTATION_TEST ?= TestCARotations
 FLEET_TENANTS ?= 1000
 FLEET_HANGING ?= 0.1
 FLEET_DELAY ?= 0s
@@ -34,7 +35,7 @@ KUBE_SCHEDULER_BINARIES = LODIA_KUBE_SCHEDULER_DIR="$$(go run ./test/schedulerbi
 CHART = charts/lodia
 LOADER_MODULES = $(wildcard test/admissionconfig/* test/auditpolicy/*)
 CONTROLLER_PACKAGES = $(notdir $(patsubst %/.,%,$(wildcard internal/controller/*/.)))
-RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/discoveryserver ./internal/konnectivitygate ./internal/metrics ./internal/objectstore ./internal/secretcache ./internal/signer ./internal/tenantclient ./internal/tunnel ./internal/volumewatch
+RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/discoveryserver ./internal/etcd/agent ./internal/konnectivitygate ./internal/metrics ./internal/objectstore ./internal/secretcache ./internal/signer ./internal/tenantclient ./internal/tunnel ./internal/volumewatch
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go internal/envoygateway/zz_generated.deepcopy.go api/crds/*.yaml $(CHART)/files/crds/*.yaml $(CHART)/files/policies/*.yaml $(CHART)/files/rbac/*.yaml docs/reference/api.md
@@ -127,11 +128,12 @@ test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RAC
 
 # The tests of health hold a pass to its Timeout and at most 150 ms more, so no other suite runs beside them.
 .PHONY: test-rest
-test-rest: etcd kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API and of the create of an etcd's StatefulSet on the oldest Kubernetes of a management cluster, that of a rotation of the encryption key on the oldest of a tenant, and those of api/
-	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race $(filter-out ./internal/controller/health,$(RACE_PACKAGES))
+test-rest: etcd kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API, of the start's dry run and of the create of an etcd's StatefulSet on the oldest Kubernetes of a management cluster, that of a rotation of the encryption key on the oldest of a tenant, and those of api/
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARIES) go test -race $(filter-out ./internal/controller/health,$(RACE_PACKAGES))
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race ./internal/controller/health
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
+	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) go test -count=1 -run '^TestTheStartTriesTheNetworkSectionByDryRun$$' ./internal/operator
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) go test -count=1 -run '^(TestAStatefulSetCreatedBetweenTheTwoReadsOfAPassKeepsItsBirth|TestARenderForNoneStoredConflictsWithAStatefulSetThatStands)$$' ./internal/etcd
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(ETCD_BINARIES) go test -count=1 -run '^TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer$$' ./internal/controller/datastore
 	cd api && go test ./...
@@ -457,8 +459,16 @@ e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the
 .PHONY: e2e-rotation
 e2e-rotation: E2E_TAGS = e2e,rotation
 e2e-rotation: E2E_TIMEOUT = 110m
-e2e-rotation: E2E_RUN = TestCARotations
-e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation with one of the ServiceAccount key and one of the encryption key beside it, then one of the internal CAs, and beside the last three CAs' a client CA rotation with Revoke and a grace in which one of the nodes joins again, on a kind cluster of its own that it deletes afterwards
+e2e-rotation: E2E_RUN = $(E2E_ROTATION_TEST)
+e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation with one of the ServiceAccount key and one of the encryption key beside it, then one of etcd's CA and one of the front proxy's, and beside the last three CAs' a kubelet signer rotation with a grace in which one of the nodes joins again, and a kubelet signer rotation with no grace, on a kind cluster of its own that it deletes afterwards; E2E_ROTATION_TEST=TestKeysLostUnderTwoNodes or TestTheManagementClusterFromYesterday runs the commands of the pages for a lost key or a restored management cluster instead
+	$(e2e-on-kind)
+
+.PHONY: e2e-every-rotation
+e2e-every-rotation: E2E_TAGS = e2e,hold
+e2e-every-rotation: E2E_TIMEOUT = 80m
+e2e-every-rotation: E2E_RUN = TestEveryRotationAtOnce
+e2e-every-rotation: E2E_KIND_CONFIG = test/e2e/testdata/kind-ha.yaml
+e2e-every-rotation: ## a rotation of every credential at once, of a tenant behind the Gateway with three API servers and three members of etcd, under a loop outside and one in a pod, on a kind cluster of its own from kind-ha.yaml that it deletes afterwards with the DNS container the gate starts
 	$(e2e-on-kind)
 
 .PHONY: conformance-gateway

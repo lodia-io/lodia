@@ -89,6 +89,7 @@ func storeBundle(t *testing.T, cp *lodiav1alpha1.ControlPlane, list ...*x509.Cer
 }
 
 func TestATenantsFirstSecretsAreStampedAndAPassThatChangesNothingKeepsTheirStamps(t *testing.T) {
+	t.Parallel()
 	cp, r, now, start := stampedTenant(t, "trust-first")
 	if got, want := restartTimesOf(t, cp), allRestartingAt(start); !maps.Equal(got, want) {
 		t.Errorf("a new tenant has the stamps %v, want %v", got, want)
@@ -102,6 +103,7 @@ func TestATenantsFirstSecretsAreStampedAndAPassThatChangesNothingKeepsTheirStamp
 }
 
 func TestAChangeOfWhatIsReadOnlyAtAStartMovesItsStampAlone(t *testing.T) {
+	t.Parallel()
 	broken := func(names ...string) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			for _, name := range names {
@@ -140,44 +142,29 @@ func TestAChangeOfWhatIsReadOnlyAtAStartMovesItsStampAlone(t *testing.T) {
 	}
 }
 
-func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *testing.T) {
+func TestACertificateLeavingTheBundleMovesItsStampUnlessNothingItSignedCounts(t *testing.T) {
 	for _, c := range []struct {
 		name   string
-		extra  func(*testing.T, *certs.Certificate, time.Time) *x509.Certificate
+		extra  func(*testing.T, time.Time) *x509.Certificate
 		stamps bool
 	}{
-		{"a root of another client CA", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
+		{"a root of another client CA", func(t *testing.T, at time.Time) *x509.Certificate {
 			return newCA(t, "client-ca@1", at, time.Hour)
 		}, true},
-		{"an expired root", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
+		{"an expired root", func(t *testing.T, at time.Time) *x509.Certificate {
 			return newCA(t, "client-ca@1", at.Add(-2*time.Hour), time.Hour)
 		}, true},
-		{"a request CA that a renewal replaced", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
+		{"a request CA that a renewal replaced", func(t *testing.T, at time.Time) *x509.Certificate {
 			return newCA(t, "kubeconfig-requests-ca@1", at.Add(-time.Hour), 100*time.Hour)
 		}, false},
-		{"an expired kubelet signer", func(t *testing.T, clientCA *certs.Certificate, at time.Time) *x509.Certificate {
-			return issue(t, clientCA, certs.Profile{CommonName: "kubelet-signer@1", CA: true}, at.Add(-2*time.Hour))
-		}, false},
-		{"a signer of another CA", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
-			root, err := certs.NewCA("someone-ca@1", at, time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at)
-		}, true},
-		{"an expired signer of another CA", func(t *testing.T, _ *certs.Certificate, at time.Time) *x509.Certificate {
-			root, err := certs.NewCA("someone-ca@1", at.Add(-2*time.Hour), 3*time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at.Add(-2*time.Hour))
+		{"an expired kubelet signer", func(t *testing.T, at time.Time) *x509.Certificate {
+			return newCA(t, "kubelet-signer@1", at.Add(-2*time.Hour), time.Hour)
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(strings.ToLower(c.name), " ", "-"))
 			stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
-			clientCA := parseTLS(t, secretOf(t, cp, "dev-cakey-client"))
-			extra := c.extra(t, clientCA, start)
+			extra := c.extra(t, start)
 			storeBundle(t, cp, append(stored, extra)...)
 			later := start.Add(time.Minute)
 			now.SetTime(later)
@@ -198,6 +185,7 @@ func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *t
 }
 
 func TestARenewalMovesTheStampOfKonnectivityServersCertificateAlone(t *testing.T) {
+	t.Parallel()
 	cp, r, now, start := stampedTenant(t, "trust-joining")
 	before := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 	now.SetTime(start.Add(41 * time.Minute))
@@ -216,6 +204,7 @@ func TestARenewalMovesTheStampOfKonnectivityServersCertificateAlone(t *testing.T
 }
 
 func TestABundleWrittenAgainOrWithoutItsStampIsStamped(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		write func(*testing.T, *lodiav1alpha1.ControlPlane)
@@ -247,6 +236,7 @@ func TestABundleWrittenAgainOrWithoutItsStampIsStamped(t *testing.T) {
 }
 
 func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
+	t.Parallel()
 	cp, r, now, start := stampedTenant(t, "trust-restart")
 	stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 	storeBundle(t, cp, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)
@@ -274,6 +264,7 @@ func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
 }
 
 func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
+	t.Parallel()
 	none := func(time.Time) time.Time { return time.Time{} }
 	ahead := func(start time.Time) time.Time { return start.Add(time.Hour) }
 	for _, c := range []struct {
@@ -305,6 +296,7 @@ func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
 }
 
 func TestTwoReductionsWithinASecondGiveTwoStamps(t *testing.T) {
+	t.Parallel()
 	cp, r, now, start := stampedTenant(t, "trust-same-second")
 	stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 	var stamps []string
@@ -323,15 +315,6 @@ func TestTwoReductionsWithinASecondGiveTwoStamps(t *testing.T) {
 func newCA(t *testing.T, name string, at time.Time, lifetime time.Duration) *x509.Certificate {
 	t.Helper()
 	c, err := certs.NewCA(name, at, lifetime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c.Cert
-}
-
-func issue(t *testing.T, ca *certs.Certificate, p certs.Profile, at time.Time) *x509.Certificate {
-	t.Helper()
-	c, err := ca.Issue(p, at, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -131,7 +131,7 @@ func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonUnsupported)
 	})
-	if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Message != "spec.version v1.99.0 is not of a minor Lodia runs: 1.35, 1.36, 1.37, 1.38" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Message != "spec.version v1.99.0 is not of a minor Lodia runs: 1.36, 1.37, 1.38" {
 		t.Errorf("Progressing says %q", c.Message)
 	}
 }
@@ -163,7 +163,7 @@ func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 	buildertest.DeleteSecret(t, k8s, cp, "dev-cakey-front-proxy")
 	certificatesFirst := func() error {
 		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing, "CertificatesReady: "+c.Message+"; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1)
+		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonKeyMissing, "CertificatesReady: "+c.Message+"; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1)
 	}
 	testenv.Eventually(t, certificatesFirst)
 

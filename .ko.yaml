@@ -1,5 +1,7 @@
 # The base image releases-and-support names, pinned by digest.
 defaultBaseImage: gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+# Without grpcnotrace gRPC brings pages on its calls, which nothing here serves, and beside them the linker drops no unused method
+# (https://github.com/grpc/grpc-go/blob/v1.86.0/trace_notrace.go#L23-L25).
 builds:
   - id: lodia
     main: ./cmd/lodia
@@ -9,11 +11,14 @@ builds:
     main: ./cmd/lodia-signer
     flags:
       - -buildvcs=false
+      - -tags=grpcnotrace
   - id: lodia-exec
     main: ./cmd/lodia-exec
     flags:
       - -buildvcs=false
+      - -tags=grpcnotrace
   - id: lodia-etcd
     main: ./cmd/lodia-etcd
     flags:
       - -buildvcs=false
+      - -tags=grpcnotrace

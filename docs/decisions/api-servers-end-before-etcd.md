@@ -26,8 +26,7 @@ Decided 2026-12-21.
 ## Why
 
 - **Without etcd kube-apiserver does not end.**
-  Before it exits it gives up its leases, and waits for a lock that their renewal holds while it calls etcd.
-  From 1.36 on it is [the lease for its peers](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/reconcilers/peer_endpoint_lease.go#L162-L164), on 1.35 [that of its identity](https://github.com/kubernetes/kubernetes/blob/v1.35.0/staging/src/k8s.io/component-helpers/apimachinery/lease/controller.go#L129-L132).
+  Before it exits it gives up [the lease of its identity](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/component-helpers/apimachinery/lease/controller.go#L127-L137), and waits for a lock that the renewal holds while it calls etcd.
   So the kubelet killed each one after the 90 seconds of its grace.
   With etcd it ends in some 16 seconds, 15 of which are [Lodia's own pause](konnectivity.md).
 - A cloud takes a while to remove a load balancer, and the garbage collector came to the Services only 6 to 32 seconds after the delete.

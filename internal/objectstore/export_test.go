@@ -4,7 +4,9 @@
 package objectstore
 
 import (
+	"context"
 	"crypto/x509"
+	"net"
 	"net/http"
 	"time"
 )
@@ -27,6 +29,19 @@ func SetEnding(d time.Duration) func() {
 	return func() { ending = was }
 }
 
+func SetLeaving(d time.Duration) func() {
+	was := leaving
+	leaving = d
+	return func() { leaving = was }
+}
+
 func (h *Handle) TrustRoots(pool *x509.CertPool) {
 	h.client.Options().HTTPClient.(*patient).client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+}
+
+func (h *Handle) ConnectBy(dial func(ctx context.Context, network, address string) (net.Conn, error)) {
+	client := h.client.Options().HTTPClient.(*patient).client
+	transport := client.Transport.(*http.Transport)
+	transport.DialContext = dial
+	newPatient(client, transport)
 }

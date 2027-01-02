@@ -60,6 +60,8 @@ type Config struct {
 	Name, PeerURL, Token string
 	// With TLS the member refuses a client without a certificate of its CA.
 	TLS *TLS
+	// With GRPCAlone the client port serves no HTTP, which gets another port.
+	GRPCAlone bool
 }
 
 // TLS names the files of a CA and of one certificate of it, which the member serves with and a client signs in with.
@@ -114,9 +116,14 @@ func Start(t testing.TB, cfg Config) *Member {
 // StartEngine starts the etcd of versions.EngineEtcdVersion.
 func StartEngine(t testing.TB, cfg Config) *Member {
 	t.Helper()
+	return StartEngineCluster(t, 1, func(_ int, c *Config) { *c = cfg }).Members[0]
+}
+
+func StartEngineCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Cluster {
+	t.Helper()
 	c := newCluster(t)
 	c.env, c.wanted = EngineBinaryEnv, versions.EngineEtcdVersion
-	return c.start(1, func(_ int, c *Config) { *c = cfg }).Members[0]
+	return c.start(n, configure)
 }
 
 // EngineBinary is the path of the etcd of versions.EngineEtcdVersion, for a test that lets lodia-etcd start it.
@@ -229,6 +236,16 @@ func (m *Member) Kill() {
 	_ = m.proc.cmd.Process.Kill()
 	<-m.proc.done
 	m.proc.cancel()
+}
+
+// Signal is for SIGSTOP and SIGCONT, and a member that stands still has to go on before the test ends.
+func (m *Member) Signal(signal os.Signal) {
+	m.cluster.t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.proc.cmd.Process.Signal(signal); err != nil {
+		m.cluster.t.Fatal(err)
+	}
 }
 
 // Restart starts the member on the data that it has, so that a Token in cfg changes nothing.
@@ -409,6 +426,9 @@ func (m *Member) launch(binary, state, initial string) {
 	}
 	if m.cfg.NoStrictReconfigCheck {
 		args = append(args, "--strict-reconfig-check=false")
+	}
+	if m.cfg.GRPCAlone {
+		args = append(args, "--listen-client-http-urls", strings.TrimSuffix(m.ClientURL, port)+"0")
 	}
 	if m.cfg.TLS != nil {
 		args = append(args, "--client-cert-auth", "--trusted-ca-file", m.cfg.TLS.CACert, "--cert-file", m.cfg.TLS.Cert, "--key-file", m.cfg.TLS.Key)

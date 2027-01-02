@@ -15,6 +15,7 @@ import (
 )
 
 func TestEachWayPodsGoIsNamedInTheCertificates(t *testing.T) {
+	t.Parallel()
 	const elb = "a1b2c3.elb.example.test"
 	loadBalancer := func(host lodiav1alpha1.EndpointHost) lodiav1alpha1.Endpoint {
 		return lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: host}}

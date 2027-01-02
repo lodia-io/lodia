@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,9 +29,11 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/controller/pki"
 )
 
 func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-apiserver")
@@ -237,64 +238,138 @@ func (a *tenantAuthn) AddUser(user envtest.User, base *rest.Config) (*rest.Confi
 	return out, err
 }
 
-func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
-	for _, way := range []lodiav1alpha1.KubeletCertificates{lodiav1alpha1.KubeletCertificatesKeep, lodiav1alpha1.KubeletCertificatesRevoke} {
-		t.Run(string(way), func(t *testing.T) {
-			t.Parallel()
-			cp, r, clock := rotatingTenant(t, "pki-rotation-tenant-"+strings.ToLower(string(way)))
-			secrets := secretsOf(t, cp)
-			cfg, _, bundleFile := tenantReading(t, secrets)
-			follow := func() {
-				t.Helper()
-				next := bundleFile + ".next"
-				if err := os.WriteFile(next, secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey], 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(next, bundleFile); err != nil {
-					t.Fatal(err)
-				}
-			}
-			pass(t, r, clock, cp)
-			signer := parseTLS(t, secrets["dev-kubelet-signer"])
-			leaf, err := signer.Issue(certs.Profile{CommonName: "system:node:n1", Organizations: []string{"system:nodes"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			node := presenting(t, cfg, leaf)
-			old := fromKubeconfig(t, cfg, secrets["dev-lodia-kubeconfig"])
-			expectUser(t, node, "system:node:n1")
-			expectUser(t, old, "lodia:operator")
+type tenantAPI struct {
+	cp     *lodiav1alpha1.ControlPlane
+	r      *pki.Part
+	clock  *clocktesting.FakePassiveClock
+	cfg    *rest.Config
+	bundle string
+	first  map[string]*corev1.Secret
+}
 
-			o := newRotation(t, cp, "rotate", 0, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
-			begun(t, r, clock, cp, o)
-			renewed := fromKubeconfig(t, cfg, secretOf(t, cp, "dev-lodia-kubeconfig"))
-			expectUser(t, renewed, "lodia:operator")
-			follow()
-			probe, err := parseTLS(t, secretOf(t, cp, "dev-cakey-client")).Issue(certs.Profile{CommonName: "probe", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			waitFor(t, 30*time.Second, func() bool { return userOf(t, presenting(t, cfg, probe)) == "probe" })
-			expectUser(t, renewed, "lodia:operator")
-			expectUser(t, old, "lodia:operator")
-			expectUser(t, node, "system:node:n1")
+func underAPI(t *testing.T, namespace string) *tenantAPI {
+	t.Helper()
+	a := &tenantAPI{}
+	a.cp, a.r, a.clock = rotatingTenant(t, namespace)
+	a.first = secretsOf(t, a.cp)
+	a.cfg, _, a.bundle = tenantReading(t, a.first)
+	pass(t, a.r, a.clock, a.cp)
+	return a
+}
 
-			handedOver(t, r, clock, cp)
-			drained(t, r, clock, cp)
-			follow()
-			waitFor(t, 30*time.Second, func() bool { return userOf(t, old) == "" })
-			switch way {
-			case lodiav1alpha1.KubeletCertificatesKeep:
-				expectUser(t, node, "system:node:n1")
-			default:
-				expectUser(t, node, "")
-			}
-
-			reportTrustLost(t, cp)
-			reconcileOnce(t, r, cp)
-			expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-		})
+func (a *tenantAPI) follow(t *testing.T) {
+	t.Helper()
+	next := a.bundle + ".next"
+	if err := os.WriteFile(next, secretOf(t, a.cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey], 0o600); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.Rename(next, a.bundle); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (a *tenantAPI) signs(t *testing.T, ca *certs.Certificate, name string, groups ...string) *rest.Config {
+	t.Helper()
+	leaf, err := ca.Issue(certs.Profile{CommonName: name, Organizations: groups, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return presenting(t, a.cfg, leaf)
+}
+
+func (a *tenantAPI) becomes(t *testing.T, cfg *rest.Config, want string) {
+	t.Helper()
+	waitFor(t, 30*time.Second, func() bool { return userOf(t, cfg) == want })
+}
+
+func (a *tenantAPI) completes(t *testing.T, o *lodiav1alpha1.CredentialRotation) {
+	t.Helper()
+	reportTrustLost(t, a.cp)
+	reconcileOnce(t, a.r, a.cp)
+	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+}
+
+func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
+	t.Parallel()
+	a := underAPI(t, "pki-rotation-tenant")
+	node := a.signs(t, parseTLS(t, a.first["dev-kubelet-signer"]), "system:node:n1", "system:nodes")
+	old := fromKubeconfig(t, a.cfg, a.first["dev-lodia-kubeconfig"])
+	expectUser(t, node, "system:node:n1")
+	expectUser(t, old, "lodia:operator")
+
+	o := newRotation(t, a.cp, "rotate", 0)
+	begun(t, a.r, a.clock, a.cp, o)
+	renewed := fromKubeconfig(t, a.cfg, secretOf(t, a.cp, "dev-lodia-kubeconfig"))
+	expectUser(t, renewed, "lodia:operator")
+	a.follow(t)
+	a.becomes(t, a.signs(t, parseTLS(t, secretOf(t, a.cp, "dev-cakey-client")), "probe"), "probe")
+	expectUser(t, renewed, "lodia:operator")
+	expectUser(t, old, "lodia:operator")
+
+	drained(t, a.r, a.clock, a.cp)
+	a.follow(t)
+	a.becomes(t, old, "")
+	expectUser(t, node, "system:node:n1")
+	expectUser(t, renewed, "lodia:operator")
+	a.completes(t, o)
+}
+
+func TestAKubeletSignerRotationUnderATenantAPIServer(t *testing.T) {
+	t.Run("with a grace, in which a component's kubeconfig leaks", func(t *testing.T) {
+		t.Parallel()
+		a := underAPI(t, "pki-signer-tenant-grace")
+		node := a.signs(t, parseTLS(t, a.first["dev-kubelet-signer"]), "system:node:n1", "system:nodes")
+		leaked := presenting(t, a.cfg, leafOf(t, a.first["dev-controller-manager-kubeconfig"]))
+		o := newRotation(t, a.cp, "nodes", 604800, ofSigner)
+		signerBegun(t, a.r, a.clock, a.cp, o)
+		a.follow(t)
+		next := readClientCAs(t, a.cp).next
+		handedOver(t, a.r, a.clock, a.cp)
+		joined := a.signs(t, parseTLS(t, secretOf(t, a.cp, "dev-kubelet-signer")), "system:node:n2", "system:nodes")
+		a.becomes(t, joined, "system:node:n2")
+		since := sinceOn(t, secretOf(t, a.cp, "dev-kubelet-signer"))
+
+		leak := newRotation(t, a.cp, "leak", 0)
+		begun(t, a.r, a.clock, a.cp, leak)
+		drained(t, a.r, a.clock, a.cp)
+		a.follow(t)
+		a.becomes(t, leaked, "")
+		expectUser(t, node, "system:node:n1")
+		expectUser(t, joined, "system:node:n2")
+		a.completes(t, leak)
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+
+		a.clock.SetTime(since.Add(7 * day))
+		reconcileOnce(t, a.r, a.cp)
+		a.follow(t)
+		a.becomes(t, node, "")
+		expectUser(t, joined, "system:node:n2")
+		if s := readClientCAs(t, a.cp); !s.signer.Equal(next) {
+			t.Errorf("%s signs, want %s", s.signer.Subject.CommonName, next.Subject.CommonName)
+		}
+		a.completes(t, o)
+	})
+	t.Run("with 0, before the next one signs", func(t *testing.T) {
+		t.Parallel()
+		a := underAPI(t, "pki-signer-tenant-zero")
+		signer := parseTLS(t, a.first["dev-kubelet-signer"])
+		node := a.signs(t, signer, "system:node:n1", "system:nodes")
+		expectUser(t, a.signs(t, signer, "thief", "system:masters"), "thief")
+		o := newRotation(t, a.cp, "leak", 0, ofSigner)
+		signerBegun(t, a.r, a.clock, a.cp, o)
+		a.follow(t)
+		a.becomes(t, node, "")
+		if s := readClientCAs(t, a.cp); !s.signer.Equal(signer.Cert) || s.next == nil {
+			t.Fatal("the new signer signs before every API server has lost the old one")
+		}
+		expectUser(t, a.signs(t, signer, "thief", "system:masters"), "")
+		expectUser(t, fromKubeconfig(t, a.cfg, a.first["dev-lodia-kubeconfig"]), "lodia:operator")
+
+		handedOver(t, a.r, a.clock, a.cp)
+		expectUser(t, a.signs(t, parseTLS(t, secretOf(t, a.cp, "dev-kubelet-signer")), "system:node:n1", "system:nodes"), "system:node:n1")
+		a.clock.SetTime(sinceOn(t, secretOf(t, a.cp, "dev-kubelet-signer")))
+		a.completes(t, o)
+	})
 }
 
 func presenting(t *testing.T, cfg *rest.Config, c *certs.Certificate) *rest.Config {

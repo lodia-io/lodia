@@ -4,9 +4,9 @@ description: "Every alert of Lodia: what it means for the cluster, how urgent it
 
 # Alerts
 
-`metrics.rules.enabled` turns on the chart's 21 alerts for prometheus-operator.
+`metrics.rules.enabled` turns on 23 alerts for prometheus-operator.
 
-**Critical** means that a cluster's API, etcd, the link to its nodes or Lodia itself is down.
+**Critical**: a cluster's API, etcd, the link to its nodes or Lodia is down, or a key is lost.
 **Warning** can wait until morning.
 An alert outlives its cause by four minutes.
 A paused cluster raises almost none.
@@ -30,10 +30,10 @@ Lodia's log says why: search for `"controller":"<name>"`.
 ### LodiaCacheBehind
 
 Critical, after 5 minutes.
-Lodia sees its own changes too late, or cannot list its objects at its start, so clusters wait.
+Lodia sees its changes too late, or cannot list its objects at start, so clusters wait.
 Its log names the kind: search for `the cache has been behind` or `"error":"list`.
 Delete the pod that logs it: the other has its own watches.
-If the error stays, every cluster waits: look at the management cluster's API server.
+If the error stays, look at the management cluster's API server.
 
 ### LodiaHealthSamplingLate
 
@@ -64,7 +64,7 @@ Mend the link first; the message of `ControllerManagerHeld` says what blocks the
 
 Warning, after 15 minutes.
 A component lacks copies, and one more loss is an outage.
-[Look at its pods](troubleshooting.md#a-pod-does-not-start) and their nodes.
+[Look at its pods](troubleshooting.md#a-pod-does-not-start).
 
 ### LodiaControlPlaneDeletionStuck
 
@@ -82,15 +82,13 @@ See [etcd lost its quorum](../runbooks/etcd-quorum.md).
 ### LodiaEtcdSpaceNearQuota
 
 Warning, after 15 minutes.
-More than 80% of etcd's quota is in use, or was within the last ten minutes.
-That includes an etcd that fills up every few minutes, not every quarter-hour.
+More than 80% of etcd's quota is in use, or was ten minutes ago.
 [Find what fills it](../runbooks/etcd-full.md) before the API refuses changes.
 
 ### LodiaEtcdMemberRestored
 
 Warning, for a day.
-etcd lost its data and came back from snapshots.
-The writes since the last snapshot are lost: tell the cluster's owner.
+etcd lost its data and came back without the writes since the last snapshot: tell the cluster's owner.
 
 ### LodiaEtcdMemberStartedEmpty
 
@@ -106,11 +104,10 @@ Warning, after 30 minutes.
 - `BackupFailed`: no new ones arrive; the message names the log with the reason.
   A single etcd that restarts meanwhile may stay down.
 - `RehearsalFailed`, and a Job failed: create a [`Backup`](../guides/backup.md), which takes a full snapshot.
-  If `BackupReady` then names a Job to delete, delete it: the next trial starts at once.
+  Delete the Job that `BackupReady` then names, and the next trial starts at once.
 - `RehearsalFailed`, and none worked for days: mend what the message names.
 
 `BackupReady` is true again some 20 minutes after the next trial starts, or after the next daily snapshot with `deltaSnapshotPeriodSeconds: 0`.
-After a pause of over two days it can fire until then.
 
 ## Upgrades and maintenance
 
@@ -135,14 +132,13 @@ Look at [its new pods' events](troubleshooting.md#a-pod-does-not-start).
 ### LodiaMaintenanceSlotHeldLong
 
 Warning, after an hour.
-One cluster's long update keeps others waiting.
-The message of `Progressing` says why.
+One cluster's long update keeps others waiting, and `Progressing` says why.
 
 ### LodiaMaintenanceHalted
 
 Warning, after 15 minutes.
 Failed or paused clusters hold every maintenance slot, so Lodia updates no other.
-Find and mend them, as in [An upgrade is stuck](../runbooks/stuck-upgrade.md):
+Find and [mend them](../runbooks/stuck-upgrade.md):
 
 ```sh
 kubectl get controlplanes -A -o jsonpath=\
@@ -162,3 +158,15 @@ The cluster's Kubernetes goes out of support.
 Warning, 14 days before the date.
 Lodia has not renewed a certificate, or a member of etcd has not taken the new one.
 The cluster is paused, or the message of `CertificatesReady` or `DatastoreReady` says why.
+
+### LodiaRotationStalled
+
+Warning, after 3 hours.
+A rotation [does not end](../guides/rotate-credentials.md#if-a-rotation-does-not-end), or never begins: then delete its object and, unless the cluster is gone, create another.
+
+### LodiaRotationCutsNodesOff
+
+Warning, 3 days before.
+A rotation then cuts off each node with the old [CA](../guides/rotate-cluster-ca.md#which-nodes-still-trust-the-old-ca) or [certificate](../guides/rotate-kubelet-signer.md#which-nodes-still-have-the-old-certificate).
+If none is left, and with `ClusterCA` no old kubeconfig, lower its `gracePeriodSeconds` to 1.
+With `KubeletSigner` and a [`cluster-signing-duration`](kubelet-certificates.md) below the grace, do nothing: each node renews in time.

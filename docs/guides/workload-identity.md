@@ -81,7 +81,7 @@ Your documents need the public keys that the cluster gives here:
 kubectl --kubeconfig prod-eu.kubeconfig get --raw /openid/v1/jwks
 ```
 
-Let no cache keep the documents for more than an hour, neither a CDN nor a client by their `max-age`.
+Let caches keep the documents for an hour at most, in all: the time of a CDN and the `max-age` of a client add up.
 Lodia gives a new key that long to reach everybody before it signs.
 
 [A rotation of the ServiceAccount key](rotate-serviceaccount-key.md) changes them, and the message of its object says when:
