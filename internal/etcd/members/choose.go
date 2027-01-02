@@ -91,13 +91,8 @@ func (r *reading) outliving(m memory, now time.Time) []step {
 
 func (r *reading) reclaiming(m memory, now time.Time) []step {
 	var steps []step
-	for i := range r.members {
-		switch {
-		case r.reclaims(i, m, now):
-			steps = append(steps, step{do: deleteClaim, of: i, waits: r.claim(i) + " is to be deleted"})
-		case r.withheld(i):
-			steps = append(steps, step{waits: fmt.Sprintf("%s is not wanted, and is deleted once %s is healthy again: %s", r.claim(i), r.pod(0), r.unsound(0))})
-		}
+	for _, i := range r.which(func(i int) bool { return r.reclaims(i, m, now) }) {
+		steps = append(steps, step{do: deleteClaim, of: i, waits: r.claim(i) + " is to be deleted"})
 	}
 	return steps
 }
@@ -130,6 +125,9 @@ func onRecord(r *reading, m memory, now time.Time) []step {
 		if waits := cmp.Or(r.unclaimed(i), r.stranded(i, m, now), r.stuck(i), r.notNoted(i)); waits != "" && r.isWanted(i) {
 			steps = append(steps, step{waits: waits})
 		}
+	}
+	for _, i := range r.which(r.withheld) {
+		steps = append(steps, step{waits: fmt.Sprintf("%s is not wanted, and is deleted once %s is healthy again: %s", r.claim(i), r.pod(0), r.unsound(0))})
 	}
 	for i := range r.members {
 		if r.neverRan(i) && r.joins(i) != nil && r.live(i) && r.members[i].word == nil {

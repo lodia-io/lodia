@@ -200,6 +200,9 @@ func (r *reading) leaving(i int, m memory, now time.Time) string {
 	default:
 		return is + ", and leaves the etcd cluster once the others serve"
 	}
+	if lost := r.bereft(at, m, now); lost != "" && !r.taken(at) {
+		ails = string(lost) + ", and no Node takes the pod with a new volume"
+	}
 	return cmp.Or(r.unclaimed(at), fmt.Sprintf("%s, and leaves the etcd cluster once %s is healthy again: %s", is, r.pod(at), ails))
 }
 
@@ -330,6 +333,8 @@ func awaits(r *reading) string {
 	// @todo: a person deletes the pod until etcd-io/etcd#22524 is mended in the etcd that runs (todo.md).
 	case r.members[i].answer != nil:
 		return fmt.Sprintf("the etcd in %s answers, and reads nothing through its quorum: delete the pod if it stays so", r.pod(i))
+	case r.members[i].page == nil && r.outdated(i) && r.astray(i) != "":
+		return fmt.Sprintf("%s of an older template does not answer, and is not replaced while %s", r.pod(i), r.astray(i))
 	case r.members[i].page == nil:
 		return r.pod(i) + " does not answer"
 	case r.says(i, etcdpage.StateFailed) && r.begun(start) != "":
