@@ -50,7 +50,7 @@ These changes, which Lodia starts by itself, wait for the cluster's window:
 - a patch version, if you let Lodia take them.
 
 The renewal of certificates does not wait.
-About every eight months it restarts etcd, and a single one takes the API with it for 20 seconds.
+About every eight months it restarts etcd, and with a single one the API is down meanwhile.
 With konnectivity before v0.37.3, as on Kubernetes 1.36, the API server restarts, too.
 
 ```yaml

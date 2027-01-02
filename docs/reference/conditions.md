@@ -96,10 +96,10 @@ A `Backup` being deleted with its copy has `CopyDeleted`; where the copy stays, 
 
 | Reason | What it means, and what to do |
 |---|---|
-| `Provisioning` | etcd is being made, or the message names what it lacks. If this stays, read the events and logs of its pods and etcd-druid. |
-| `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member comes back by itself once its bucket answers. |
+| `Provisioning` | etcd is being made, or the message names what it lacks. If this stays, read the events and logs of its pods. |
+| `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single one that restarts comes back by itself. |
 | `SpaceExceeded` | [etcd is full](../runbooks/etcd-full.md). Within minutes Lodia frees what it can. |
-| `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
+| `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-restart-the-rest), or [replace the cluster](../guides/replace.md). |
 | `VolumesExist` | Disks of another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself). If they are an earlier cluster's and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
 | `Restoring` | The `Backup` is being copied in. |

@@ -1,5 +1,5 @@
 ---
-description: "Runbook: etcd of a hosted cluster has no leader or lost its quorum. Bring the members back, or restore from a snapshot."
+description: "Runbook: etcd of a hosted cluster has no leader or does not answer. See what keeps it down, bring it back, and go on when its disk is lost."
 ---
 
 # etcd lost its quorum
@@ -7,25 +7,32 @@ description: "Runbook: etcd of a hosted cluster has no leader or lost its quorum
 Alert: [`LodiaEtcdNoLeader`](../operate/alerts.md#lodiaetcdnoleader).
 `DatastoreReady` says `QuorumLost`.
 
-Too few members of the cluster's etcd work to agree on a write.
+Too few members of the cluster's etcd work to agree on a write: where it has only one, that one is down.
 The cluster's API is down, and its pods keep running.
 
-A single member that restarts shows the same for a minute, and comes back by itself while its bucket answers.
+A single etcd that restarts shows the same for a short while, and comes back by itself.
 
-## 1. See what the members do
+## 1. See what keeps it down
 
 ```sh
-kubectl -n team-a get pods -o wide -l app.kubernetes.io/part-of=prod-eu-etcd
+kubectl -n team-a get controlplane prod-eu \
+  -o jsonpath='{.status.conditions[?(@.type=="DatastoreReady")].message}{"\n"}'
+kubectl -n team-a get pods -o wide -l lodia.io/control-plane=prod-eu,app.kubernetes.io/name=etcd
+```
+
+The message names the pod, what it waits for, and how its etcd last ended.
+For more, read etcd's own log, and with `--previous` the one before its last restart:
+
+```sh
+kubectl -n team-a logs prod-eu-etcd-0 -c etcd --tail=50
 ```
 
 ## 2. Bring them back
 
-Two working members of three are enough.
-
-- **Their node is down:** bring it back.
-  If it is gone for good, [let its pods go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost), and they start on another node if their disks can follow.
-- **`OOMKilled` in their last state:** raise the memory limit in `etcd.resources` of the `DatastoreClass`, with its request.
-  For the container `backup-restore` it is `etcd.sidecarResources`.
+- **The node is down:** bring it back, and etcd comes back with it.
+  If the node is gone for good, [let its pods go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost), and etcd starts on another one if its disk can follow.
+- **`Pending`:** the message says what the pod waits for.
+- **`OOMKilled`, the code 137 or the signal 9:** raise the memory limit in `etcd.resources` of the `DatastoreClass`, with its request.
   Every other cluster on the class restarts its etcd for this, too, each in its window.
   Then let this cluster take it at once:
 
@@ -34,93 +41,87 @@ Two working members of three are enough.
       lodia.io/maintain-requested-at="$(date -u +%FT%TZ)"
     ```
 
-    On a management cluster older than 1.37, also delete the pods that still run with the old limit.
+    Within a few minutes Lodia replaces the pod by itself.
 
-- **A single one runs and does not become ready:** it starts only while its bucket answers, and the log of `backup-restore` says what is wrong.
-  Mend the bucket or its credentials, and etcd starts by itself.
-  Do not delete its disk for this: it holds what the bucket lacks.
-- **All of them are ready:** etcd works, and Lodia cannot reach it.
-  [Lodia's log](../operate/troubleshooting.md) says why after `list the etcd's members`; a network policy may stand between them.
-- **`Pending`:** their events say what they wait for.
-- **One disk is gone for good:** delete the claim and the pod of its member `<n>`, and of no other.
-  The member starts on a new disk and fills up from the other two.
-  A single one comes back from the bucket, as it was at the last snapshot.
-  So [see first when that arrived](#3-if-two-of-three-disks-are-gone): without a snapshot or a bucket the cluster would start empty.
+- **The pod is ready, and the message says `does not answer`:** etcd works, and Lodia cannot reach it.
+  A network policy of yours may stand between them: Lodia's pods call etcd's on the ports 2379 and 2381.
+- **`reads nothing through its quorum`:** if it stays so for a few minutes, delete the pod:
 
     ```sh
-    kubectl -n team-a delete pvc prod-eu-etcd-prod-eu-etcd-<n> --wait=false
-    kubectl -n team-a delete pod prod-eu-etcd-<n>
+    kubectl -n team-a delete pod prod-eu-etcd-0
     ```
 
-## 3. If two of three disks are gone
+- **`starts no etcd on` its volume:** the message ends with the reason.
+  With `Foreign` it is another cluster's: keep it, and go on below.
+  Otherwise mend the disk, or go on as if it were lost.
+- **`marked for deletion`:** somebody has deleted the claim, and the disk goes as soon as the pod ends.
+  Leave the pod and its node alone, copy the disk, and go on below.
+- **`holds no data`**, or a disk that is gone for good: go on below.
 
-Start etcd again from its snapshots in the bucket.
-The writes since the last snapshot are lost, but the nodes and the kubeconfigs stay.
+## 3. If its disk is lost
 
-**Without a bucket, stop here:** the disk that is left is the last copy.
+Lodia never begins an empty etcd in the place of one that had data: it waits for you.
 
-First see when a snapshot last arrived, and in the bucket that there is a `Full-…` file under this `prefix`:
+With a copy of the disk, such as a snapshot of your storage, the cluster goes on as it was at that time.
+Without one it begins empty, and **everything in it is lost**.
 
-```sh
-kubectl -n team-a get lease prod-eu-etcd-full-snap prod-eu-etcd-delta-snap \
-  -o jsonpath='{range .items[*]}{.metadata.name} {.spec.renewTime}{"\n"}{end}'
-kubectl -n team-a get controlplane prod-eu -o jsonpath='{.status.snapshots}{"\n"}'
-```
+1. Pause the cluster, and save its claim:
 
-Keep the old disks, and delete them yourself once all is well:
+    ```sh
+    kubectl -n team-a patch controlplane prod-eu --type merge -p '{"spec":{"paused":true}}'
+    kubectl -n team-a get pvc data-prod-eu-etcd-0 -o yaml > old-claim.yaml
+    ```
 
-```sh
-for n in 0 1 2; do
-  pv=$(kubectl -n team-a get pvc prod-eu-etcd-prod-eu-etcd-$n -o jsonpath='{.spec.volumeName}')
-  kubectl patch pv "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
-done
-```
+2. If anything may still be on the old disk, keep it:
 
-Go on only if the disk that is left says `patched`: the next commands delete its claim.
+    ```sh
+    pv=$(kubectl -n team-a get pvc data-prod-eu-etcd-0 -o jsonpath='{.spec.volumeName}')
+    kubectl patch pv "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+    ```
 
-Stop etcd, and make it forget its members:
+3. Delete etcd and its claim.
+   This lasts until the pod has ended, and if it hangs, the pod sits on a lost node: [let it go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost).
 
-```sh
-kubectl -n team-a annotate etcd prod-eu-etcd druid.gardener.cloud/suspend-etcd-spec-reconcile=
-kubectl -n team-a scale statefulset prod-eu-etcd --replicas=0
-kubectl -n team-a wait pod -l app.kubernetes.io/name=prod-eu-etcd --for=delete --timeout=10m
-kubectl -n team-a delete pvc prod-eu-etcd-prod-eu-etcd-0 prod-eu-etcd-prod-eu-etcd-1 prod-eu-etcd-prod-eu-etcd-2
-kubectl -n team-a delete lease prod-eu-etcd-0 prod-eu-etcd-1 prod-eu-etcd-2
-kubectl -n team-a get configmap prod-eu-etcd-config -o yaml |
-  sed -e '/prod-eu-etcd-[12]:$/d' -e '/- https:..prod-eu-etcd-[12]\./d' -e 's/,prod-eu-etcd-[12]=[^,]*//g' |
-  kubectl replace -f -
-```
+    ```sh
+    kubectl -n team-a delete statefulset prod-eu-etcd
+    kubectl -n team-a delete pvc data-prod-eu-etcd-0
+    ```
 
-If the `wait` runs out, a pod sits on a lost node: [let it go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost), and begin again at the `wait`.
+4. With a copy, make the claim again from it, here from a `VolumeSnapshot`.
+   Lodia knows the disk by these labels and the annotation.
+   To begin empty, leave this step out.
 
-Start one member, which restores itself, and then let etcd-druid add the other two:
+    ```yaml
+    apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: data-prod-eu-etcd-0
+      namespace: team-a
+      labels:
+        app.kubernetes.io/name: etcd
+        lodia.io/control-plane: prod-eu
+        lodia.io/control-plane-uid: <as in old-claim.yaml>
+      annotations:
+        lodia.io/datastore-class: <as in old-claim.yaml>
+    spec:
+      accessModes: [ReadWriteOnce]
+      storageClassName: <as in old-claim.yaml>
+      resources:
+        requests: {storage: <as in old-claim.yaml>}
+      dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: <your snapshot>}
+    ```
 
-```sh
-kubectl -n team-a scale statefulset prod-eu-etcd --replicas=1
-kubectl -n team-a rollout status statefulset prod-eu-etcd --timeout=30m
-kubectl -n team-a annotate etcd prod-eu-etcd druid.gardener.cloud/suspend-etcd-spec-reconcile-
-kubectl -n team-a annotate etcd prod-eu-etcd druid.gardener.cloud/operation=reconcile
-kubectl -n team-a wait controlplane/prod-eu --for=jsonpath='{.status.datastore.readyReplicas}'=3 --timeout=30m
-```
+5. End the pause, and wait for etcd:
 
-The other way is to [replace the cluster](../guides/replace.md) with its newest `Backup`, after which the nodes join again.
+    ```sh
+    kubectl -n team-a patch controlplane prod-eu --type merge -p '{"spec":{"paused":false}}'
+    kubectl -n team-a wait controlplane/prod-eu --for=condition=DatastoreReady --timeout=10m
+    ```
 
-## 4. After a restore, see that the rest restarted
+## 4. Restart the rest
 
 The API server does not know that etcd went back in time, so it goes on showing objects that are gone.
-Lodia notices that and restarts it, and then the controller manager and the scheduler.
-Look two minutes after `DatastoreReady` is true again:
-
-```sh
-kubectl -n team-a get controlplane prod-eu -o jsonpath='{.status.memberRestore}'
-```
-
-Once `completionTime` is there, all three have restarted.
-If it does not come within ten minutes, the message of `Progressing`, `CertificatesReady` or `APIServerReady` says what holds the restart up: mend that.
-If none does, an old pod sits on a lost node: [let it go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost).
-
-If `detectionTime` is missing or older than this loss, Lodia has not noticed.
-Restart the three yourself, in the same order:
+Restart it, and then the controller manager and the scheduler:
 
 ```sh
 kubectl -n team-a rollout restart deployment/prod-eu-kube-apiserver
@@ -132,6 +133,8 @@ kubectl -n team-a rollout restart deployment/prod-eu-kube-controller-manager dep
 The `wait` lets the old API servers end, since for a while they still answer with objects that are gone.
 If it runs out, one of them sits on a lost node: go on with the last command.
 
+Then restart the kubelet on every node: until then it goes on with what it knew, and a node that etcd has lost does not come back.
+Lodia puts its own parts into an empty cluster again, and everything else is yours to install.
+
 Tell the cluster's owner what was lost.
-The controllers in the cluster and the kubelets go on with what they knew until they restart.
-A disk or a load balancer made in those minutes may be left over.
+A disk or a load balancer that the cluster made since the copy may be left over.

@@ -21,9 +21,9 @@ A snapshot holds exactly one cluster, too.
 
 ## Who looks after it
 
-Lodia runs etcd through [etcd-druid](https://gardener.github.io/etcd-druid/), the operator behind Gardener's clusters.
-etcd-druid creates the members, takes the snapshots, defragments, and brings a lost member back.
-Lodia adds the certificates, the network policies, the [`Backup`](../guides/backup.md) and the clean-up after a deleted cluster.
+Lodia does, and what runs is the image that the etcd project publishes.
+Lodia makes the pods, replaces them when their settings change, renews the certificates, writes the network policies, frees a full etcd, and cleans up after a deleted cluster.
+It begins an empty etcd only for a new cluster: where a disk has lost its data, it waits for you.
 
 How an etcd looks is written once, in a `DatastoreClass` that many clusters share: the disk, the quota, the snapshots.
 
@@ -31,14 +31,12 @@ How an etcd looks is written once, in a `DatastoreClass` that many clusters shar
 
 | | One member | Three members |
 |---|---|---|
-| It restarts | the API pauses for about 20 seconds | a few requests may fail |
+| It restarts | the API is down for a short while | a few requests may fail |
 | Its node is lost | the API is down until the node is back, or you [let its pods go](../operate/troubleshooting.md#a-node-of-the-management-cluster-is-lost) | some requests fail for up to a minute, or three minutes if an API server ran there, too |
-| It loses its disk | it comes back from the last snapshot, and the writes of the last few minutes are lost | the other two fill it again, and nothing is lost |
-| It loses its disk, and there is no bucket | the cluster starts again empty | the other two fill it again, and nothing is lost |
+| It loses its disk | the API is down until you [bring back a copy of the disk, or begin empty](../runbooks/etcd-quorum.md#3-if-its-disk-is-lost) | the other two fill it again, and nothing is lost |
 | Two members are gone | | nothing can be written until [you bring the quorum back](../runbooks/etcd-quorum.md) |
 
-So give every class a [bucket for backups](../install/backups.md), and keep it within reach: a single member starts only while its bucket answers.
-A member whose disk is gone for good comes back once you [delete its claim](../runbooks/etcd-quorum.md#2-bring-them-back).
+Without a [bucket for backups](../install/backups.md), the disk of a single member holds the only copy of its cluster.
 
 ## Space
 
