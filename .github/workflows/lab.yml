@@ -1,0 +1,145 @@
+name: lab-split-tests-edges
+
+on:
+  push:
+    branches: [lab/split-tests-edges]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  good:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo good
+
+  fails-once:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: test "$GITHUB_RUN_ATTEMPT" != 1
+
+  too-slow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: sleep 300
+
+  after-a-failure:
+    needs: [fails-once]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo never
+
+  skipped:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo never
+
+  split:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: test ${{ matrix.n }} != 2 || test "$GITHUB_RUN_ATTEMPT" != 1
+
+  word-good:
+    needs: [good]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  word-failed:
+    needs: [good, fails-once]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  word-timed-out:
+    needs: [good, too-slow]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  word-needed-failed:
+    needs: [good, after-a-failure]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  word-skipped:
+    needs: [good, skipped]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  word-split:
+    needs: [split]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          PARTS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$PARTS"
+
+  trim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: |
+          cp -a ~/.cache/go-build "$RUNNER_TEMP/kept"
+          measure() {
+            rm -rf ~/.cache/go-build && cp -a "$RUNNER_TEMP/kept" ~/.cache/go-build
+            [ "$2" = young ] || { find ~/.cache/go-build -type f -exec touch -d '6 days ago' {} +; date -d '6 days ago' +%s > ~/.cache/go-build/trim.txt; }
+            [ "$3" = none ] || date +%s > ~/.cache/go-build/trim.txt
+            go run ./test/etcdbinary work/etcd > /dev/null
+            files=$(find ~/.cache/go-build -type f | wc -l)
+            start=$SECONDS
+            go test -count=1 -run '^$' ./internal/controller/workloads > /dev/null
+            echo "LAB $1: $files files after the first command, $((SECONDS - start)) s for the tests of workloads to be built"
+          }
+          measure 'the cache as it is' young none
+          measure 'six days old' old none
+          measure 'six days old, with a new trim.txt' old new
+          measure 'the cache as it is' young none
+          measure 'six days old' old none
+          measure 'six days old, with a new trim.txt' old new
