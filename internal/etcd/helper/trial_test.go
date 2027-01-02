@@ -874,13 +874,13 @@ func TestAHelperThatIsToldToEndDuringATrialCutsItAndDeletesNothing(t *testing.T)
 	m.say(written(s.word(wordA, true)))
 	p := m.spawn(&m.trial)
 	eventually(t, "the save is restored", m.pausedYet)
-	before := sums(t, m.claim)
+	before, told := sums(t, m.claim), time.Now()
 	if err := p.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	closes(t, "the helper ends without a wait for the program", p.done)
-	if code := p.ProcessState.ExitCode(); code != 143 {
-		t.Errorf("the helper ended with %d, want 143", code)
+	closes(t, "the helper ends", p.done)
+	if code, took := p.ProcessState.ExitCode(), time.Since(told); code != 143 || took > 20*time.Second {
+		t.Errorf("the helper ended with %d after %s, want 143 without a wait for the program, since a pod has 45 s", code, took)
 	}
 	m.unchanged(before)
 	m.nothingRuns()
