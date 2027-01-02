@@ -723,11 +723,12 @@ func TestAVoterWhoseClaimEndsIsMadeAnewAndItsAlarmIsDisarmed(t *testing.T) {
 		}
 		n.notes(&seen, "removed", n.listed(list, 1) == nil)
 		n.notes(&seen, "off the record", !slices.ContainsFunc(n.records().Formed.Voters, func(v etcd.Voter) bool { return v.ID == was }))
+		n.notes(&seen, "its pod ends", n.podOf(1).UID == pod && n.podOf(1).DeletionTimestamp != nil)
 		n.notes(&seen, "another pod", n.podOf(1).UID != "" && n.podOf(1).UID != pod)
-		return len(seen) == 3 && n.vote(3)
+		return slices.Contains(seen, "another pod") && n.vote(3)
 	})
 	w.ends()
-	if want := []string{"removed", "off the record", "another pod"}; !slices.Equal(seen, want) || n.claimOf(1).UID == claim {
+	if want := []string{"removed", "off the record", "its pod ends", "another pod"}; !slices.Equal(seen, want) || n.claimOf(1).UID == claim {
 		t.Errorf("the member goes through %q, want %q, and its claim is %s, was %s", seen, want, n.claimOf(1).UID, claim)
 	}
 	if alarms := n.records().Says.Alarms; len(alarms) != 0 {

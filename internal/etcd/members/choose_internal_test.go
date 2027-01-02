@@ -5,6 +5,7 @@ package members
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"testing"
@@ -14,12 +15,14 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
 )
@@ -803,6 +806,25 @@ func TestANodeTakesThePodOnlyWhereItsSchedulerAndItsClassWould(t *testing.T) {
 	}
 }
 
+func TestTheNodeIsReadOnlyWhereARowMayGoByIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		read *reading
+		want bool
+	}{
+		"of a member that serves in the newest pod":    {three(), false},
+		"of a member that serves in a pod not Ready":   {three(unready(1)), true},
+		"of a member that serves in an older pod":      {three(older(1)), true},
+		"of a member that does not serve":              {three(silent(1)), true},
+		"of a pod that has none":                       {three(silent(1), unplaced(1, time.Hour)), false},
+		"of the newest pod while nobody answers":       {three(shutOut), false},
+		"of the newest pod while another waits for it": {three(shutOut, older(2)), true},
+	} {
+		if got := c.read.judgesNode(1); got != c.want {
+			t.Errorf("the Node %s is read: %t", name, got)
+		}
+	}
+}
+
 func TestOnlyAVolumeThatTheAPIServerDoesNotHaveIsGone(t *testing.T) {
 	for _, c := range []struct {
 		answer error
@@ -818,6 +840,33 @@ func TestOnlyAVolumeThatTheAPIServerDoesNotHaveIsGone(t *testing.T) {
 		if got := read.volumeGone(2); got != c.want {
 			t.Errorf("where the API server answers %v, the volume is gone: %t", c.answer, got)
 		}
+	}
+}
+
+func TestAPodIsReplacedBeforeTheFirstOfItsCertificatesEnds(t *testing.T) {
+	ca, err := certs.NewCA("etcd-ca", now, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := three()
+	pod := read.members[0].pod
+	secrets := fake.NewClientBuilder()
+	for i, lifetime := range []time.Duration{time.Hour, 20 * time.Minute, 2 * time.Hour} {
+		leaf, err := ca.Issue(certs.Profile{CommonName: "etcd", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, now, lifetime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := certs.CertPEM(leaf.Cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := []string{"server", "peer", "client"}[i]
+		secrets.WithObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: map[string][]byte{"tls.crt": text}})
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name}}})
+	}
+	c := &Reconciler{Clock: clocktesting.NewFakePassiveClock(now), Etcd: &etcd.Client{Secrets: secrets.Build()}}
+	if got, want := c.expiry(t.Context(), read, pod), now.Add(20*time.Minute); !got.Equal(want) {
+		t.Errorf("its first certificate ends at %s, want %s", got, want)
 	}
 }
 

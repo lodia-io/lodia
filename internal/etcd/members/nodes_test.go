@@ -63,6 +63,15 @@ func (n *tenant) stays(count int) {
 	}
 }
 
+func (n *tenant) pauses(is bool) {
+	n.t.Helper()
+	n.get(n.in.ControlPlane, "dev")
+	n.in.ControlPlane.Spec.Paused = new(is)
+	if err := env.Client.Update(n.t.Context(), n.in.ControlPlane); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
 func (w *writer) lostByAny() {
 	w.n.t.Helper()
 	for i := range etcd.MostMembers {
@@ -91,6 +100,11 @@ func TestAMemberWhoseNodeIsCutOffVotesAgainOnAnotherAndItsOldEtcdGivesNothing(t 
 
 	n.kubelet.AddNode()
 	n.restart()
+	n.stays(2)
+	n.pauses(true)
+	n.stays(1)
+	n.after(time.Hour)
+	n.pauses(false)
 	n.stays(2)
 	n.after(5*time.Minute - 1)
 	n.stays(2)
@@ -265,13 +279,13 @@ func TestWhatSavesTheClaimIsReadRightBeforeItsDeletion(t *testing.T) {
 	n.passes(1)
 	n.after(5 * time.Minute)
 	n.until("the record has lost the member", func() bool { return len(n.records().Formed.Voters) == 2 })
-	sendsNothingWhere := func(what string, is func(runtime.Object) bool, happens func()) {
+	sendsNothingWhere := func(what string, is func(runtime.Object) bool, happens func() error) {
 		t.Helper()
 		looks := 0
 		n.reads = func(obj runtime.Object) error {
 			if is(obj) {
 				if looks++; looks == 2 {
-					happens()
+					return happens()
 				}
 			}
 			return nil
@@ -282,13 +296,23 @@ func TestWhatSavesTheClaimIsReadRightBeforeItsDeletion(t *testing.T) {
 		}
 		n.reads = nil
 	}
-	sendsNothingWhere("the Node that would take the pod is gone", areNodes, func() { n.kubelet.RemoveNode(another) })
+	sendsNothingWhere("the Node that would take the pod is gone", areNodes, func() error {
+		n.kubelet.RemoveNode(another)
+		return nil
+	})
 	n.kubelet.AddNode()
 	isItsNode := func(obj runtime.Object) bool {
 		on, is := obj.(*corev1.Node)
 		return is && on.Name == pod.Spec.NodeName
 	}
-	sendsNothingWhere("its own Node is back", isItsNode, func() { n.kubelet.Reconnect(pod.Spec.NodeName) })
+	away := func() error { return apierrors.NewInternalError(errors.New("the API server is away")) }
+	sendsNothingWhere("its own Node cannot be read", isItsNode, away)
+	sendsNothingWhere("the Nodes cannot be listed", areNodes, away)
+	sendsNothingWhere("its StorageClass cannot be read", isClass, away)
+	sendsNothingWhere("its own Node is back", isItsNode, func() error {
+		n.kubelet.Reconnect(pod.Spec.NodeName)
+		return nil
+	})
 	n.until("the three vote again", func() bool { return n.vote(3) })
 	if n.claimOf(2).UID != claim.UID {
 		t.Error("it votes on another claim")
