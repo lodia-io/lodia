@@ -5,6 +5,7 @@ package datastore_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -121,7 +122,7 @@ func (e *encryptedTenant) begins(t *testing.T, name, endpoint string, quota int6
 	for _, ready := range []string{lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAccessReady} {
 		cp.Status.Conditions = append(cp.Status.Conditions, metav1.Condition{Type: ready, Status: metav1.ConditionTrue, Reason: "Example", LastTransitionTime: metav1.NewTime(sampledAt)})
 	}
-	etcd.Spec.Etcd.Quota = resource.NewQuantity(max(quota, spaceQuota), resource.BinarySI)
+	etcd.Spec.Etcd.Quota = resource.NewQuantity(cmp.Or(quota, spaceQuota), resource.BinarySI)
 	owned := func(suffix, dataKey string, data []byte) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Namespace: cp.Namespace, Name: cp.Name + "-" + suffix, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}, OwnerReferences: etcd.OwnerReferences,
@@ -565,8 +566,8 @@ func TestWhatIsNotOnTheFirstKeyIsWrittenAgain(t *testing.T) {
 	}
 	status, _ := e.pass(t)
 	sent := e.sent()
-	if want := []string{"PATCH example.com/api/v1/namespaces/db/secrets/plain", "PATCH example.com/api/v1/namespaces/web/secrets/a", "PATCH example.com/api/v1/namespaces/web/secrets/gone"}; !slices.Equal(sent, want) {
-		t.Errorf("the tenant got %v, want %v", sent, want)
+	if want := []string{"PATCH example.com/api/v1/namespaces/web/secrets/a", "PATCH example.com/api/v1/namespaces/web/secrets/gone", "PATCH example.com/api/v1/namespaces/db/secrets/plain"}; !slices.Equal(sent, want) {
+		t.Errorf("the tenant got %v, want %v, the oldest value first", sent, want)
 	}
 	if on := e.on(t); status != e.at(version) || on["key-2"] != 3 || len(on) != 1 {
 		t.Errorf("the status is %+v and the values are on %v, want %s rewritten and all on key-2", status, on, version)
@@ -634,37 +635,34 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20
 	e := encrypted(t, "bounded", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
-	cp, etcd := sampledControlPlane(e.key.Name, e.controlPlane(t).UID)
-	e.edit(t, etcd, func() { etcd.Spec.Etcd.Quota = resource.NewQuantity(quota, resource.BinarySI) })
 	e.size = 4 << 10
 	names := numbered("web", 2_000)
 	e.put(t, "key-1", names...)
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	used := func() int64 {
-		status, err := e.etcd.Status(t.Context(), e.endpoint)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return status.DbSizeInUse
+	waits := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}
+	status, next := e.pass(t)
+	if sent := len(e.sent()); status != waits || sent == 0 {
+		t.Fatalf("a pass over more than etcd has room for sends %d writes and reports %+v, want some and %+v", sent, status, waits)
 	}
-	before := used()
-	status, _ := e.pass(t)
-	if written := e.on(t)["key-2"]; status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) || written == 0 || before+int64(written*e.size) > quota/10*9 {
-		t.Fatalf("with %d bytes in use of %d a pass wrote %d values of %d bytes again and reports %+v, want some, none past nine tenths, and the wait", before, quota, written, e.size, status)
+	if e.pass(t); next != 10*time.Minute || len(e.sent()) != 0 {
+		t.Errorf("after that pass the next one comes in %s, and one that an event brings before sends more, want 10m0s, in which the API server has etcd compact, and nothing", next)
+	}
+	once := e.compactsTo(t, 1).DbSizeInUse
+	e.clock.Step(next)
+	status, next = e.pass(t)
+	if twice := e.compactsTo(t, 2).DbSizeInUse; status != waits || max(once, twice) > quota/10*9 {
+		t.Fatalf("one pass leaves %d bytes of %d in use, a second without a compaction before it %d, and the status is %+v, want nine tenths at most and %+v", once, quota, twice, status, waits)
 	}
 	for range 100 {
-		response, err := e.etcd.Get(t.Context(), "/")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = e.etcd.Compact(t.Context(), response.Header.GetRevision(), clientv3.WithCompactPhysical())
-		if status, _ = e.pass(t); status == e.at(version) {
+		e.compacts(t)
+		e.clock.Step(next)
+		if status, next = e.pass(t); status == e.at(version) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	if status != e.at(version) || e.on(t)["key-2"] != len(names) {
-		t.Errorf("once etcd has room again %s reports %+v and the values are on %v, want all on key-2", cp.Name, status, e.on(t))
+		t.Errorf("once etcd has room again the status is %+v and the values are on %v, want all on key-2", status, e.on(t))
 	}
 }
 
@@ -672,10 +670,8 @@ func TestARefusedSecretTakesNoRoomFromTheOthers(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20
 	e := encrypted(t, "roomy", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
-	_, etcd := sampledControlPlane(e.key.Name, e.controlPlane(t).UID)
-	e.edit(t, etcd, func() { etcd.Spec.Etcd.Quota = resource.NewQuantity(quota, resource.BinarySI) })
-	e.size = 1 << 20
-	for _, name := range numbered("held", 8) {
+	e.size = 128 << 10
+	for _, name := range numbered("held", 64) {
 		e.put(t, "key-1", name)
 		e.refuses[name] = tenantAnswer(http.StatusForbidden, "no")
 	}
@@ -683,7 +679,7 @@ func TestARefusedSecretTakesNoRoomFromTheOthers(t *testing.T) {
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret held/00000, which is refused by the tenant's API server: no"}
 	if status, _ := e.pass(t); status != want || e.on(t)["key-2"] != 1 {
-		t.Errorf("behind eight refused Secrets of 1 MiB in an etcd of 16 the status is %+v and the values are on %v, want %+v and one on key-2", status, e.on(t), want)
+		t.Errorf("behind refused Secrets of 8 MiB in an etcd of 16 the status is %+v and the values are on %v, want %+v and one on key-2", status, e.on(t), want)
 	}
 }
 
@@ -789,7 +785,7 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 	}
 	old := writes("key-2", "key-aes1", "identity")
 	env, c := starts()
-	for _, name := range []string{kept, gone} {
+	for _, name := range []string{gone, kept} {
 		secrets = append(secrets, secret(name, name))
 		create(c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
 		create(c, secrets[len(secrets)-1].DeepCopy())

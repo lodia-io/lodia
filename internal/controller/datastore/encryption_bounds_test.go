@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr/funcr"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,6 +48,27 @@ func (w watchedKV) Get(ctx context.Context, key string, opts ...clientv3.OpOptio
 		w.each(clientv3.OpGet(key, opts...), response)
 	}
 	return response, err
+}
+
+func (e *encryptedTenant) compacts(t *testing.T) *clientv3.StatusResponse {
+	t.Helper()
+	newest, err := e.etcd.Get(t.Context(), "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e.compactsTo(t, newest.Header.GetRevision())
+}
+
+func (e *encryptedTenant) compactsTo(t *testing.T, revision int64) *clientv3.StatusResponse {
+	t.Helper()
+	if _, err := e.etcd.Compact(t.Context(), revision, clientv3.WithCompactPhysical()); err != nil && !errors.Is(err, rpctypes.ErrCompacted) {
+		t.Fatal(err)
+	}
+	status, err := e.etcd.Status(t.Context(), e.endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
 }
 
 func (e *encryptedTenant) dials(change func(*clientv3.Client)) {
@@ -382,5 +405,84 @@ func TestACauseThatComesBackAfterAGoodPassIsLoggedAgain(t *testing.T) {
 	}
 	if len(lines) != 2 {
 		t.Errorf("a cause that went and came back within eight minutes is logged as %q, want two lines", lines)
+	}
+}
+
+func TestACompactionAfterAPassAddsLittleToEtcdsFile(t *testing.T) {
+	t.Parallel()
+	const quota = 16 << 20
+	e := encrypted(t, "compacted", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
+	e.size = 30 << 10
+	for i := range 160 {
+		e.put(t, "key-1", fmt.Sprintf("app/%05d", i), fmt.Sprintf("web/%05d", i))
+	}
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	status, _ := e.pass(t)
+	if want := (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}); status != want {
+		t.Fatalf("a pass reports %+v, want %+v", status, want)
+	}
+	before, after := e.compactsTo(t, 1), e.compacts(t)
+	if after.DbSize > before.DbSize+quota/20 {
+		t.Errorf("as etcd compacts what a pass left behind its file grows from %d to %d bytes, want at most a twentieth of the quota more", before.DbSize, after.DbSize)
+	}
+}
+
+func TestSecretsOfEverySizeAreWrittenAgainAsEtcdCompacts(t *testing.T) {
+	t.Parallel()
+	const quota = 16 << 20
+	e := encrypted(t, "sizes", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
+	sizes := map[string]int{}
+	for i := range 3 {
+		for _, of := range []struct {
+			namespace   string
+			size, count int
+		}{{"app", 100, 50}, {"web", 1 << 20, 1}, {"db", 4 << 10, 50}, {"helm", 256 << 10, 4}} {
+			e.size = of.size
+			for _, name := range numbered(fmt.Sprintf("%s-%d", of.namespace, i), of.count) {
+				e.put(t, "key-1", name)
+				sizes[name] = of.size
+			}
+		}
+	}
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	e.meets = func(r *http.Request) bool {
+		e.size = sizes[strings.NewReplacer("/api/v1/namespaces/", "", "/secrets/", "/").Replace(r.URL.Path)]
+		return false
+	}
+	status, next := e.pass(t)
+	for range 10 {
+		if status == e.at(version) {
+			break
+		}
+		e.compacts(t)
+		e.clock.Step(next)
+		status, next = e.pass(t)
+	}
+	if size := e.compacts(t).DbSize; status != e.at(version) || e.on(t)["key-2"] != len(sizes) || size >= quota {
+		t.Errorf("after ten more passes with a compaction before each the status is %+v, the values are on %v and etcd's file has %d bytes of %d, want all on key-2 and a file below the quota", status, e.on(t), size, quota)
+	}
+}
+
+func TestARotationInAnEtcdThatFillsUpGoesOnOnceItIsFreed(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "filled", testetcd.Config{QuotaBackendBytes: spaceQuota}, encryptionFile(t, "key-1"))
+	names := numbered("web", 20)
+	e.put(t, "key-1", names...)
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	e.meets = func(r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/00010") {
+			for err := error(nil); err == nil; {
+				_, err = e.etcd.Put(r.Context(), "/registry/events/default/a", strings.Repeat("v", 1<<20))
+			}
+		}
+		return false
+	}
+	if status, _ := e.pass(t); !strings.HasPrefix(status.WaitsFor, "Secret web/00010, which is refused by the tenant's API server") || e.on(t)["key-2"] != 10 {
+		t.Fatalf("a pass in which etcd fills up reports %+v and leaves the values on %v, want the first ten on key-2 and the next one named", status, e.on(t))
+	}
+	e.meets = nil
+	fullAt(t, e.endpoint, "filled-etcd").freed(t, "after a rotation filled it")
+	if status := e.passes(t, 2*time.Minute); status != e.at(version) || e.on(t)["key-2"] != len(names) {
+		t.Errorf("once etcd is freed the status is %+v and the values are on %v, want all on key-2", status, e.on(t))
 	}
 }

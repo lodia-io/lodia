@@ -83,7 +83,7 @@ If it names nothing, see whether `AccessReady` of the `ControlPlane` is True.
 - **An API server that took a minute over a few Secrets:** a webhook for Secrets there does not answer, and its `failurePolicy` is `Ignore`.
   Lodia goes on, and is done sooner once you mend it.
 - **A pod that has not loaded the file:** see why it does not run.
-- **Room in etcd:** Lodia goes on after etcd's next compaction.
-  If the message stays, [raise the quota](../runbooks/etcd-full.md).
+- **Room in etcd:** Lodia goes on after ten minutes, in which etcd compacts, and may wait so several times.
+  If the message stays for three hours, [raise the quota](../runbooks/etcd-full.md).
 
 To start another rotation meanwhile, delete the first object once its message says that the new key writes.
