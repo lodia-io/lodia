@@ -621,6 +621,7 @@ func expectNoCopy(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestAReadyCopyPassesWithItsReport(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.rehearsing(t)
 	generation := get(t, cp).Generation
@@ -672,6 +673,7 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 }
 
 func TestWhatThePlatformSetsUnderNetworkReachesTheCopysPolicy(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.controlPlaneForRehearsal(t)
 	pause(t, cp)
@@ -703,6 +705,7 @@ func TestWhatThePlatformSetsUnderNetworkReachesTheCopysPolicy(t *testing.T) {
 }
 
 func TestTheCopyIsAdmittedInANamespaceThatEnforcesRestricted(t *testing.T) {
+	t.Parallel()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "workloads-", Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}}
 	if err := k8s.Create(t.Context(), ns); err != nil {
 		t.Fatal(err)
@@ -740,6 +743,7 @@ func copysEtcd(t *testing.T, pod *corev1.Pod) corev1.Container {
 }
 
 func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := apart(t, s.namespace(t))
 	runsAt(t, cp, rehearsedFrom)
@@ -777,6 +781,7 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 }
 
 func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) {
+	t.Parallel()
 	raised := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("6Gi")},
@@ -813,6 +818,7 @@ func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) 
 }
 
 func TestACopyThatDoesNotAnswerIsReadAgainAndNotFailed(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	s.refuse.Store(true)
 	cp := s.rehearsing(t)
@@ -832,6 +838,7 @@ func TestACopyThatDoesNotAnswerIsReadAgainAndNotFailed(t *testing.T) {
 }
 
 func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
+	t.Parallel()
 	for _, after := range []time.Duration{20 * time.Minute, time.Hour, 24 * time.Hour} {
 		t.Run(after.String(), func(t *testing.T) {
 			s := onStage(t)
@@ -882,6 +889,7 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 }
 
 func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	s.refuse.Store(true)
 	cp := s.controlPlaneForRehearsal(t)
@@ -925,6 +933,7 @@ func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
 }
 
 func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.controlPlaneForRehearsal(t)
 	pause(t, cp)
@@ -941,6 +950,7 @@ func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T
 }
 
 func TestAPassOnACacheBehindTheRehearsalsLastWriteSendsNoRequest(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := controlPlane(t, loadBalancer())
 	var requests testenv.Requests
@@ -976,6 +986,7 @@ func keep(t *testing.T, pod *corev1.Pod) {
 }
 
 func TestAPodWithTheCopysLabelsNoControlPlaneControlsIsNeitherCountedNorJudged(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.controlPlaneForRehearsal(t)
 	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "owner"}}
@@ -1017,10 +1028,12 @@ func TestAPodWithTheCopysLabelsNoControlPlaneControlsIsNeitherCountedNorJudged(t
 }
 
 func TestACopyItsNodeEndedHoldsNoPlaceWhileItsControlPlaneIsPaused(t *testing.T) {
+	t.Parallel()
 	endedCopyHoldsNoPlaceWhilePaused(t, corev1.PodStatus{Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline", PodIP: copyIP})
 }
 
 func TestACopyThatSucceededHoldsNoPlaceWhileItsControlPlaneIsPaused(t *testing.T) {
+	t.Parallel()
 	endedCopyHoldsNoPlaceWhilePaused(t, corev1.PodStatus{Phase: corev1.PodSucceeded, PodIP: copyIP})
 }
 
@@ -1057,6 +1070,7 @@ func endedCopyHoldsNoPlaceWhilePaused(t *testing.T, ended corev1.PodStatus) {
 }
 
 func TestTwoTenantsUnderALimitOfOneNeverGetTwoCopies(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	watcher, err := k8s.Watch(t.Context(), &corev1.PodList{}, client.MatchingLabels{lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent})
 	if err != nil {
@@ -1121,6 +1135,7 @@ func TestTwoTenantsUnderALimitOfOneNeverGetTwoCopies(t *testing.T) {
 }
 
 func TestAnAPIServerThatExitsFailsTheRehearsalWhichRunsAgainKeepingItsVerdict(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.rehearsing(t)
 	generation := get(t, cp).Generation
@@ -1162,6 +1177,7 @@ func TestAnAPIServerThatExitsFailsTheRehearsalWhichRunsAgainKeepingItsVerdict(t 
 }
 
 func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	for _, c := range []struct{ restart, mark time.Duration }{{4 * time.Minute, 10 * time.Minute}, {14 * time.Minute, 20 * time.Minute}} {
 		t.Run(c.restart.String(), func(t *testing.T) {
@@ -1192,6 +1208,7 @@ func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
 }
 
 func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.rehearsing(t)
 	generation := get(t, cp).Generation
@@ -1223,6 +1240,7 @@ func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
 }
 
 func TestARunAgainThatFindsNoPlaceKeepsItsVerdictAndLooksForOneAgain(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), exitedCopy(unknownGate))
@@ -1272,6 +1290,7 @@ func created(copies <-chan watch.Event, within time.Duration) *corev1.Pod {
 }
 
 func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.controlPlaneForRehearsal(t)
 	foreign := &networkingv1.NetworkPolicy{
@@ -1302,6 +1321,7 @@ func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
 }
 
 func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.controlPlaneForRehearsal(t)
 	quota := &corev1.ResourceQuota{
@@ -1325,6 +1345,7 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 }
 
 func TestARefusalWhoseStatusWriteConflictsIsStillThePassesError(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.controlPlaneForRehearsal(t)
 	pause(t, cp)
@@ -1356,6 +1377,7 @@ func wakeRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestANewGenerationReplacesARunningCopy(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.rehearsing(t)
 	old := eventuallyCopy(t, cp, get(t, cp).Generation)
@@ -1373,6 +1395,7 @@ func TestANewGenerationReplacesARunningCopy(t *testing.T) {
 }
 
 func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), exitedCopy(unknownGate))
@@ -1389,6 +1412,7 @@ func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
 }
 
 func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.controlPlaneForRehearsal(t)
 	latest137, _ := versions.Latest("1.37")
@@ -1421,6 +1445,7 @@ func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing
 }
 
 func TestACopyThatDoesNotRunItsAPIServerSaysWhatItWaitsForAndThenFailsTheStep(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.rehearsing(t)
 	setCopy(t, eventuallyCopy(t, cp, get(t, cp).Generation), corev1.PodStatus{
@@ -1462,6 +1487,7 @@ func TestACopyThatDoesNotRunItsAPIServerSaysWhatItWaitsForAndThenFailsTheStep(t 
 }
 
 func TestACopyThatWasReadyIsReadOnWhenItLosesItsReadiness(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	failing := s.inject("copy", "/api/v1/configmaps", http.StatusServiceUnavailable, 3)
 	cp := s.rehearsing(t)
@@ -1484,6 +1510,7 @@ func TestACopyThatWasReadyIsReadOnWhenItLosesItsReadiness(t *testing.T) {
 }
 
 func TestACopyItsNodeEndsIsCopyFailedWhateverRanBefore(t *testing.T) {
+	t.Parallel()
 	ended := func(state corev1.ContainerState) corev1.PodStatus {
 		return corev1.PodStatus{
 			Phase: corev1.PodFailed, Reason: "DeadlineExceeded", Message: "Pod was active on the node longer than the specified deadline", PodIP: copyIP,
@@ -1532,6 +1559,7 @@ func TestACopyItsNodeEndsIsCopyFailedWhateverRanBefore(t *testing.T) {
 }
 
 func TestAnObjectTheCopyCannotReadStopsTheStepAndOneNeitherCanIsReported(t *testing.T) {
+	t.Parallel()
 	s := stageOver(t, copyOfItsOwn(t))
 	ns := namespace(t)
 	corrupt(t, s.copy.etcd, "/registry/podtemplates/"+ns+"/broken")
@@ -1546,6 +1574,7 @@ func TestAnObjectTheCopyCannotReadStopsTheStepAndOneNeitherCanIsReported(t *test
 }
 
 func TestATenantThatAnswers503OnceDoesNotHideWhatTheCopyCannotRead(t *testing.T) {
+	t.Parallel()
 	s := stageOver(t, copyOfItsOwn(t))
 	ns := namespace(t)
 	corrupt(t, s.copy.etcd, "/registry/podtemplates/"+ns+"/broken")
@@ -1559,6 +1588,7 @@ func TestATenantThatAnswers503OnceDoesNotHideWhatTheCopyCannotRead(t *testing.T)
 }
 
 func TestATransientAnswerOfTheCopyIsReadAgain(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	discovery := s.inject("copy", "/api", http.StatusTooManyRequests, 1)
 	list := s.inject("copy", "/api/v1/configmaps", http.StatusServiceUnavailable, 1)
@@ -1583,6 +1613,7 @@ func TestATransientAnswerOfTheCopyIsReadAgain(t *testing.T) {
 }
 
 func TestATenantsAnswerCutMidBodyDoesNotHideWhatTheCopyCannotRead(t *testing.T) {
+	t.Parallel()
 	s := stageOver(t, copyOfItsOwn(t))
 	ns := namespace(t)
 	corrupt(t, s.copy.etcd, "/registry/podtemplates/"+ns+"/broken")
@@ -1596,6 +1627,7 @@ func TestATenantsAnswerCutMidBodyDoesNotHideWhatTheCopyCannotRead(t *testing.T) 
 }
 
 func TestAListThatStillFailsThroughTheCopyAtItsDeadlineStopsTheStep(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	always := s.inject("copy", "/api/v1/configmaps", http.StatusServiceUnavailable, -1)
 	cp := s.rehearsing(t)
@@ -1614,6 +1646,7 @@ func TestAListThatStillFailsThroughTheCopyAtItsDeadlineStopsTheStep(t *testing.T
 }
 
 func TestASweepGoesOnFromItsContinueTokenAfterItsPassBudget(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	ns := namespace(t)
 	if err := s.copy.admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
@@ -1712,6 +1745,7 @@ func TestAnAggregatedAPIAndAWebhookConvertedCRDAreReportedNotRead(t *testing.T) 
 }
 
 func TestTheCopyAcceptsTheIssuersStatusListsInTheirOrder(t *testing.T) {
+	t.Parallel()
 	s := onStage(t)
 	cp := s.controlPlaneForRehearsal(t)
 	listed := []string{"https://z.example.com/dev", defaultIssuer}
