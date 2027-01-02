@@ -301,7 +301,7 @@ func (n *tenant) pass() (ctrl.Result, []string) {
 		n.t.Fatalf("the pass fails: %v", err)
 	}
 	sent := n.sent.Take()
-	if mayBeRefused := len(sent) > 0 && strings.HasPrefix(sent[0], "create eviction"); len(sent) > 1 && !mayBeRefused || len(sent) > 2 {
+	if mayBeRefused := len(sent) > 0 && (strings.HasPrefix(sent[0], "create eviction") || strings.HasPrefix(sent[0], "delete ")); len(sent) > 1 && !mayBeRefused || len(sent) > 2 {
 		n.t.Fatalf("one pass sends %q", sent)
 	}
 	n.holds()

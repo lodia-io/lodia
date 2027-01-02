@@ -92,6 +92,39 @@ func TestAClaimMadeAnewUnderTheOldNameIsNeitherMarkedNorDeleted(t *testing.T) {
 	}
 }
 
+func forbids(resource, name string) error {
+	return apierrors.NewForbidden(schema.GroupResource{Resource: resource}, name, errors.New("a policy of the platform says no"))
+}
+
+func TestADeletionThatIsRefusedIsToldAtOnceAndHoldsNoOther(t *testing.T) {
+	t.Parallel()
+	n := newTenantOfThree(t)
+	n.leads(0)
+	answer := apierrors.NewInternalError(errors.New("the API server is away"))
+	var refused error = answer
+	tries := 0
+	n.sent.Answer = func(request string) error {
+		if request != "delete PersistentVolumeClaim data-dev-etcd-2" {
+			return nil
+		}
+		tries++
+		return refused
+	}
+	n.fails = func(err error) bool { return errors.Is(err, answer) }
+	n.wants(1)
+	n.until("the deletion fails", func() bool { return tries == 3 })
+	if waits := n.waits(); waits != "PersistentVolumeClaim data-dev-etcd-2 is to be deleted" || len(n.records().Formed.Voters) != 2 {
+		t.Errorf("beside an error it waits for %q, and the record is %+v", waits, n.records().Formed)
+	}
+	refused = forbids("persistentvolumeclaims", "data-dev-etcd-2")
+	const told = `PersistentVolumeClaim data-dev-etcd-2 is to be deleted, and the API server refuses it: persistentvolumeclaims "data-dev-etcd-2" is forbidden: a policy of the platform says no`
+	n.until("the second has left with its claim, and the refusal is told", func() bool {
+		return len(n.records().Formed.Voters) == 1 && n.claimOf(1).UID == "" && n.waits() == told
+	})
+	refused = nil
+	n.until("one votes", func() bool { return n.vote(1) })
+}
+
 func (n *tenant) budget(change func(*policyv1.PodDisruptionBudget)) {
 	n.t.Helper()
 	budget := &policyv1.PodDisruptionBudget{}
@@ -109,27 +142,42 @@ func allows(disruptions int32) func(*policyv1.PodDisruptionBudget) {
 	}
 }
 
-func TestAPodMadeAnewUnderTheOldNameIsNotDeleted(t *testing.T) {
+func TestARefusedDeletionOfAPodIsToldAndAPodMadeAnewUnderTheOldNameIsNotDeleted(t *testing.T) {
 	t.Parallel()
-	for name, replaced := range map[string]func(*tenant){
-		"a pod of an older template": func(n *tenant) {
+	for name, c := range map[string]struct {
+		replaced func(*tenant)
+		waits    string
+	}{
+		"a pod of an older template": {func(n *tenant) {
 			n.bears()
 			n.shutOut = true
 			n.buildsANewerTemplate()
 			n.passes(1)
 			n.after(time.Minute)
-		},
-		"a pod on a claim that ends": func(n *tenant) {
+		}, "Pod dev-etcd-0 is of an older template, and is to be deleted"},
+		"a pod on a claim that ends": {func(n *tenant) {
 			n.run()
 			n.readOnly(0)
 			n.clock.SetTime(n.claim().CreationTimestamp.Add(10 * time.Minute))
-		},
+		}, "Pod dev-etcd-0 is to be deleted, since its PersistentVolumeClaim is marked for deletion"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			n := newTenant(t)
-			replaced(n)
+			c.replaced(n)
 			before := n.pod()
+			var answer error = apierrors.NewInternalError(errors.New("the API server is away"))
+			n.sent.Answer = func(request string) error {
+				if request == "delete Pod dev-etcd-0" {
+					return answer
+				}
+				return nil
+			}
+			n.fails = func(err error) bool { return errors.Is(err, answer) }
+			n.until("the deletion is told beside an error", func() bool { return n.waits() == c.waits })
+			answer = forbids("pods", "dev-etcd-0")
+			want := c.waits + `, and the API server refuses it: pods "dev-etcd-0" is forbidden: a policy of the platform says no`
+			n.until("the refusal is told", func() bool { return n.waits() == want })
 			var anew types.UID
 			n.sent.Answer = func(request string) error {
 				if anew == "" && request == "delete Pod dev-etcd-0" {

@@ -43,15 +43,18 @@ func (r *Reconciler) change(ctx context.Context, read *reading, m memory, now ti
 		}
 		refused, err := r.make(ctx, read, s, m, now)
 		switch {
-		case err != nil && (len(s.ask) > 0 || s.do == evictPod):
+		case err != nil && (len(s.ask) > 0 || s.do == evictPod || s.deletes()):
 			// Else a call that fails in each pass would never be told.
 			return true, errors.Join(err, r.record(ctx, read, read.records, read.replicas(), cmp.Or(waits, s.waits), m, now))
 		case err != nil || refused == nil:
 			return true, err
 		}
 		logf.FromContext(ctx).V(1).Info("a change of the etcd cluster is refused", "pod", read.podName(s.of), "error", refused.Error())
-		if s.do == evictPod {
+		switch {
+		case s.do == evictPod:
 			r.keepRefusal(read, s.of, refused, now)
+		case s.deletes():
+			s.waits += ", and the API server refuses it: " + apistatus.Why(refused)
 		}
 		waits = cmp.Or(waits, s.waits)
 	}
@@ -103,7 +106,7 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 		return nil, r.annotate(ctx, of.claim, lodiav1alpha1.EtcdDataAnnotation, holdsData)
 	case deleteClaim:
 		log.Info("the etcd member's claim is deleted", "claim", of.claim.Name, "uid", of.claim.UID)
-		return nil, gone(r.Delete(ctx, of.claim, client.Preconditions{UID: &of.claim.UID, ResourceVersion: &of.claim.ResourceVersion}))
+		return verdict(r.Delete(ctx, of.claim, client.Preconditions{UID: &of.claim.UID, ResourceVersion: &of.claim.ResourceVersion}))
 	case deletePod:
 		options := []client.DeleteOption{client.Preconditions{UID: &of.pod.UID}}
 		// Nobody on such a Node tells that the pod has ended.
@@ -113,12 +116,12 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 			options = append(options, client.GracePeriodSeconds(0))
 		}
 		log.Info("the etcd member's pod is deleted after its claim", "uid", of.pod.UID, "node", of.pod.Spec.NodeName, "force", force)
-		return nil, gone(r.Delete(ctx, of.pod, options...))
+		return verdict(r.Delete(ctx, of.pod, options...))
 	case evictPod:
 		return r.evict(ctx, of.pod)
 	case replacePod:
 		log.Info("the etcd member's pod of an older template is deleted", "uid", of.pod.UID)
-		return nil, gone(r.Delete(ctx, of.pod, client.Preconditions{UID: &of.pod.UID}))
+		return verdict(r.Delete(ctx, of.pod, client.Preconditions{UID: &of.pod.UID}))
 	case addLearner:
 		// By a copy that is behind, the member that another operator has added there could be gone again and its etcd still run.
 		live := &appsv1.StatefulSet{}
@@ -306,7 +309,15 @@ func (r *Reconciler) evict(ctx context.Context, pod *corev1.Pod) (refused, err e
 		ObjectMeta:    metav1.ObjectMeta{Namespace: pod.Namespace, Name: pod.Name},
 		DeleteOptions: &metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(pod.UID))},
 	})
-	if apierrors.IsTooManyRequests(err) || apierrors.IsForbidden(err) || twoBudgets(err) || err != nil && call.Err() != nil && ctx.Err() == nil {
+	if apierrors.IsTooManyRequests(err) || twoBudgets(err) || err != nil && call.Err() != nil && ctx.Err() == nil {
+		return err, nil
+	}
+	return verdict(err)
+}
+
+// verdict tells a request that somebody has to let the API server take from one that failed.
+func verdict(err error) (refused, failed error) {
+	if apistatus.Refused(err) {
 		return err, nil
 	}
 	return nil, gone(err)
