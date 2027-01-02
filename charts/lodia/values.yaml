@@ -21,21 +21,6 @@ etcdHelperImage:
 crds:
   enabled: true
 
-etcdDruid:
-  enabled: true
-  image:
-    tag: v0.40.1@sha256:fb99e17f9ad8cf5be41cd550e7c64b96e1a8648c0f93a9d7c4b605b0454987bf
-  operatorConfig:
-    leaderElection:
-      enabled: true
-    controllers:
-      etcd:
-        enableEtcdSpecAutoReconcile: false
-
-etcdDruidNamespace: ""
-etcdDruidVersion: ""
-etcdDruidDeployment: ""
-
 logLevel: info
 
 health:

@@ -144,9 +144,9 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		{"dev-controller-manager-kubeconfig", clientCA, "system:kube-controller-manager", nil, nil, nil, clientAuth, false},
 		{"dev-scheduler-kubeconfig", clientCA, "system:kube-scheduler", nil, nil, nil, clientAuth, false},
 		{"dev-lodia-kubeconfig", clientCA, "lodia:operator", nil, nil, nil, clientAuth, false},
-		{"dev-etcd-server-1", etcd, n, nil, slices.Concat([]string{n + "-local"}, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), []string{"127.0.0.1"}, serverClientAuth, false},
-		{"dev-etcd-peer-1", etcd, n + "-peer", nil, forms(n+"-peer", "*."+n+"-peer"), nil, serverClientAuth, false},
-		{"dev-etcd-backup-restore-1", etcd, n + "-backup-restore", nil, slices.Concat([]string{n + "-local"}, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), []string{"127.0.0.1"}, serverAuth, false},
+		{"dev-etcd-server-1", etcd, n, nil, append(forms(n+"-client", n, "*."+n), "localhost"), []string{"127.0.0.1"}, serverClientAuth, false},
+		{"dev-etcd-peer-1", etcd, n + "-peer", nil, forms("*." + n), nil, serverClientAuth, false},
+		{"dev-etcd-backup-restore-1", etcd, n + "-backup-restore", nil, append(forms(n+"-client", n, "*."+n), "localhost"), []string{"127.0.0.1"}, serverAuth, false},
 		{"dev-etcd-client-1", etcd, n + "-client", nil, nil, nil, clientAuth, false},
 	}
 	for _, row := range rows {

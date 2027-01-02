@@ -15,14 +15,13 @@ It runs the page of the newest release, and with `GETTING_STARTED_PAGE=tree` the
 
 | command | does |
 |---|---|
-| `make generate` | deepcopy functions, CRDs and `docs/reference/api.md` from `api/`, the chart's copies of the CRDs and of the admission policies in `api/policies/`, and the ClusterRole of each package under `internal/controller` from its RBAC markers; commit the result |
+| `make generate` | deepcopy functions, CRDs and `docs/reference/api.md` from `api/`, the chart's copies of the CRDs and of the admission policies in `api/policies/`, and the ClusterRole of each package under `internal/controller`, and of the members' controller, from its RBAC markers; commit the result |
 | `make verify` | the check that says a change is done: generated files current, the patch that the e2e suite builds its second operator from still applying (`test/e2e/testdata/build-b.patch`), the modules tidy, the chart linted and rendered, the release's images built for two platforms with no push, `lodia-signer`, `lodia-exec` and `lodia-etcd` with the same digest under another version and where git finds no commit, and its chart packaged with their digests and rendered, lint, kube-api-linter on `api/`, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and the etcd keys a restore's cleanup deletes against each minor Lodia runs (`make restore-keys`); it does not validate `.github/renovate.json5`, which CI's `verify` job does with `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict`, so run that when the file changes |
 | `make e2e` | the end-to-end suite on a kind cluster of its own ([`test/e2e/README.md`](test/e2e/README.md)) |
 | `make conformance` | the Kubernetes conformance suite against a tenant with two nodes, on a kind cluster of its own ([`test/e2e/README.md`](test/e2e/README.md#run-one-yourself)) |
 
-The tests of Lodia's calls to etcd run etcd's release binary at `versions.EtcdVersion`, the etcd that etcd-wrapper runs in production, and no embedded etcd, and restore a member with the release's `etcdutl` beside it.
+The tests of Lodia's calls to etcd and of `lodia-etcd` run etcd's release binary at `versions.EtcdVersion`, the etcd of every tenant, and no embedded etcd, and restore a member with the release's `etcdutl` beside it.
 `make test` and `make fleet` fetch both into `work/etcd` first (`make etcd`); a test run by hand needs `LODIA_ETCD_BINARY="$(go run ./test/etcdbinary work/etcd)"`.
-The tests of `lodia-etcd` run etcd at `versions.EngineEtcdVersion`, which `make etcd` fetches too; by hand they need `LODIA_ENGINE_ETCD_BINARY="$(go run ./test/etcdbinary work/etcd v3.7.5)"`.
 A test binary that `go test`'s timeout or a SIGKILL ended skips its cleanup: on Linux the kernel ends the etcd that `internal/testetcd` started with it.
 On macOS that etcd stays on its port and its `etcd-*` directory stays in `$TMPDIR`: `ps -eo pid,ppid,command | grep -- '--data-dir.*/etcd-'` lists them, a leftover's parent is process 1 and its directory is `lsof -a -p <pid> -d cwd`, `kill` it and remove the directory.
 The etcd of a test of `lodia-etcd` stays on both: `ps -eo pid,ppid,command | grep -- '--data-dir.*/claim/etcd'` lists it, `kill` it and remove the test's directory, which its `--data-dir` names.
@@ -30,7 +29,7 @@ The etcd of a test of `lodia-etcd` stays on both: `ps -eo pid,ppid,command | gre
 The tests of the scheduler's configuration file run kube-scheduler of each minor Lodia runs, built from source by the repository's Go toolchain from the modules in `test/schedulerconfig`.
 `make test` builds them into `work/kube-scheduler` first (`make kube-scheduler`), and builds one again only when it names a module at another version than its module's `go.mod` gives it; a test run by hand needs `LODIA_KUBE_SCHEDULER_DIR="$(go run ./test/schedulerbinary work/kube-scheduler)"`.
 
-CI runs `make verify` (its `make test-suites` in the job `test`, its `make chart verify-release` in `docs`), `make site`, `make e2e`, `make e2e-ha`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make e2e-gateway-rotation`, `make conformance-gateway`, `make fleet`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-last-release`, `make e2e-rotation`, `make e2e-every-rotation`, `make getting-started`, and `make e2e-ha`, `make e2e-restore`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
+CI runs `make verify` (its `make test-suites` in the job `test`, its `make chart verify-release` in `docs`), `make site`, `make e2e`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make e2e-gateway-rotation`, `make conformance-gateway`, `make fleet`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-last-release`, `make e2e-rotation`, `make e2e-every-rotation`, `make getting-started`, and `make e2e-ha`, `make e2e-restore`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
 
 `test/rules/lodia_test.yaml`, promtool's cases of the alert rules, is generated and never edited by hand.
 To add or change a case, edit the alert's function in `test/rules/cases_test.go`, run `go test ./test/rules/ -update` and commit the file it rewrites.
@@ -43,7 +42,6 @@ To run a commit that is not on `main`, where [each is published](docs/install/RE
 ```sh
 VERSION="$(git describe --tags --match 'v[0-9]*' --always --dirty)" KO_DOCKER_REPO=<registry> go run github.com/google/ko@v0.19.1 build \
   --base-import-paths --platform=linux/amd64,linux/arm64 ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec ./cmd/lodia-etcd
-helm dependency build charts/lodia
 helm install lodia charts/lodia -n lodia-system --create-namespace \
   --set image.repository=<registry>/lodia,image.digest=sha256:… \
   --set signerImage.repository=<registry>/lodia-signer,signerImage.digest=sha256:… \
@@ -55,7 +53,7 @@ helm install lodia charts/lodia -n lodia-system --create-namespace \
 
 - A page is for someone who runs Lodia: one task or one question, in plain words and short sentences.
   `go test ./test/docs` fails on a sentence of more than 30 words and on a page of more than 700, the decisions included.
-  `docs/reference/`, `test/e2e/README.md` and `docs/decisions/etcd-druid-assumptions.md`, to look things up in, may have 2,000.
+  `docs/reference/` and `test/e2e/README.md`, to look things up in, may have 2,000.
 - Each fact once, in its home, and a link to it elsewhere.
   A field's home is its comment in `api/v1alpha1`, and a reason's is [`docs/decisions/`](docs/decisions/README.md).
   The README shows the `ControlPlane` of Get started, and `test/gettingstarted` holds the two equal.

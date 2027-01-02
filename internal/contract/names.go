@@ -6,6 +6,8 @@
 package contract
 
 import (
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,6 +94,24 @@ func EtcdMemberHost(namespace, controlPlane, pod string) string {
 }
 
 func ServiceHost(namespace, service string) string { return service + "." + namespace + ".svc" }
+
+// EtcdCertificateNames has each name in every form that the DNS of a pod completes, since an API server dials the shortest.
+func EtcdCertificateNames(namespace, controlPlane string, role EtcdCertificateRole) ([]string, []net.IP) {
+	forms := func(host string) []string {
+		name := strings.TrimSuffix(host, ServiceHost(namespace, ""))
+		return []string{name, name + "." + namespace, host, host + ".cluster.local"}
+	}
+	members := forms(EtcdMemberHost(namespace, controlPlane, "*"))
+	switch role {
+	case EtcdServerRole, EtcdBackupRestoreRole:
+		client, headless := forms(ServiceHost(namespace, EtcdClientServiceName(controlPlane))), forms(ServiceHost(namespace, EtcdName(controlPlane)))
+		return slices.Concat(client, headless, members, []string{"localhost"}), []net.IP{net.IPv4(127, 0, 0, 1)}
+	case EtcdPeerRole:
+		return members, nil
+	default:
+		return nil, nil
+	}
+}
 
 // OperatorPods are the labels that the chart gives the operator's pods.
 func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }

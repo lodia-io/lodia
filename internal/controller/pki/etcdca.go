@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/x509"
 	"maps"
-	"net"
 	"slices"
 	"time"
 
@@ -283,22 +282,16 @@ type etcdProfile struct {
 	profile certs.Profile
 }
 
-// etcdProfiles are the certificates that etcd-druid expects (docs/decisions/etcd-druid-assumptions.md).
 func (t *tenant) etcdProfiles() []etcdProfile {
 	n := contract.EtcdName(t.cp.Name)
-	forms := func(names ...string) []string {
-		var out []string
-		for _, s := range names {
-			out = append(out, s, s+"."+t.cp.Namespace, s+"."+t.cp.Namespace+".svc", s+"."+t.cp.Namespace+".svc.cluster.local")
-		}
-		return out
+	profile := func(role contract.EtcdCertificateRole, commonName string, usages []x509.ExtKeyUsage) etcdProfile {
+		names, addresses := contract.EtcdCertificateNames(t.cp.Namespace, t.cp.Name, role)
+		return etcdProfile{role, certs.Profile{CommonName: commonName, Usages: usages, DNSNames: names, IPAddresses: addresses}}
 	}
-	local := []string{n + "-local"}
-	loopback := []net.IP{net.ParseIP("127.0.0.1")}
 	return []etcdProfile{
-		{contract.EtcdServerRole, certs.Profile{CommonName: n, Usages: serverClientAuth, DNSNames: slices.Concat(local, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), IPAddresses: loopback}},
-		{contract.EtcdPeerRole, certs.Profile{CommonName: n + "-peer", Usages: serverClientAuth, DNSNames: forms(n+"-peer", "*."+n+"-peer")}},
-		{contract.EtcdBackupRestoreRole, certs.Profile{CommonName: n + "-backup-restore", Usages: serverAuth, DNSNames: slices.Concat(local, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), IPAddresses: loopback}},
-		{contract.EtcdClientRole, certs.Profile{CommonName: n + "-client", Usages: clientAuth}},
+		profile(contract.EtcdServerRole, n, serverClientAuth),
+		profile(contract.EtcdPeerRole, n+"-peer", serverClientAuth),
+		profile(contract.EtcdBackupRestoreRole, n+"-backup-restore", serverAuth),
+		profile(contract.EtcdClientRole, n+"-client", clientAuth),
 	}
 }

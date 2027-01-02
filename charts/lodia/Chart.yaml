@@ -25,9 +25,3 @@ annotations:
       url: https://docs.lodia.io
     - name: support
       url: https://github.com/lodia-io/lodia/issues
-dependencies:
-  - name: etcd-druid
-    alias: etcdDruid
-    version: v0.40.1
-    repository: oci://europe-docker.pkg.dev/gardener-project/releases/charts/gardener
-    condition: etcdDruid.enabled

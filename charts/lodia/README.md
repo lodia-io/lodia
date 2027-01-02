@@ -2,7 +2,7 @@
 
 Hosted Kubernetes control planes, as pods on a management cluster: one `ControlPlane` object per tenant cluster.
 
-This chart installs the Lodia operator, its CRDs and [etcd-druid](https://gardener.github.io/etcd-druid/), which runs the etcds.
+This chart installs the Lodia operator, which also runs each cluster's etcd, and Lodia's CRDs.
 
 - [Install Lodia](https://docs.lodia.io/install/) says what the management cluster needs and gives the command.
 - [Get started](https://docs.lodia.io/getting-started/) runs a first cluster on kind.
