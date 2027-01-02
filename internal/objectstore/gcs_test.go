@@ -296,6 +296,7 @@ func TestALastAnswerThatNamesNoWholeObjectLeavesADoubt(t *testing.T) {
 		"no fields":      "{}",
 		"a web page":     "<html>welcome</html>",
 		"a smaller size": `{"kind":"storage#object","name":"` + stored + `","size":"99"}`,
+		"another name":   `{"kind":"storage#object","name":"another","generation":"1800000000000001","size":"100"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := gcsInMemory(t)
@@ -325,6 +326,101 @@ func TestALastAnswerThatNamesNoWholeObjectLeavesADoubt(t *testing.T) {
 		if !errors.Is(err, objectstore.ErrOutcomeUnknown) || ctx.Err() != nil || asked != 3 {
 			t.Errorf("got %v after %d tries of the last call, want a failure after three", err, asked)
 		}
+	})
+}
+
+func withoutItsRange(t *testing.T, f *storetest.GCS, asked func(r *http.Request)) *objectstore.Handle {
+	t.Helper()
+	l, c := behind(t, f, func(_ http.ResponseWriter, r *http.Request) bool {
+		asked(r)
+		r.Header.Del("Content-Range")
+		return false
+	})
+	return opened(t, l, c)
+}
+
+func TestAnObjectThatIsNotWhatWasPutIsTakenBack(t *testing.T) {
+	smaller := func(p *promising) {
+		p.replace("Last", func(body string) string { return strings.Replace(body, `"size":"100"`, `"size":"99"`, 1) })
+	}
+	holds := func(t *testing.T, f *storetest.GCS, objects int) {
+		t.Helper()
+		if left := f.Left(); len(left) != objects {
+			t.Errorf("the store keeps %v, want %d", left, objects)
+		}
+	}
+	small, large := content(100), content(2*partSize+100)
+	t.Run("a part that is taken for the whole", func(t *testing.T) {
+		f := storetest.NewGCS(t, bucket)
+		err := withoutItsRange(t, f, func(*http.Request) {}).Put(t.Context(), savedKey, bytes.NewReader(large))
+		if err == nil || errors.Is(err, objectstore.ErrOutcomeUnknown) || !strings.Contains(err.Error(), "the store answered a part with an object") {
+			t.Errorf("got %v, want a failure without a doubt", err)
+		}
+		holds(t, f, 0)
+	})
+	t.Run("a part whose object the store keeps", func(t *testing.T) {
+		f := storetest.NewGCS(t, bucket)
+		f.Next("Delete", storetest.Fault{Status: http.StatusForbidden, Code: "forbidden", Says: "no right to delete"})
+		err := withoutItsRange(t, f, func(*http.Request) {}).Put(t.Context(), savedKey, bytes.NewReader(large))
+		left := f.Left()
+		if !errors.Is(err, objectstore.ErrOutcomeUnknown) || len(left) != 1 {
+			t.Fatalf("got %v, and the store keeps %v; want a doubt and the one object", err, left)
+		}
+		generation := strings.Fields(left[0])[2]
+		if want := "the object " + generation + " of " + savedKey + " was not deleted: forbidden: no right to delete"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the error says %q, want %q in it", err, want)
+		}
+		if got, want := objectstore.Quote(err), "objects.insert: the store answered a part with an object; the object that it left was not deleted: forbidden: no right to delete"; got != want {
+			t.Errorf("Quote is %q, want %q", got, want)
+		}
+	})
+	t.Run("a part that is answered with no object", func(t *testing.T) {
+		f := storetest.NewGCS(t, bucket)
+		l, c := behind(t, f, func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Content-Range") == "" {
+				return false
+			}
+			r.Header.Del("Content-Range")
+			f.ServeHTTP(httptest.NewRecorder(), r)
+			_, _ = io.WriteString(w, "<html>welcome</html>")
+			return true
+		})
+		if err := opened(t, l, c).Put(t.Context(), savedKey, bytes.NewReader(large)); !errors.Is(err, objectstore.ErrOutcomeUnknown) {
+			t.Errorf("got %v, want an error that says that nobody can tell", err)
+		}
+		holds(t, f, 1)
+	})
+	t.Run("an object of another size", func(t *testing.T) {
+		f := storetest.NewGCS(t, bucket)
+		p := gcsOver(t, f)
+		smaller(p)
+		if err := p.open(t).Put(t.Context(), savedKey, bytes.NewReader(small)); err == nil || errors.Is(err, objectstore.ErrOutcomeUnknown) {
+			t.Errorf("got %v, want a failure without a doubt", err)
+		}
+		holds(t, f, 0)
+	})
+	t.Run("an object of another size after a try without an answer", func(t *testing.T) {
+		f := storetest.NewGCS(t, bucket)
+		p := gcsOver(t, f)
+		smaller(p)
+		p.Next("Last", storetest.Fault{Answer: true, Cut: true})
+		if err := p.open(t).Put(t.Context(), savedKey, bytes.NewReader(small)); !errors.Is(err, objectstore.ErrOutcomeUnknown) {
+			t.Errorf("got %v, want the doubt that the first try left", err)
+		}
+	})
+	t.Run("also once the context has ended", func(t *testing.T) {
+		f := storetest.NewGCS(t, bucket)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		h := withoutItsRange(t, f, func(r *http.Request) {
+			if r.Method == http.MethodDelete {
+				cancel()
+			}
+		})
+		if err := h.Put(ctx, savedKey, bytes.NewReader(large)); err == nil || errors.Is(err, objectstore.ErrOutcomeUnknown) {
+			t.Errorf("got %v, want a failure without a doubt", err)
+		}
+		holds(t, f, 0)
 	})
 }
 

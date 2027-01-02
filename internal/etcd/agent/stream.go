@@ -159,6 +159,9 @@ func (p *packed) Read(b []byte) (int, error) {
 	return n, nil
 }
 
+// whole says whether everything was read of it.
+func (p *packed) whole() bool { return errors.Is(p.err, io.EOF) && p.out.Len() == 0 }
+
 func (p *packed) Close() error {
 	return p.from.Close()
 }

@@ -21,7 +21,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
@@ -196,9 +195,6 @@ func checksum[T ~int](key string, value *string, whenSupported, whenRequired T) 
 	return 0, fmt.Errorf("the key %s is neither when_supported nor when_required", key)
 }
 
-// ending is how long a failed put may take to end its upload, and leaving how long it may go on with that once its context has ended.
-var ending, leaving = 30 * time.Second, 5 * time.Second
-
 func (s *s3Store) put(ctx context.Context, key string, r *source) error {
 	u := &s3Upload{s3Store: s, r: r, key: key, buffer: make([]byte, partSize)}
 	if err := u.fill(); err != nil {
@@ -225,28 +221,13 @@ func (s *s3Store) put(ctx context.Context, key string, r *source) error {
 		return nil
 	}
 	r.letGo()
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), ending)
+	bounded, cancel := takingBack(ctx)
 	defer cancel()
-	soon := leaving
-	defer context.AfterFunc(ctx, func() { time.AfterFunc(soon, cancel) })()
 	if left := s.abort(bounded, key, &u.id); left != nil {
-		return &unended{error: err, upload: u.id, key: r.key, left: left}
+		return &unended{error: err, what: fmt.Sprintf("the upload %s of %s was not ended", u.id, r.key), plain: "its upload was not ended", why: left}
 	}
 	return err
 }
-
-// unended is a failed put whose upload stays in the store.
-type unended struct {
-	error
-	upload, key string
-	left        error
-}
-
-func (u *unended) Error() string {
-	return fmt.Sprintf("%s; the upload %s of %s was not ended: %s", u.error, u.upload, u.key, u.left)
-}
-
-func (u *unended) Unwrap() error { return u.error }
 
 // s3Upload is a put on its way.
 type s3Upload struct {

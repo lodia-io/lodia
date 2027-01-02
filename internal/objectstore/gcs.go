@@ -163,7 +163,7 @@ func unanswered(status int) bool {
 	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
-// doubt is the key of a *bool in the context of an upload, which says whether its object may be there although it failed.
+// doubt is the key of an *int in the context of an upload: how many of its requests may have left an object.
 type doubt struct{}
 
 func (g *gcsStore) try(request *http.Request) (*http.Response, error) {
@@ -180,11 +180,15 @@ func (g *gcsStore) try(request *http.Request) (*http.Response, error) {
 	}
 	token.SetAuthHeader(sent)
 	response, err := g.client.Do(sent)
-	if last(request) {
-		if err != nil || response.StatusCode < http.StatusMultipleChoices || unanswered(response.StatusCode) {
-			*ctx.Value(doubt{}).(*bool) = true
+	if part, last := carries(request); part {
+		more := err == nil && response.Header.Get("X-Http-Status-Code-Override") == "308"
+		switch {
+		case !last && (more || err != nil || response.StatusCode >= http.StatusMultipleChoices):
+			// A part leaves an object only where it is answered with one.
+		case err != nil || response.StatusCode < http.StatusMultipleChoices || unanswered(response.StatusCode):
+			*ctx.Value(doubt{}).(*int)++
 		}
-		if err == nil && response.Header.Get("X-Http-Status-Code-Override") == "308" {
+		if last && more {
 			// The client would ask for ever whether the store has the rest, and never send it.
 			_ = response.Body.Close()
 			return nil, errors.New("the store has less of the object than was sent")
@@ -197,10 +201,14 @@ func (g *gcsStore) try(request *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-// last says whether the object may be there after the request: after the one with the whole of it, or after the one that names its size.
-func last(request *http.Request) bool {
-	part := request.Header.Get("Content-Range")
-	return request.URL.Query().Get("uploadType") == "multipart" || part != "" && !strings.HasSuffix(part, "/*")
+// carries says whether a request has a part of the object, and whether it is the last with one: it has the whole object, or names its size.
+func carries(request *http.Request) (part, last bool) {
+	span := request.Header.Get("Content-Range")
+	if span == "" {
+		whole := request.URL.Query().Get("uploadType") == "multipart"
+		return whole, whole
+	}
+	return true, !strings.HasSuffix(span, "/*")
 }
 
 // bearer returns the token that it holds, or asks for another.
@@ -277,18 +285,37 @@ func (g *gcsStore) put(ctx context.Context, key string, r *source) error {
 	if err := r.begun(); err != nil {
 		return err
 	}
-	unsure := false
-	object, err := call.WithRetry(nil, func(error) bool { return false }).Context(context.WithValue(ctx, doubt{}, &unsure)).Do()
-	if r.failed != nil {
+	doubts := 0
+	object, err := call.WithRetry(nil, func(error) bool { return false }).Context(context.WithValue(ctx, doubt{}, &doubts)).Do()
+	switch {
+	case r.failed != nil:
 		return r.failed
+	case err != nil:
+	case !r.ended:
+		// The client sends nothing after it, and the store may have taken the part for the whole
+		// (https://github.com/googleapis/google-api-go-client/blob/v0.319.0/internal/gensupport/resumable.go#L362-L372).
+		err = errors.New("the store answered a part with an object")
+	case object == nil || object.Name != key || object.Size != uint64(r.read):
+		err = errors.New("the store answered with no object of the name and the size that were sent")
+	default:
+		return nil
 	}
-	if err == nil && (object == nil || object.Size != uint64(r.read)) {
-		err = errors.New("the store answered with no object of the size that was sent")
+	err = g.failure("objects.insert", err)
+	if object != nil && object.Name == key && object.Generation != 0 {
+		bounded, cancel := takingBack(ctx)
+		defer cancel()
+		id := strconv.FormatInt(object.Generation, 10)
+		_, left := g.remove(bounded, []version{{key: key, id: &id}})
+		if left == nil {
+			doubts--
+		} else {
+			err = &unended{error: err, what: fmt.Sprintf("the object %s of %s was not deleted", id, r.key), plain: "the object that it left was not deleted", why: left}
+		}
 	}
-	if err != nil && unsure {
-		return fmt.Errorf("%w: %w", ErrOutcomeUnknown, g.failure("objects.insert", err))
+	if doubts > 0 {
+		return fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
 	}
-	return g.failure("objects.insert", err)
+	return err
 }
 
 func (g *gcsStore) get(ctx context.Context, key string) (io.ReadCloser, int64, error) {

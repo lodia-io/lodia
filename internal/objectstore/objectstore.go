@@ -91,7 +91,7 @@ func Quote(err error) string {
 
 func quote(err error) string {
 	if u, ok := errors.AsType[*unended](err); ok {
-		return Quote(u.error) + "; its upload was not ended: " + Quote(u.left)
+		return Quote(u.error) + "; " + u.plain + ": " + Quote(u.why)
 	}
 	if s, ok := errors.AsType[*stalled](err); ok {
 		return s.said

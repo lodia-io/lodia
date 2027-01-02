@@ -84,3 +84,36 @@ func TestARefusalOfGooglesIsOnThePageWithoutTheAccount(t *testing.T) {
 		t.Errorf("the page says %q, want %q", got, want)
 	}
 }
+
+func TestASaveOfWhichGoogleTookAPartForTheWholeIsNotCounted(t *testing.T) {
+	for name, c := range map[string]struct {
+		faults []storetest.Fault
+		left   int
+		words  string
+	}{
+		"and the part is taken back": {nil, 0, "objects.insert: the store answered a part with an object"},
+		"and the part stays":         {[]storetest.Fault{{Status: http.StatusForbidden, Code: "forbidden", Says: "no right to delete"}}, 1, "objects.insert: the store answered a part with an object; the object that it left was not deleted: forbidden: no right to delete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := storetest.NewGCS(t, "saves")
+			w, etcd := before(t, store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Del("Content-Range")
+				store.ServeHTTP(w, r)
+			}))
+			etcd.set(func(f *fakeEtcd) { f.database = random(20 << 20) })
+			store.Next("Delete", c.faults...)
+			w.start()
+			w.await("the member leads", func(p etcdpage.Saves) bool { return p.Leads })
+			if code := w.ask("one"); code != http.StatusAccepted {
+				t.Fatalf("the request is answered %d, want 202", code)
+			}
+			page := w.await("the request failed", func(p etcdpage.Saves) bool { return p.Asked["one"].Failed != nil || p.Asked["one"].Done != nil })
+			if failed := page.Asked["one"].Failed; failed == nil || failed.Words != c.words {
+				t.Errorf("the page is %s, want the request failed with the words %q", text(page), c.words)
+			}
+			if left := store.Left(); len(left) != c.left {
+				t.Errorf("the store keeps %v, want %d", left, c.left)
+			}
+		})
+	}
+}

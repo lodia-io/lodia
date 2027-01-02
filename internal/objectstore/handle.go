@@ -35,8 +35,8 @@ type Upload struct {
 	Started time.Time
 }
 
-// ErrOutcomeUnknown is of a Put whose last call got no answer: the object may be in the store, or come to be there later.
-// A listing says whether it is.
+// ErrOutcomeUnknown is of a Put after which the object, or a part under its name, may be in the store, or come to be there later.
+// A listing says what is there, and of which size.
 var ErrOutcomeUnknown = errors.New("nobody can tell whether the object arrived")
 
 const partSize = 16 << 20

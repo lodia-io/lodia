@@ -132,7 +132,7 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, v view
 	}
 	saves, sizes, unlisted := b.saves(ctx, v.cluster)
 	switch held, listed := sizes[key]; {
-	case unlisted == nil && listed && held == body.sent:
+	case unlisted == nil && listed && held == body.sent && body.whole():
 	case err != nil:
 		return steady(storeSays(err), key)
 	case unlisted != nil:

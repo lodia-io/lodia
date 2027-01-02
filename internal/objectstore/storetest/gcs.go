@@ -395,11 +395,12 @@ func named(r io.Reader, err error) (string, error) {
 	return metadata.Name, err
 }
 
-// chunk takes a range of a session's bytes, and passes over what it has of it
-// (https://docs.cloud.google.com/storage/docs/performing-resumable-uploads#chunked-upload).
+// chunk takes a range of a session's bytes, and passes over what it has of it. A request that names no range is the whole object
+// (https://docs.cloud.google.com/storage/docs/performing-resumable-uploads#single-chunk-upload).
 func (g *googleServer) chunk(w http.ResponseWriter, r *http.Request, s *session) {
-	span, total, ok := strings.Cut(strings.TrimPrefix(r.Header.Get("Content-Range"), "bytes "), "/")
 	body, _ := io.ReadAll(r.Body)
+	part := cmp.Or(r.Header.Get("Content-Range"), "bytes 0-/"+strconv.Itoa(len(body)))
+	span, total, ok := strings.Cut(strings.TrimPrefix(part, "bytes "), "/")
 	if s == nil {
 		googleError(w, http.StatusNotFound, "notFound", "No such upload")
 		return

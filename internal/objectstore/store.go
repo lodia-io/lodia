@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 // backend is a bucket of one provider. It takes whole keys, and returns a Refused for a failure that no retry would help.
@@ -45,6 +46,31 @@ func open(location Location, credentials Credentials, watched bool) (backend, er
 	}
 	return hide(store, secrets), nil
 }
+
+// ending is how long a failed put may take to take back what it left, and leaving how long it may go on with that once its context has ended.
+var ending, leaving = 30 * time.Second, 5 * time.Second
+
+func takingBack(ctx context.Context) (context.Context, context.CancelFunc) {
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), ending)
+	soon := leaving
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(soon, cancel) })
+	return bounded, func() {
+		stop()
+		cancel()
+	}
+}
+
+// unended is a failed put that left something in the store.
+type unended struct {
+	error
+	// what names it by its ID, and plain, for a quote, without, since the ID differs with each try.
+	what, plain string
+	why         error
+}
+
+func (u *unended) Error() string { return fmt.Sprintf("%s; %s: %s", u.error, u.what, u.why) }
+
+func (u *unended) Unwrap() error { return u.error }
 
 // version is an object to delete, or without an ID the one that is current.
 type version struct {
