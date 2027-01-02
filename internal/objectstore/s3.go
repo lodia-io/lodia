@@ -490,17 +490,8 @@ func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
 		}
 	}
 	first := errs[0]
-	return &keyFailure{code: aws.ToString(first.Code), message: aws.ToString(first.Message), text: fmt.Sprintf("%d of the keys were not deleted, the first %s: %s (%s)", len(errs), aws.ToString(first.Code), describe(first), ids)}
+	return &answered{code: aws.ToString(first.Code), message: aws.ToString(first.Message), text: fmt.Sprintf("%d of the keys were not deleted, the first %s: %s (%s)", len(errs), aws.ToString(first.Code), describe(first), ids)}
 }
-
-// keyFailure is an error of a single key that Quote reads as it does the SDK's.
-type keyFailure struct {
-	code, message, text string
-}
-
-func (k *keyFailure) Error() string        { return k.text }
-func (k *keyFailure) ErrorCode() string    { return k.code }
-func (k *keyFailure) ErrorMessage() string { return k.message }
 
 func (s *s3Store) end(ctx context.Context, key, id string) error {
 	_, sent := marker{id: id}.sent()

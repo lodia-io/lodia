@@ -741,7 +741,7 @@ func TestAnXMLDeclarationTheDecoderRefusesIsAFailureAndNotARefusal(t *testing.T)
 func TestAnotherProviderIsNeverCalled(t *testing.T) {
 	storetest.Clean(t)
 	f := storetest.New(t, bucket)
-	for _, provider := range []string{"GCS", "ABS", "Swift", "", "s3"} {
+	for _, provider := range []string{"", "s3"} {
 		l := location(f, ownPrefix)
 		l.Provider = provider
 		_, err := objectstore.Delete(t.Context(), l, secret(""))

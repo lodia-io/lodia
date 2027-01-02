@@ -75,6 +75,18 @@ func (p *promising) holds(t *testing.T, key string, want []byte) {
 	}
 }
 
+func (p *promising) tellsNoSecret(t *testing.T, err error) {
+	t.Helper()
+	words := fmt.Sprint(err, objectstore.Quote(err))
+	for _, secret := range append(objectstore.Secrets(p.location.Provider, p.credentials), "upload_id=") {
+		for line := range strings.Lines(secret) {
+			if strings.Contains(words, strings.TrimSpace(line)) {
+				t.Errorf("the error holds %q: %s", line, words)
+			}
+		}
+	}
+}
+
 func (p *promising) nothingLeft(t *testing.T) {
 	t.Helper()
 	if left := p.left(); len(left) > 0 {
@@ -113,7 +125,7 @@ var ofS3 = kind{
 }
 
 func TestEveryStoreKeepsThePromises(t *testing.T) {
-	for _, k := range []kind{ofS3} {
+	for _, k := range []kind{ofS3, ofGoogle} {
 		t.Run(k.name, func(t *testing.T) { k.keepsThePromises(t) })
 	}
 }
@@ -182,6 +194,7 @@ var promises = []struct {
 				if !errors.Is(err, c.err) || errors.Is(err, objectstore.ErrOutcomeUnknown) {
 					t.Errorf("got %v, want the reader's own error and no doubt", err)
 				}
+				p.tellsNoSecret(t, err)
 				if got := fmt.Sprint(err); !strings.Contains(got, " to "+savedKey+": ") {
 					t.Errorf("the error says %q, want the key as the caller gave it", got)
 				}
@@ -265,6 +278,7 @@ var promises = []struct {
 				p.Next(operation, storetest.Fault{Status: http.StatusForbidden, Code: k.forbidden})
 				err := p.open(t).Put(t.Context(), savedKey, bytes.NewReader(content(partSize+1)))
 				refused(t, err, k.forbidden)
+				p.tellsNoSecret(t, err)
 				if errors.Is(err, objectstore.ErrOutcomeUnknown) {
 					t.Errorf("a refusal leaves a doubt: %v", err)
 				}
@@ -276,7 +290,9 @@ var promises = []struct {
 				p := k.start(t)
 				p.Put(stored)
 				p.Next(c.operation, storetest.Fault{Status: http.StatusForbidden, Code: k.forbidden})
-				refused(t, c.call(t.Context(), p.open(t)), k.forbidden)
+				err := c.call(t.Context(), p.open(t))
+				refused(t, err, k.forbidden)
+				p.tellsNoSecret(t, err)
 				p.holds(t, stored, []byte("x"))
 			})
 		}
@@ -294,6 +310,7 @@ var promises = []struct {
 				if err == nil || errors.Is(err, objectstore.ErrOutcomeUnknown) {
 					t.Errorf("got %v, want a failure without a doubt", err)
 				}
+				p.tellsNoSecret(t, err)
 				p.nothingLeft(t)
 			})
 		}
@@ -323,6 +340,7 @@ var promises = []struct {
 					if err == nil || errors.Is(err, objectstore.ErrOutcomeUnknown) != c.unknown {
 						t.Errorf("got %v, want a failure that says that nobody can tell: %t", err, c.unknown)
 					}
+					p.tellsNoSecret(t, err)
 					if !c.arrives {
 						p.nothingLeft(t)
 					} else if _, there := p.Object(stored); !there {
@@ -336,6 +354,7 @@ var promises = []struct {
 		p := k.start(t)
 		_, _, err := p.open(t).Get(t.Context(), savedKey)
 		refused(t, err, k.noObject)
+		p.tellsNoSecret(t, err)
 	}},
 	{"a body that is cut fails its reader", func(t *testing.T, k kind) {
 		p := k.start(t)
@@ -424,6 +443,7 @@ var promises = []struct {
 					if err == nil || n > 0 {
 						t.Fatalf("got a listing of %d and %v, want none and a failure", n, err)
 					}
+					p.tellsNoSecret(t, err)
 					if c.code != "" {
 						refused(t, err, c.code)
 					}
@@ -451,6 +471,7 @@ var promises = []struct {
 				h := p.open(t)
 				_, err := h.List(t.Context(), directory)
 				refused(t, err, "ListingNotAsked")
+				p.tellsNoSecret(t, err)
 				refused(t, h.DeleteSave(t.Context(), saved(objectstore.CauseFirst)), "ListingNotAsked")
 				progress, err := objectstore.Delete(t.Context(), p.location, p.credentials)
 				refused(t, err, "ListingNotAsked")
@@ -530,9 +551,13 @@ var promises = []struct {
 		p := k.start(t)
 		h := p.open(t)
 		p.dropBucket()
-		refused(t, h.Put(t.Context(), savedKey, strings.NewReader("x")), k.noBucket)
+		errs := []error{h.Put(t.Context(), savedKey, strings.NewReader("x"))}
 		for _, c := range k.calls() {
-			refused(t, c.call(t.Context(), h), k.noBucket)
+			errs = append(errs, c.call(t.Context(), h))
+		}
+		for _, err := range errs {
+			refused(t, err, k.noBucket)
+			p.tellsNoSecret(t, err)
 		}
 		if progress, err := objectstore.Delete(t.Context(), p.location, p.credentials); err != nil || !progress.Empty {
 			t.Errorf("got %+v, %v; want an empty prefix", progress, err)

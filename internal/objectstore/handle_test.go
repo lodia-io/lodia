@@ -478,10 +478,7 @@ func TestAHandleIsRefusedWhereADeletionIs(t *testing.T) {
 	l := objectstore.Location{Provider: "S3", Bucket: bucket, Prefix: "prod"}
 	_, err := objectstore.Open(l, secret(""))
 	refused(t, err, "NotAnObjectsPrefix")
-	l.Provider, l.Prefix = "GCS", ownPrefix
-	_, err = objectstore.Open(l, secret(""))
-	refused(t, err, "ProviderUnsupported")
-	l.Provider = "S3"
+	l.Prefix = ownPrefix
 	_, err = objectstore.Open(l, objectstore.Credentials{})
 	refused(t, err, "CredentialsUnusable")
 }

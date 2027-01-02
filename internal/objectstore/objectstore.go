@@ -86,6 +86,15 @@ type (
 	}
 )
 
+// answered is what a store says of a key or a call, for Quote to read as it does the SDK's errors.
+type answered struct {
+	code, message, text string
+}
+
+func (a *answered) Error() string        { return a.text }
+func (a *answered) ErrorCode() string    { return a.code }
+func (a *answered) ErrorMessage() string { return a.message }
+
 // Quote is a failed call as a condition quotes it, without what changes from try to try: the IDs of the request, the ports, the current time.
 // A request without an answer is quoted without its path and query, which may hold a save's time, an upload's ID and a part's number.
 func Quote(err error) string {
@@ -122,12 +131,20 @@ func Quote(err error) string {
 	if cause := errors.Unwrap(response); response.HTTPStatusCode() != 0 && cause != nil {
 		return cause.Error()
 	}
-	if request, ok := errors.AsType[*url.Error](err); ok {
-		if sent, err := url.Parse(request.URL); err == nil {
-			return (&url.Error{Op: request.Op, URL: sent.Scheme + "://" + sent.Host, Err: request.Err}).Error()
-		}
+	return bare(err).Error()
+}
+
+// bare leaves of the URL of a request that got no answer the host alone.
+func bare(err error) error {
+	request, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return err
 	}
-	return err.Error()
+	host := ""
+	if sent, err := url.Parse(request.URL); err == nil {
+		host = sent.Scheme + "://" + sent.Host
+	}
+	return &url.Error{Op: request.Op, URL: host, Err: request.Err}
 }
 
 // stalled is a call that was given up, since the store did too little for too long.
@@ -207,7 +224,7 @@ func accepted(location Location, does string) error {
 		return &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q is not <path>/<namespace UID>/controlplanes/<UID> or <path>/<namespace UID>/backups/<UID>", location.Prefix)}
 	}
 	if _, known := stores[location.Provider]; !known {
-		return &Refused{Code: "ProviderUnsupported", Message: fmt.Sprintf("Lodia %s on S3 and S3-compatible stores, not on %s", does, location.Provider)}
+		return &Refused{Code: "ProviderUnsupported", Message: fmt.Sprintf("Lodia %s on S3, on stores that speak its API and on Google Cloud Storage, not on %q", does, location.Provider)}
 	}
 	return nil
 }

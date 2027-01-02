@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package storetest is an S3 store in memory, for the tests of internal/objectstore and of what calls it.
+// Package storetest has stores in memory, for the tests of internal/objectstore and of what calls it.
 // It imports no SDK, so that depguard lets every test have it.
 package storetest
 
@@ -114,7 +114,7 @@ func New(t testing.TB, bucket string) *S3 {
 		Failing: map[string]Failure{}, Canned: map[string]Canned{}, Replace: map[string]func(string) string{}, Declared: map[string]int{},
 		KeyErrors: map[string]string{}, Sticky: map[string]bool{},
 	}
-	f.open(t, f, Error)
+	f.open(t, f, func(w http.ResponseWriter, _ string, status int, code string) { Error(w, status, code) })
 	return f
 }
 

@@ -38,7 +38,8 @@ var stores = map[string]struct {
 	// secrets are the values that no word may hold, as far as they can be read: what cannot be read opens no store.
 	secrets func(Credentials) []string
 }{
-	"S3": {openS3, s3Secrets},
+	"S3":  {openS3, s3Secrets},
+	"GCS": {openGCS, gcsSecrets},
 }
 
 // version is an object to delete, or without an ID the one that is current.

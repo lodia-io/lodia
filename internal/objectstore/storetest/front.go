@@ -27,7 +27,7 @@ type front struct {
 	requests []Request
 	closed   chan struct{}
 	// refuse answers with an error as the store does.
-	refuse func(w http.ResponseWriter, status int, code string)
+	refuse func(w http.ResponseWriter, operation string, status int, code string)
 }
 
 // Request is a call that reached the store, whatever became of it.
@@ -57,7 +57,7 @@ type Fault struct {
 // pieces is how many in a second carry a body at a Rate, at the least.
 const pieces = 20
 
-func (f *front) open(t testing.TB, store http.Handler, refuse func(w http.ResponseWriter, status int, code string)) {
+func (f *front) open(t testing.TB, store http.Handler, refuse func(w http.ResponseWriter, operation string, status int, code string)) {
 	t.Helper()
 	f.faults, f.closed, f.refuse = map[string][]Fault{}, make(chan struct{}), refuse
 	f.Server = httptest.NewUnstartedServer(store)
@@ -138,12 +138,12 @@ func (f *front) serve(w http.ResponseWriter, r *http.Request, operation, key str
 	var body bytes.Buffer
 	if !fault.Answer {
 		_, _ = io.CopyN(&body, in, int64(fault.Bytes))
-		if f.befall(w, fault) {
+		if f.befall(w, operation, fault) {
 			return
 		}
 	}
 	if _, err := io.Copy(&body, in); err != nil {
-		f.refuse(w, http.StatusBadRequest, "IncompleteBody")
+		f.refuse(w, operation, http.StatusBadRequest, "IncompleteBody")
 		return
 	}
 
@@ -163,7 +163,7 @@ func (f *front) serve(w http.ResponseWriter, r *http.Request, operation, key str
 			_ = http.NewResponseController(w).Flush()
 			out = out[first:]
 		}
-		if f.befall(w, fault) {
+		if f.befall(w, operation, fault) {
 			return
 		}
 	}
@@ -172,7 +172,7 @@ func (f *front) serve(w http.ResponseWriter, r *http.Request, operation, key str
 }
 
 // befall says whether the fault took the place of what is left of the call.
-func (f *front) befall(w http.ResponseWriter, fault Fault) bool {
+func (f *front) befall(w http.ResponseWriter, operation string, fault Fault) bool {
 	if fault.Hold != nil {
 		select {
 		case <-fault.Hold:
@@ -185,7 +185,7 @@ func (f *front) befall(w http.ResponseWriter, fault Fault) bool {
 		panic(http.ErrAbortHandler)
 	}
 	if fault.Status != 0 {
-		f.refuse(w, fault.Status, fault.Code)
+		f.refuse(w, operation, fault.Status, fault.Code)
 	}
 	return fault.Status != 0
 }

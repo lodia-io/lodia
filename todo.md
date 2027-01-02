@@ -112,6 +112,8 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 - When a tenant needs, in an `extraArgs` value or another string of the spec that Lodia passes on as it is, a rune that the YAML reader of a server-side apply refuses or changes, U+007F to U+009F, U+FFFE or U+FFFF ([readerc.go](https://github.com/yaml/go-yaml/blob/v2.4.4/readerc.go#L342-L358)), the schema refuses those runes there, or the render escapes them where the component reads an escape, as the builder does in the authentication file.
   Until then such a value makes the apply of the Deployment that carries it refused, which `APIServerReady` reports as `Refused`, U+0085 reaches the component as a space, and the Cluster API provider's apply of a `ControlPlane` whose spec holds one is refused in the same way.
 - When a platform needs a name added in front of a living tenant's address, let `apiServer.certSANs` change in its transition rule on `ControlPlaneSpec` (`api/v1alpha1/controlplane_types.go`), as `endpoint.loadBalancer.annotations` and `loadBalancerSourceRanges` do: Lodia issues the serving certificate again when its names change (`certs.Matches`, `internal/certs/certs.go`).
+- When a user's organization forbids keys of service accounts, take an identity of the workload for Google Cloud Storage and S3: `openGCS` in `internal/objectstore/gcs.go` refuses a `serviceaccount.json` of the type `external_account` now.
+  Each kind of it reads a file, the environment or the metadata service of the machine, so [one-client-for-a-store](docs/decisions/one-client-for-a-store.md) changes first, and names which of them a client may read.
 
 ## Scale
 

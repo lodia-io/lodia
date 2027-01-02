@@ -92,6 +92,10 @@ linters:
               desc: only internal/objectstore builds a client of an object store
             - pkg: github.com/aws/smithy-go
               desc: only internal/objectstore builds a client of an object store
+            - pkg: google.golang.org/api
+              desc: only internal/objectstore builds a client of an object store
+            - pkg: golang.org/x/oauth2
+              desc: only internal/objectstore builds a client of an object store
     exhaustive:
       default-signifies-exhaustive: true
       ignore-types:
