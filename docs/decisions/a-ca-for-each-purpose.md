@@ -53,7 +53,7 @@ The kubelet signer is the only one whose key is in a pod, the controller manager
   ML-DSA waits until every party is built with [Go 1.27](https://go.dev/doc/go1.27), and a rotation then brings it.
 - Certificates, the kubelet signer and the request CA are renewed at two thirds of their life.
   The other four wait for a person.
-- etcd's certificates are renewed together, as Secrets with new names, since etcd-druid restarts no member for new content under an old name ([etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md)).
+- etcd's certificates are renewed together, as Secrets with new names, and each such set [is one roll](etcds-certificates-are-generations.md).
 
 ## Code
 

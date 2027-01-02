@@ -16,7 +16,7 @@ Decided 2026-11-24.
 
 - Before this the file held 83 items: 56 could start, 5 were obsolete and 22 waited.
   A file that mixes them cannot say what is owed.
-- One of the 56 was a defect: after a certain edit of a class, etcd-druid's schema refused the `Etcd` of every tenant on it.
+- One of the 56 was a defect: after a certain edit of a class, the etcd of every tenant on it was refused.
   It stood there for almost two weeks, and nothing marked it.
 
 ## Rejected

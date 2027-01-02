@@ -19,7 +19,7 @@ Decided 2026-12-28.
 - The shorter grace of a waiting object counts for the rotation under way, too.
   One of the kubelet signer takes only a 0 from it, since only its own object knows which nodes are left.
 - **The first credential is for nobody.**
-  An object from before it gets another once there is an `Etcd`, so that its message can speak of an old one.
+  An object from before it gets another once there is an etcd, so that its message can speak of an old one.
   The cluster CA alone is replaced before that, too, since [an empty etcd waits for it](etcd-data-belongs-to-a-uid.md).
 - **What is lost is replaced once an object that waits says `ifLost: Replace`**, and until then each is `WaitingForCertificates`.
   That is the owner's word that no copy will come, and it counts for all that wait.
@@ -34,7 +34,7 @@ Decided 2026-12-28.
 ## Rejected
 
 - **A finalizer on the object:** nothing waits for it.
-- **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring it back to rotate again.
+- **Deleting finished objects after a while:** GitOps would bring it back to rotate again.
 - **Refusing an object while another rotates:** it would stay in Git and never do anything.
   A queue, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)), starts it up to a month later.
 - **Taking over the rotation under way:** its CA can be older than the leak.
@@ -49,7 +49,7 @@ Decided 2026-12-28.
 - PKI creates a Secret that it has not found, and patches any other, locked on the version it read.
   So an operator that another took over from puts no old key over a new one.
 - The patch removes each key that PKI does not write, so no old time or record stays.
-- Once there is an `Etcd`, Lodia renews the request CA and the kubelet signer when the rotation before is over, and at once where one is lost or has ended.
+- Once there is an etcd, Lodia renews the request CA and the kubelet signer when the rotation before is over, and at once where one is lost or has ended.
   Before that it renews neither: a signer that is due then was put back, and the nodes' certificates are of it.
 
 ## Code

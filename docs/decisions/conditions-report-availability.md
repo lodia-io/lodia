@@ -21,7 +21,7 @@ Decided 2026-10-30.
   Elsewhere it keeps the generation that it had, so an edit does not read as taken up.
 - **While a tenant waits for a release the same table holds**, and `Progressing` says what it waits for.
 - **What another owner keeps is not there.**
-  So `CertificatesReady` turns False over a Secret, `DatastoreReady` over the `Etcd`, `APIServerReady` over a Deployment, `RoutesReady` over a route or its policy, and `LoadBalancerReady` over a Service.
+  So `CertificatesReady` turns False over a Secret, `DatastoreReady` over etcd's StatefulSet, `APIServerReady` over a Deployment, `RoutesReady` over a route or its policy, and `LoadBalancerReady` over a Service.
   Over a Secret of the builder's that they read, `Reachable`, `ControllersLeading` and `AddonsApplied` do as well.
 - `CertificatesReady` is False, too, as soon as one Secret cannot be written.
 - **A refusal stands until the object is taken**, by a write or [a dry run](held-writes-by-dry-run.md), or is wanted no more.

@@ -110,3 +110,21 @@ func TestACollectionWhoseListOfStatefulSetsHangsEndsWithinTheDeadline(t *testing
 		t.Fatal("the collection did not return in 15 s")
 	}
 }
+
+func TestTwoControlPlanesOfOneNameHaveEachItsOwnQuota(t *testing.T) {
+	var objs []client.Object
+	for i, c := range []struct{ namespace, quota string }{{"team-a", "2Gi"}, {"team-b", "4Gi"}} {
+		cp := gatewayHA("dev", 50+i)
+		cp.Namespace = c.namespace
+		objs = append(objs, cp, etcdOf(cp, c.quota))
+	}
+	const want = `
+# HELP lodia_controlplane_datastore_quota_bytes The quota in the template of the StatefulSet <controlplane>-etcd: the database size at which etcd arms NOSPACE.
+# TYPE lodia_controlplane_datastore_quota_bytes gauge
+lodia_controlplane_datastore_quota_bytes{controlplane="dev",namespace="team-a"} 2.147483648e+09
+lodia_controlplane_datastore_quota_bytes{controlplane="dev",namespace="team-b"} 4.294967296e+09
+`
+	if err := testutil.CollectAndCompare(collector(objs...), strings.NewReader(want), "lodia_controlplane_datastore_quota_bytes"); err != nil {
+		t.Error(err)
+	}
+}

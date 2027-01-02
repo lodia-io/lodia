@@ -20,7 +20,7 @@ Decided 2026-12-01.
 ## Why
 
 - Nothing else can do it in every deletion.
-  Neither etcd-druid nor its sidecar [deletes a prefix](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/snapshotter/garbagecollector.go), and no Job can be created in a namespace that is being deleted ([admission.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/admission/plugin/namespace/lifecycle/admission.go#L174-L183)).
+  No Job can be created in a namespace that is being deleted ([admission.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/admission/plugin/namespace/lifecycle/admission.go#L174-L183)).
 - With an empty key in the Secret, the default chain would fall back to the operator's own identity, which may reach other buckets.
 - The prefix comes from a status, which copies what a person can edit.
   Cut back to the class's prefix, it would take the snapshots of every tenant on the class.

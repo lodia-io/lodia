@@ -4,10 +4,12 @@ Decided 2026-12-27.
 
 ## Decision
 
-- **kube-apiserver starts only once its etcd is ready, however long that takes.**
-  `lodia-exec wait-etcd` stands in front of it in its own container, asks etcd's `/readyz` twice a second, and then becomes kube-apiserver.
-- **It asks as kube-apiserver would:** at the address and with the CA and the client certificate that its flags name, read again at each try.
+- **kube-apiserver starts only once its etcd answers, however long that takes.**
+  `lodia-exec wait-etcd` stands before it in its own container, sends etcd twice a second [the read of its own check](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L258-L270) through [the quorum](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/v3_server.go#L139-L145), and then becomes kube-apiserver.
+- **It asks as kube-apiserver would:** with the addresses, CA and client certificate of its flags, read again at each try.
   A try has 20 seconds, as kube-apiserver gives a connection.
+  It asks each address by itself, and the first answer ends the wait.
+  So neither a silent member nor a learner, which [refuses the read](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/api/v3rpc/interceptor.go#L53-L55), holds it back.
 - **It waits for the bundles of CAs that its flags name, too,** as new as its pod was made for.
   A kubelet can mount [an older copy](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/util/manager/watch_based_manager.go#L315-L343).
   kube-apiserver reads etcd's [once](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L287-L296), and what it lets in by another [goes on](trust-ends-with-a-restart.md#why).
@@ -18,10 +20,9 @@ Decided 2026-12-27.
   That check would take its ten seconds there, and repeats its last error [for five](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L197-L217).
   `etcd-readiness` stays, which gives etcd two.
 - **The startup probe gives a start an hour at least.**
-- **The Deployments wait until the `ControlPlane`'s own `Etcd` has served once and no restore is ahead of it,** and then for nothing about etcd.
-  So at a first start etcd's pod has its place before an API server that only waits can take it.
-  And none reads [a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
-  An `Etcd` that was deleted and made again has to serve once more.
+- **The Deployments wait until the cluster of the `ControlPlane`'s etcd is [on record](lodia-runs-etcd-itself.md) and no restore is ahead of it,** and then for nothing about etcd.
+  So no API server reads [a restored etcd](restore-replaces-the-source.md) before its clean-up.
+  Where etcd's StatefulSet was deleted and made again, they wait once more.
 
 ## Why
 
@@ -31,8 +32,7 @@ Decided 2026-12-27.
 - **A Service that leaves a replica out keeps its open connections,** and on those kubelets and watches live.
   By [the default of two seconds](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/config.go#L42) a slow etcd would end every API server that serves them, and no new one would pass its startup probe.
   [OpenShift](https://github.com/openshift/cluster-kube-apiserver-operator/blob/6ea3bb4c477c88376edb91cffee23e8229a1da8a/bindata/assets/config/defaultconfig.yaml#L109-L110) sets nine.
-- [A full etcd](free-a-full-etcd.md) is [ready, too](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/etcdhttp/health.go#L283-L296), so an API server still starts on it and serves reads.
-- [vCluster](https://github.com/loft-sh/vcluster/blob/29335cbed22e/pkg/k8s/k8s.go#L112-L118) waits so [for ten minutes at most](https://github.com/loft-sh/vcluster/blob/29335cbed22e/pkg/etcd/util.go#L18).
+- [A full etcd](free-a-full-etcd.md) [answers that read](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/apply/capped.go#L24-L46), too, so an API server starts on it and serves reads.
 
 ## Rejected
 

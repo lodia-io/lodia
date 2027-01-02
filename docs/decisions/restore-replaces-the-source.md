@@ -36,7 +36,7 @@ Decided 2026-10-27.
 - **Holding the controller manager by its Lease,** as for [silent nodes](controller-manager-hold.md): that fails open by design, and races the first start.
 - **The release as an annotation:** it falls away once its applier stops naming it, and the schema cannot check it.
   A field of `spec` that moves one way fails loudly.
-- **One transaction for the whole clean-up:** the sidecar [replays no more than 10,240 operations](etcd-druid-assumptions.md#snapshots-and-restores) of one, so a cluster of about 5,000 nodes could not be restored.
+- **One transaction for the whole clean-up:** a restore [replays no more than 10,240 operations](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/types/restorer.go#L27) of one, so a cluster of about 5,000 nodes could not be restored.
 - **The clean-up recorded in `status`:** a status is lost when the management cluster moves, and a key in etcd is not.
 
 ## Consequences
