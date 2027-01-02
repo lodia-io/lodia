@@ -143,12 +143,13 @@ func (r *Reconciler) confirm(ctx context.Context, read *reading, s step, m memor
 		return nil, err
 	}
 	r.survey(ctx, live, s.of)
-	switch {
-	case s.do == deleteClaim:
+	if s.do == deleteClaim {
 		r.seek(ctx, live, m, now, true)
-	case s.do == remove:
+	}
+	if s.do == remove {
 		r.weigh(ctx, live, m, now)
-	case s.do == evictPod || s.do == replacePod:
+	}
+	if s.do == evictPod || s.do == replacePod {
 		r.listAnew(ctx, live, s.of, m, now)
 	}
 	if !slices.ContainsFunc(choose(live, m, now), func(row step) bool { return row.do == s.do && row.of == s.of }) {

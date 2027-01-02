@@ -192,10 +192,9 @@ func (r *reading) leaving(i int, m memory, now time.Time) string {
 	case r.calledOff(i):
 		is = r.pod(i) + " is listed by an add that was called off"
 	}
-	at, ails := 0, ""
+	at, ails := 0, r.unsound(0)
 	switch others := r.others(i); {
-	case r.isSpare(i) && !r.sound(0):
-		ails = r.unsound(0)
+	case r.isSpare(i) && ails != "":
 	case r.last(i) && len(others) > 0:
 		at, ails = others[0], r.unkept(others[0])
 	default:
