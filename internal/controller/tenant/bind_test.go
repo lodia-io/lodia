@@ -175,7 +175,13 @@ func TestAHandshakeHeldPastItsTimeoutGivesItsPlaceBackAndTheNextPassDialsAfterwa
 	t.Parallel()
 	r, cp, request := bindingOf(t, "tenant-bind-handshake")
 	answering := &answeringTenant{failing: map[string]int{}}
-	r.Dial = standingInForTheTenant(t, cp, true, func(_ int, w http.ResponseWriter, req *http.Request) { answering.ServeHTTP(w, req) }).dial
+	first := make(chan time.Time, 1)
+	r.Dial = standingInForTheTenant(t, cp, true, func(n int, w http.ResponseWriter, req *http.Request) {
+		if n == 1 {
+			first <- time.Now()
+		}
+		answering.ServeHTTP(w, req)
+	}).dial
 	start := time.Now()
 	if _, err := r.Reconcile(t.Context(), request); err == nil {
 		t.Fatal("a pass whose tenant held its handshake succeeded")
@@ -187,8 +193,8 @@ func TestAHandshakeHeldPastItsTimeoutGivesItsPlaceBackAndTheNextPassDialsAfterwa
 	if err := passWith(t, r, cp); err != nil {
 		t.Fatalf("the pass behind a handshake that ended at its timeout: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("the pass behind it took %s, want a dial of its own as soon as the handshake's place is given back", elapsed)
+	if waited := (<-first).Sub(start); waited > 5*time.Second {
+		t.Errorf("the first request of the pass behind it came after %s, want a dial of its own as soon as the handshake's place is given back", waited)
 	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 }
