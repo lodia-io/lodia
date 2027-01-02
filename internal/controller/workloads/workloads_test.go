@@ -186,6 +186,9 @@ func TestMain(m *testing.M) {
 	}
 	env.StartManager(mgr)
 	time.Sleep(time.Until(enforced))
+	if err := buildertest.Node(context.Background(), k8s, "node-z", "192.0.2.99"); err != nil {
+		env.Fatal("the node of the nodePort endpoints", err)
+	}
 	code := m.Run()
 	copies.Close()
 	os.Exit(env.Finish(code))
@@ -1547,7 +1550,6 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 }
 
 func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
-	createNode(t, "waiting-node", true, "192.0.2.50")
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
@@ -1819,9 +1821,6 @@ func rolledOut(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 
 func runningOnNodePort(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "node-z"}, &corev1.Node{}); apierrors.IsNotFound(err) {
-		createNode(t, "node-z", true, "192.0.2.99")
-	}
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, change...)
 	inputsReady(t, cp)
 	rolledOut(t, cp)
@@ -2124,6 +2123,11 @@ func createNode(t *testing.T, name string, ready bool, address string) {
 	if err := k8s.Create(t.Context(), node); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := client.IgnoreNotFound(k8s.Delete(context.Background(), node)); err != nil {
+			t.Error(err)
+		}
+	})
 	status := corev1.ConditionFalse
 	if ready {
 		status = corev1.ConditionTrue

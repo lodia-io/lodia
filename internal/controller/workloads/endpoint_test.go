@@ -24,27 +24,20 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-type movedTo struct {
-	client.Reader
-	from, to string
-}
+type movedTo struct{ client.Reader }
 
 func (r movedTo) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if err := r.Reader.List(ctx, list, opts...); err != nil {
-		return err
+	nodes, ok := list.(*corev1.NodeList)
+	if !ok {
+		return r.Reader.List(ctx, list, opts...)
 	}
-	if nodes, ok := list.(*corev1.NodeList); ok {
-		nodes.Items = slices.DeleteFunc(nodes.Items, func(n corev1.Node) bool {
-			return slices.ContainsFunc(n.Status.Addresses, func(a corev1.NodeAddress) bool { return a.Address == r.from })
-		})
-		nodes.Items = append(nodes.Items, corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: "zz-moved-to"},
-			Status: corev1.NodeStatus{
-				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
-				Addresses:  []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: r.to}},
-			},
-		})
-	}
+	nodes.Items = []corev1.Node{{
+		ObjectMeta: metav1.ObjectMeta{Name: "moved-to"},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			Addresses:  []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: movedHost}},
+		},
+	}}
 	return nil
 }
 
@@ -69,10 +62,6 @@ const (
 	defaultIssuer = "https://kubernetes.default.svc.cluster.local"
 	movedHost     = "192.0.2.77"
 )
-
-func movedFrom(before lodiav1alpha1.EndpointStatus, reader client.Reader) movedTo {
-	return movedTo{Reader: reader, from: before.APIServer.Host, to: movedHost}
-}
 
 func expectUnrenderedMove(t *testing.T, cp *lodiav1alpha1.ControlPlane, before lodiav1alpha1.EndpointStatus) lodiav1alpha1.EndpointStatus {
 	t.Helper()
@@ -108,7 +97,7 @@ func TestAHeldNodePortEndpointThatMovesIsGrantedAtOnceAndRendered(t *testing.T) 
 	cp := runningOnNodePort(t)
 	before := get(t, cp).Status.Endpoint
 	pause(t, cp)
-	held := operatorReading(movedFrom(before, apiReader), next)
+	held := operatorReading(movedTo{apiReader}, next)
 	passOf(t, held, cp)
 	moved := expectUnrenderedMove(t, cp, before)
 	if a := condition(t, cp); a == nil || a.Status != metav1.ConditionTrue {
@@ -138,12 +127,11 @@ func TestAnAPIServerDeploymentMadeAgainAtAMovedEndpointBringsNoReleaseOutsideThe
 	for name, rolled := range map[string]bool{"as it is made": false, "once it has rolled out": true} {
 		t.Run(name, func(t *testing.T) {
 			cp := runningOnNodePort(t)
-			before := get(t, cp).Status.Endpoint
 			pause(t, cp)
 			if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-apiserver")); err != nil {
 				t.Fatal(err)
 			}
-			held := operatorReading(movedFrom(before, apiReader), next)
+			held := operatorReading(movedTo{apiReader}, next)
 			passOf(t, held, cp)
 			moved := get(t, cp).Status.Endpoint
 			if got := endpointFlags(t, cp); moved.APIServer.Host != movedHost || got != flagsFor(moved) {
@@ -179,7 +167,7 @@ func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(
 		}
 		return nil
 	})
-	moves := movedFrom(before, apiReader)
+	moves := movedTo{apiReader}
 	if err := heldPass(t, operatorReading(moves, revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a granted pass whose API server Deployment the webhook refuses returned %v, want the refusal", err)
 	}
@@ -211,7 +199,7 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 	before := get(t, cp).Status.Endpoint
 	pause(t, cp)
 	putBack := takeSecrets(t, cp, frontProxyKey)
-	moves := movedFrom(before, apiReader)
+	moves := movedTo{apiReader}
 	passOf(t, operatorReading(moves, revision), cp)
 	moved := expectUnrenderedMove(t, cp, before)
 	for _, release := range []string{next, later} {
