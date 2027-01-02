@@ -629,7 +629,7 @@ func TestTheRotationIsNotOverWhileAMemberTrustsEtcdsOldCA(t *testing.T) {
 		w.pass(p)
 	}
 	if w.named != 3 || w.members[0].generation != 2 {
-		t.Fatalf("the Etcd names generation %d and the members run %d, want 3 and 2", w.named, w.members[0].generation)
+		t.Fatalf("the StatefulSet names generation %d and the members run %d, want 3 and 2", w.named, w.members[0].generation)
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	w.held = ""

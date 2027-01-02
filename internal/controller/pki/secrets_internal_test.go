@@ -172,36 +172,29 @@ func TestAGenerationOfEtcdsCertificatesIsOneLineOnceItIsWhole(t *testing.T) {
 	}
 }
 
-func TestTheGenerationThatAnEtcdMayTakeIsTheNewestWhateverTheOrder(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "ns", UID: "cp-uid"}}
-	cp.APIVersion, cp.Kind = lodiav1alpha1.GroupVersion.String(), "ControlPlane"
-	mine := []metav1.OwnerReference{{APIVersion: cp.APIVersion, Kind: cp.Kind, Name: cp.Name, UID: cp.UID, Controller: new(true)}}
-	now := metav1.NewTime(time.Now())
-	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}
-	for _, c := range []struct {
-		name   string
-		newest metav1.ObjectMeta
-		want   int
+func TestTheGenerationThatTheStatefulSetMayNameIsTheNewestWhateverTheOrder(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "ns"}}
+	for name, c := range map[string]struct {
+		lost []string
+		want int
 	}{
-		{"whole", metav1.ObjectMeta{Labels: labels, OwnerReferences: mine}, 12},
-		{"being deleted", metav1.ObjectMeta{Labels: labels, OwnerReferences: mine, DeletionTimestamp: &now}, 11},
+		"whole":                            {nil, 12},
+		"without its client's certificate": {[]string{"dev-etcd-client-12"}, 11},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			tn := newTenant(cp, now.Time)
+		t.Run(name, func(t *testing.T) {
+			tn := newTenant(cp, issuedAt)
 			for _, g := range []int{2, 9, 11, 12} {
 				tn.generations[g] = true
 				for _, role := range contract.EtcdCertificateRoles() {
-					s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Labels: labels, OwnerReferences: mine}}
-					if g == 12 {
-						s.ObjectMeta = c.newest
-					}
-					s.Name, s.Namespace = contract.EtcdCertificateSecretName(cp.Name, role, g), cp.Namespace
-					tn.existing[s.Name] = s
+					tn.existing[contract.EtcdCertificateSecretName(cp.Name, role, g)] = &corev1.Secret{}
 				}
+			}
+			for _, lost := range c.lost {
+				delete(tn.existing, lost)
 			}
 			for range 64 {
 				if got := tn.completeEtcdGeneration(); got != c.want {
-					t.Fatalf("an Etcd may take generation %d, want %d", got, c.want)
+					t.Fatalf("the StatefulSet may name generation %d, want %d", got, c.want)
 				}
 			}
 		})

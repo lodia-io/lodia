@@ -124,34 +124,6 @@ func TestAGenerationOfEtcdsCertificatesStaysAsLongAsAMemberMayRunIt(t *testing.T
 	}
 }
 
-func TestAGenerationWithASecretThatIsBeingDeletedGoesOnUntilTheNextOneMayCome(t *testing.T) {
-	t.Parallel()
-	cp, r, _ := etcdTenant(t, "etcd-generation-deleted")
-	server := secretOf(t, cp, "dev-etcd-server-1")
-	updateSecret(t, cp, "dev-etcd-server-1", func(s *corev1.Secret) { s.Finalizers = []string{"druid.gardener.cloud/etcd-druid"} })
-	deleteSecrets(t, cp, "dev-etcd-server-1")
-	held := secretOf(t, cp, "dev-etcd-server-1")
-	for _, members := range []contract.EtcdMembers{{Generation: 1}} {
-		etcdRuns(t, cp, members)
-		reconcileOnce(t, r, cp)
-		expectGenerations(t, cp, 1)
-	}
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	secrets := secretsOf(t, cp)
-	if secrets["dev-etcd-server-1"].ResourceVersion != held.ResourceVersion {
-		t.Error("the Secret that is being deleted was written")
-	}
-	if !parseTLS(t, secrets["dev-etcd-server-2"]).Cert.Equal(parseTLS(t, server).Cert) {
-		t.Error("the certificate of a Secret that is being deleted did not go on into the next generation")
-	}
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
-	updateSecret(t, cp, "dev-etcd-server-1", func(s *corev1.Secret) { s.Finalizers = nil })
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 2)
-}
-
 func TestAGenerationThatNoMemberCanStartWithIsReplacedAtOnce(t *testing.T) {
 	t.Parallel()
 	cp, r, _ := etcdTenant(t, "etcd-generation-lost")

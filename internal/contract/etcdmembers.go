@@ -11,11 +11,11 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// EtcdMembers is what the engine of a tenant's etcd says of its members, for whoever writes their certificates
-// (docs/decisions/etcd-druid-behind-a-seam.md).
+// EtcdMembers is what the builder's part for etcd says of a tenant's members to the one that writes their certificates
+// (docs/decisions/etcds-certificates-are-generations.md).
 // It is zero where the tenant has no etcd.
 type EtcdMembers struct {
-	// Generation is the one of the certificates that the etcd names, and Ready says that every member runs it and is ready.
+	// Generation is the one of the certificates that the StatefulSet names, and Ready says that every member runs it and is ready.
 	Generation int
 	Ready      bool
 }

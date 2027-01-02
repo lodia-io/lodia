@@ -939,7 +939,7 @@ func TestADueSignerThatWasPutBackBeforeTheFirstEtcdIsRenewedAfterItAndRefusesNoN
 	}
 	for range 2 {
 		attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
-		letsIn("before the first Etcd")
+		letsIn("before the first etcd")
 		clock.SetTime(clock.Now().Add(10 * time.Minute))
 	}
 	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
@@ -949,7 +949,7 @@ func TestADueSignerThatWasPutBackBeforeTheFirstEtcdIsRenewedAfterItAndRefusesNoN
 		clock.SetTime(clock.Now().Add(propagation + 2*time.Second))
 	}
 	if s := readClientCAs(t, cp); s.signer.Equal(signer.Cert) || s.next != nil {
-		t.Errorf("dev-kubelet-signer signs with %s beside an Etcd, want a renewed one", s.signer.Subject.CommonName)
+		t.Errorf("dev-kubelet-signer signs with %s beside an etcd, want a renewed one", s.signer.Subject.CommonName)
 	}
 	clock.SetTime(node.Cert.NotAfter.Add(-time.Second))
 	reconcileOnce(t, r, cp)

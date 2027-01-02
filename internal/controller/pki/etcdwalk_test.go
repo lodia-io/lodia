@@ -139,7 +139,7 @@ func (w *etcdWalker) generation(g etcdWalkGeneration, number, ended int8) etcdGe
 	if g.Bare {
 		roots = nil
 	}
-	return etcdGeneration{number: int(number), roots: roots, leaves: []*certs.Certificate{w.leaf(g.Leaf, ended)}, full: g.whole(), whole: g.whole()}
+	return etcdGeneration{number: int(number), roots: roots, leaves: []*certs.Certificate{w.leaf(g.Leaf, ended)}, full: g.whole()}
 }
 
 func (s etcdWalk) newest() etcdWalkGeneration { return s.Gens[s.N-1] }
@@ -361,7 +361,7 @@ func (w *etcdWalker) steps(s etcdWalk) []etcdStep {
 		add(fmt.Sprintf("member %d is back", s.Away-1), func(t *etcdWalk) { t.Away = 0 })
 	}
 	if full := s.full(); full > s.Named {
-		add("the Etcd names the newest generation", func(t *etcdWalk) { t.Named = full; *t = t.pruned() })
+		add("the StatefulSet names the newest generation", func(t *etcdWalk) { t.Named = full; *t = t.pruned() })
 	}
 	for i := range int(s.Size) {
 		if on := s.Members[i]; s.startable() && (on == stopped || on != s.Named && w.othersServe(s, i)) {
