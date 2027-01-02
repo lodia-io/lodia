@@ -6,6 +6,7 @@ package members
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -270,18 +272,20 @@ func (r *Reconciler) record(ctx context.Context, read *reading, records etcd.Rec
 }
 
 // annotate names the object's UID and version in its patch, and takes the key off where the value is empty.
+// The patch names that key alone: the cache may leave out an object's other annotations, and a difference from its copy would take them off.
 func (r *Reconciler) annotate(ctx context.Context, obj client.Object, key, value string) error {
-	before, written := obj.DeepCopyObject().(client.Object), obj.DeepCopyObject().(client.Object)
-	before.SetUID("")
-	annotations := map[string]string{}
-	maps.Copy(annotations, obj.GetAnnotations())
-	if value == "" {
-		delete(annotations, key)
-	} else {
-		annotations[key] = value
+	annotations := map[string]*string{key: nil}
+	if value != "" {
+		annotations[key] = &value
 	}
-	written.SetAnnotations(annotations)
-	return gone(r.Patch(ctx, written, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager)))
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"uid": obj.GetUID(), "resourceVersion": obj.GetResourceVersion(), "annotations": annotations,
+	}})
+	if err != nil {
+		return fmt.Errorf("write the annotation %s of %s: %w", key, obj.GetName(), err)
+	}
+	answered := obj.DeepCopyObject().(client.Object)
+	return gone(r.Patch(ctx, answered, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)))
 }
 
 // evict is one request: the client would repeat one that a budget's stale status refuses ten times, each 10 s apart

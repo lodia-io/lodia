@@ -973,6 +973,50 @@ func (s *stale) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 	return s.Client.Get(ctx, key, obj, opts...)
 }
 
+type cutDown struct{ client.Client }
+
+func ours(key, _ string) bool { return strings.HasPrefix(key, "lodia.io/") }
+
+func (c cutDown) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := c.Client.Get(ctx, key, obj, opts...)
+	maps.DeleteFunc(obj.GetAnnotations(), func(key, value string) bool { return !ours(key, value) })
+	return err
+}
+
+func TestAnnotationsThatTheCacheLeavesOutStay(t *testing.T) {
+	t.Parallel()
+	n := newTenant(t)
+	n.run()
+	others := func() (of []map[string]string) {
+		for _, obj := range []client.Object{n.set(), n.pod(), n.claim()} {
+			annotations := obj.GetAnnotations()
+			maps.DeleteFunc(annotations, ours)
+			of = append(of, annotations)
+		}
+		return of
+	}
+	for _, obj := range []client.Object{n.set(), n.pod(), n.claim()} {
+		before := obj.DeepCopyObject().(client.Object)
+		annotations := map[string]string{"example.com/addresses": "10.0.0.1"}
+		maps.Copy(annotations, obj.GetAnnotations())
+		obj.SetAnnotations(annotations)
+		if err := env.Client.Patch(t.Context(), obj, client.MergeFrom(before)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.members.Client = cutDown{n.members.Client}
+	had, words := others(), 0
+	n.until("the cluster is on record and the word is off the pod", func() bool {
+		if n.wordOf(0) != nil {
+			words++
+		}
+		return words > 0 && n.wordOf(0) == nil && n.records().Formed != nil
+	})
+	if has := others(); !slices.EqualFunc(has, had, maps.Equal) {
+		t.Errorf("beside Lodia's own the StatefulSet, the pod and the claim have the annotations %v, want %v", has, had)
+	}
+}
+
 func TestACacheThatStillShowsThePodBeforeDoesNotEndTheNext(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
