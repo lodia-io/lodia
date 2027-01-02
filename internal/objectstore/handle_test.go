@@ -13,7 +13,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -101,50 +100,6 @@ func TestASaveOfAFewBytesIsAnUploadInParts(t *testing.T) {
 	}
 }
 
-func TestAGetGivesWhatWasPut(t *testing.T) {
-	f := storetest.New(t, bucket)
-	h := handle(t, f)
-	for _, size := range []int{1, partSize, partSize + 1} {
-		body := content(size)
-		put(t, h, savedKey, body)
-		holds(t, f, stored, body)
-		r, length, err := h.Get(t.Context(), savedKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := io.ReadAll(r)
-		if err != nil || !bytes.Equal(got, body) || length != int64(size) {
-			t.Errorf("a get of %d bytes gave %d and said %d, %v", size, len(got), length, err)
-		}
-		if err := r.Close(); err != nil {
-			t.Error(err)
-		}
-	}
-	if got := asked(f, "UploadPart"); got != 4 {
-		t.Errorf("the three objects went in %d parts, want 1, 1 and 2", got)
-	}
-}
-
-func TestAGetOfNoObjectIsRefusedWithTheStoresCode(t *testing.T) {
-	f := storetest.New(t, bucket)
-	_, _, err := handle(t, f).Get(t.Context(), savedKey)
-	refused(t, err, "NoSuchKey")
-}
-
-func TestABodyThatIsCutFailsItsReader(t *testing.T) {
-	f := storetest.New(t, bucket)
-	f.Write(stored, content(1<<10))
-	f.Next("GetObject", storetest.Fault{Answer: true, Bytes: 700, Cut: true})
-	r, _, err := handle(t, f).Get(t.Context(), savedKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = r.Close() }()
-	if got, err := io.ReadAll(r); err == nil {
-		t.Errorf("the reader ended with io.EOF after %d bytes of 1024", len(got))
-	}
-}
-
 func TestAnAnswerThatSaysNoLengthFailsTheGet(t *testing.T) {
 	f := storetest.New(t, bucket)
 	f.Canned["GetObject"] = storetest.Canned{Status: http.StatusOK, Body: "some bytes"}
@@ -152,40 +107,6 @@ func TestAnAnswerThatSaysNoLengthFailsTheGet(t *testing.T) {
 	if r, size, err := handle(t, f).Get(t.Context(), savedKey); err == nil {
 		_ = r.Close()
 		t.Errorf("an answer without a length gave a body of %d bytes", size)
-	}
-}
-
-func TestAReaderThatFailsLeavesNothing(t *testing.T) {
-	broke := errors.New("the source broke off")
-	for _, c := range []struct {
-		name string
-		size int
-		err  error
-	}{
-		{"before its first byte", 0, broke},
-		{"inside the first part", 100, broke},
-		{"at a part's boundary", partSize, broke},
-		{"inside the last part", partSize + 100, broke},
-		{"with io.ErrUnexpectedEOF before its first byte", 0, io.ErrUnexpectedEOF},
-		{"with io.ErrUnexpectedEOF inside the first part", 100, io.ErrUnexpectedEOF},
-		{"with io.ErrUnexpectedEOF at a part's boundary", partSize, io.ErrUnexpectedEOF},
-		{"with io.ErrUnexpectedEOF inside the last part", partSize + 100, io.ErrUnexpectedEOF},
-		{"with an io.EOF that is wrapped", 100, fmt.Errorf("read the source: %w", io.EOF)},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := storetest.New(t, bucket)
-			err := handle(t, f).Put(t.Context(), savedKey, io.MultiReader(bytes.NewReader(content(c.size)), iotest.ErrReader(c.err)))
-			if !errors.Is(err, c.err) || errors.Is(err, objectstore.ErrOutcomeUnknown) {
-				t.Errorf("got %v, want the reader's own error and no doubt", err)
-			}
-			if got := fmt.Sprint(err); !strings.Contains(got, " to "+savedKey+": ") {
-				t.Errorf("the error says %q, want the key as the caller gave it", got)
-			}
-			nothingLeft(t, f)
-			if asked(f, "CompleteMultipartUpload") > 0 {
-				t.Error("the upload was completed after its reader failed")
-			}
-		})
 	}
 }
 
@@ -244,41 +165,6 @@ func TestAReaderIsClosedAsSoonAsItIsReadNoMore(t *testing.T) {
 	}
 }
 
-func TestAReaderWithoutAByteBeginsNothing(t *testing.T) {
-	f := storetest.New(t, bucket)
-	if err := handle(t, f).Put(t.Context(), savedKey, strings.NewReader("")); err == nil {
-		t.Error("an empty reader was put")
-	}
-	if calls := f.Operations(); len(calls) > 0 {
-		t.Errorf("the store was asked for %v, want nothing", calls)
-	}
-}
-
-func TestACallThatFailsForGoodLeavesNothing(t *testing.T) {
-	for _, operation := range []string{"CreateMultipartUpload", "UploadPart", "CompleteMultipartUpload"} {
-		for name, faults := range map[string][]storetest.Fault{
-			"cut":     times(3, storetest.Fault{Cut: true}),
-			"refused": {{Status: http.StatusForbidden, Code: "AccessDenied"}},
-		} {
-			t.Run(operation+" "+name, func(t *testing.T) {
-				f := storetest.New(t, bucket)
-				f.Next(operation, faults...)
-				err := handle(t, f).Put(t.Context(), savedKey, bytes.NewReader(content(100)))
-				if err == nil {
-					t.Fatal("the put did not fail")
-				}
-				if unknown := errors.Is(err, objectstore.ErrOutcomeUnknown); unknown != (operation == "CompleteMultipartUpload" && name == "cut") {
-					t.Errorf("the error says that nobody can tell: %t: %v", unknown, err)
-				}
-				if name == "refused" {
-					refused(t, err, "AccessDenied")
-				}
-				nothingLeft(t, f)
-			})
-		}
-	}
-}
-
 func TestAnUploadWhoseBeginningWasNotAnsweredIsListed(t *testing.T) {
 	f := storetest.New(t, bucket)
 	h := handle(t, f)
@@ -296,30 +182,14 @@ func TestAnUploadWhoseBeginningWasNotAnsweredIsListed(t *testing.T) {
 	}
 }
 
-func TestAPartIsSentAgainFromItsBuffer(t *testing.T) {
-	for name, fault := range map[string]storetest.Fault{
-		"after a 503":                  {Status: http.StatusServiceUnavailable, Code: "ServiceUnavailable"},
-		"after a cut inside its bytes": {Bytes: 10 * mib, Cut: true},
-		"after its answer was cut":     {Answer: true, Cut: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := storetest.New(t, bucket)
-			f.Next("UploadPart", storetest.Fault{}, fault)
-			body := content(2*partSize + 100)
-			put(t, handle(t, f), savedKey, body)
-			holds(t, f, stored, body)
-			if got := asked(f, "UploadPart"); got != 4 {
-				t.Errorf("the store was sent %d parts, want the three and one again", got)
-			}
-		})
-	}
-}
-
 func TestAnEndThatFailsIsSaidWithTheUploadsKeyAndID(t *testing.T) {
 	f := storetest.New(t, bucket)
 	f.Failing["AbortMultipartUpload"] = storetest.Failure{Status: http.StatusForbidden, Code: "AccessDenied"}
 	broke := errors.New("the source broke off")
-	err := handle(t, f).Put(t.Context(), savedKey, io.MultiReader(bytes.NewReader(content(partSize)), iotest.ErrReader(broke)))
+	storetest.Clean(t)
+	credentials := secret("")
+	credentials["accessKeyID"] = []byte("Denied")
+	err := opened(t, location(f, ownPrefix), credentials).Put(t.Context(), savedKey, io.MultiReader(bytes.NewReader(content(partSize)), iotest.ErrReader(broke)))
 	_, uploads := f.Under(stored)
 	if len(uploads) != 1 {
 		t.Fatalf("the store has the uploads %v, want the one that could not be ended", uploads)
@@ -429,22 +299,12 @@ func TestAnUploadWhoseProcessDiedIsListedAndEnded(t *testing.T) {
 	}
 }
 
-func TestAListingIsReadToItsEnd(t *testing.T) {
+func TestAListingOfUploadsIsReadToItsEnd(t *testing.T) {
 	f := storetest.New(t, bucket)
 	h := handle(t, f)
 	f.Page = 1
 	at := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
 	f.Now = func() time.Time { at = at.Add(time.Minute); return at }
-	var objects []objectstore.Object
-	for i := range 3 {
-		key := fmt.Sprintf("%s/object-%d", directory, i)
-		f.Write(ownPrefix+"/"+key, content(i+5))
-		objects = append(objects, objectstore.Object{Key: key, Size: int64(i + 5), Modified: at})
-	}
-	f.Put(ownPrefix+"/"+directory+"x/object", ownPrefix+"/other/object")
-	if got, err := h.List(t.Context(), directory); err != nil || !slices.Equal(got, objects) {
-		t.Errorf("listed %+v, %v; want %+v", got, err, objects)
-	}
 	f.StartUpload(stored, stored, stored, ownPrefix+"/"+directory+"/other", ownPrefix+"/"+directory+"x/object")
 	_, began := f.Under(ownPrefix + "/" + directory + "/")
 	var uploads []objectstore.Upload
@@ -454,101 +314,39 @@ func TestAListingIsReadToItsEnd(t *testing.T) {
 	if got, err := h.Unfinished(t.Context(), directory); err != nil || len(uploads) != 4 || !slices.Equal(got, uploads) {
 		t.Errorf("listed %+v, %v; want %+v", got, err, uploads)
 	}
-	if got := asked(f, "ListObjectsV2"); got != 3 {
-		t.Errorf("the objects were listed in %d pages, want 3", got)
-	}
 }
 
-type listed struct {
-	operation, token string
-	list             func(context.Context, *objectstore.Handle) (int, error)
-}
-
-var listedByHandle = []listed{
-	{"ListObjectsV2", "NextContinuationToken", func(ctx context.Context, h *objectstore.Handle) (int, error) {
-		objects, err := h.List(ctx, directory)
-		return len(objects), err
-	}},
-	{"ListMultipartUploads", "Next(?:Key|UploadId)Marker", func(ctx context.Context, h *objectstore.Handle) (int, error) {
-		uploads, err := h.Unfinished(ctx, directory)
-		return len(uploads), err
-	}},
-	{"ListObjectVersions", "Next(?:Key|VersionId)Marker", func(ctx context.Context, h *objectstore.Handle) (int, error) {
-		return 0, h.DeleteSave(ctx, saved(objectstore.CauseFirst))
-	}},
-}
-
-func TestAListingThatDoesNotReachItsEndFails(t *testing.T) {
-	for _, l := range listedByHandle {
-		markers := regexp.MustCompile(`<` + l.token + `>[^<]*</` + l.token + `>`)
-		entries := regexp.MustCompile(`<(Contents|Upload|Version)>.*</(Contents|Upload|Version)>`)
-		first := ""
-		for _, c := range []struct {
-			name   string
-			second storetest.Fault
-			page   func(page int, body string) string
-			code   string
-		}{
-			{"a page that is refused", storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"}, nil, "AccessDenied"},
-			{"a page that is cut", storetest.Fault{Cut: true}, nil, ""},
-			{"a page that is no listing", storetest.Fault{}, func(page int, body string) string {
+func TestAListingThatSaysThatMoreFollowAndNotFromWhereFails(t *testing.T) {
+	nothing := regexp.MustCompile(`<(Contents|Upload|Version|DeleteMarker)>.*</(Contents|Upload|Version|DeleteMarker)>`)
+	markers := regexp.MustCompile(`<(Next(?:ContinuationToken|(?:Key|UploadId|VersionId)Marker))>[^<]*</(?:Next(?:ContinuationToken|(?:Key|UploadId|VersionId)Marker))>`)
+	for _, l := range ofS3.listings() {
+		for name, page := range map[string]func(page int, body string) string{
+			"an empty page": func(page int, body string) string {
 				if page == 2 {
-					return "<html/>"
+					return nothing.ReplaceAllString(body, "")
 				}
 				return body
-			}, "ListingNotAsked"},
-			{"an empty page that says that more follow", storetest.Fault{}, func(page int, body string) string {
-				if page == 2 {
-					return entries.ReplaceAllString(body, "")
-				}
-				return body
-			}, "ListingIncomplete"},
-			{"a page that says that more follow and not from where", storetest.Fault{}, func(_ int, body string) string {
-				return markers.ReplaceAllString(body, "")
-			}, "ListingIncomplete"},
-			{"a later page that says that more follow and not from where", storetest.Fault{}, func(page int, body string) string {
+			},
+			"a first page without a marker": func(_ int, body string) string { return markers.ReplaceAllString(body, "") },
+			"a later page without a marker": func(page int, body string) string {
 				if page == 2 {
 					return markers.ReplaceAllString(body, "")
 				}
 				return body
-			}, "ListingIncomplete"},
-			{"a page that comes again", storetest.Fault{}, func(page int, body string) string {
-				if page == 1 {
-					first = body
-				}
-				return first
-			}, "ListingIncomplete"},
-			{"a key outside the directory", storetest.Fault{}, func(page int, body string) string {
-				if page == 2 {
-					return strings.ReplaceAll(body, ownPrefix, "elsewhere")
-				}
-				return body
-			}, "KeyOutsideThePrefix"},
+			},
 		} {
-			t.Run(l.operation+", "+c.name, func(t *testing.T) {
-				f := storetest.New(t, bucket)
-				h := handle(t, f)
-				f.Page, f.Versioning = 1, "Enabled"
-				if l.operation == "ListMultipartUploads" {
-					f.StartUpload(stored, stored, stored)
-				} else {
-					f.Put(stored, stored, stored, ownPrefix+"/"+directory+"/a", ownPrefix+"/"+directory+"/b")
+			t.Run(l.name+", "+name, func(t *testing.T) {
+				p := s3InMemory(t)
+				l.plant(p)
+				p.page(1)
+				before, pages := p.left(), 0
+				p.replace(l.operation, func(body string) string { pages++; return page(pages, body) })
+				n, err := l.list(t.Context(), p.open(t))
+				if n > 0 {
+					t.Errorf("got a listing of %d, want none", n)
 				}
-				before := remaining(f, "")
-				f.Next(l.operation, storetest.Fault{})
-				f.Next(l.operation, times(6, c.second)...)
-				if c.page != nil {
-					page := 0
-					f.Replace[l.operation] = func(body string) string { page++; return c.page(page, body) }
-				}
-				n, err := l.list(t.Context(), h)
-				if err == nil || n > 0 {
-					t.Fatalf("got a listing of %d and %v, want none and a failure", n, err)
-				}
-				if c.code != "" {
-					refused(t, err, c.code)
-				}
-				if got := remaining(f, ""); !slices.Equal(got, before) {
+				refused(t, err, "ListingIncomplete")
+				if got := p.left(); !slices.Equal(got, before) {
 					t.Errorf("the store keeps %v, want all of %v", got, before)
 				}
 			})
@@ -557,25 +355,39 @@ func TestAListingThatDoesNotReachItsEndFails(t *testing.T) {
 }
 
 func TestAnEntryWithoutATimeOrASizeFailsItsListing(t *testing.T) {
+	objects, uploads := ofS3.listings()[0], ofS3.listings()[2]
 	for _, c := range []struct {
 		listing listed
 		element string
 	}{
-		{listedByHandle[0], "LastModified"},
-		{listedByHandle[0], "Size"},
-		{listedByHandle[1], "Initiated"},
-		{listedByHandle[1], "UploadId"},
+		{objects, "LastModified"},
+		{objects, "Size"},
+		{uploads, "Initiated"},
+		{uploads, "UploadId"},
 	} {
 		t.Run(c.element, func(t *testing.T) {
-			f := storetest.New(t, bucket)
-			h := handle(t, f)
-			f.Put(stored)
-			f.StartUpload(stored)
+			p := s3InMemory(t)
+			telling := ownPrefix + "/" + directory + "/" + p.secrets[1]
+			p.Put(telling)
+			p.startUpload(telling)
 			named := regexp.MustCompile(`<` + c.element + `>[^<]*</` + c.element + `>`)
-			f.Replace[c.listing.operation] = func(body string) string { return named.ReplaceAllString(body, "") }
-			_, err := c.listing.list(t.Context(), h)
+			p.replace(c.listing.operation, func(body string) string { return named.ReplaceAllString(body, "") })
+			_, err := c.listing.list(t.Context(), p.open(t))
 			refused(t, err, "ListingIncomplete")
+			p.tellsNoSecret(t, err)
 		})
+	}
+}
+
+func TestAnUploadWithoutAnIDFailsTheDeletionOfItsPrefix(t *testing.T) {
+	p := s3InMemory(t)
+	p.startUpload(stored)
+	id := regexp.MustCompile(`<UploadId>[^<]*</UploadId>`)
+	p.replace(ofS3.uploads, func(body string) string { return id.ReplaceAllString(body, "") })
+	_, err := objectstore.Delete(t.Context(), p.location, p.credentials)
+	refused(t, err, "ListingIncomplete")
+	if left := p.left(); len(left) != 1 || p.asked(ofS3.end) > 0 {
+		t.Errorf("the store keeps %v after %v, want the upload, and no call to end it", left, p.Operations())
 	}
 }
 
@@ -678,26 +490,12 @@ func TestAKeyThatLeavesThePrefixIsRefusedBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-func TestAGoneBucketFailsEachCallOfAHandle(t *testing.T) {
-	f := storetest.New(t, bucket)
-	h := handle(t, f)
-	f.Gone = true
-	calls := each(h, savedKey)
-	calls["DeleteSave"] = func(ctx context.Context) error { return h.DeleteSave(ctx, saved(objectstore.CauseFirst)) }
-	for name, call := range calls {
-		t.Run(name, func(t *testing.T) { refused(t, call(t.Context()), "NoSuchBucket") })
-	}
-}
-
 func TestAHandleIsRefusedWhereADeletionIs(t *testing.T) {
 	storetest.Clean(t)
 	l := objectstore.Location{Provider: "S3", Bucket: bucket, Prefix: "prod"}
 	_, err := objectstore.Open(l, secret(""))
 	refused(t, err, "NotAnObjectsPrefix")
-	l.Provider, l.Prefix = "GCS", ownPrefix
-	_, err = objectstore.Open(l, secret(""))
-	refused(t, err, "ProviderUnsupported")
-	l.Provider = "S3"
+	l.Prefix = ownPrefix
 	_, err = objectstore.Open(l, objectstore.Credentials{})
 	refused(t, err, "CredentialsUnusable")
 }
@@ -717,9 +515,9 @@ func TestAHandleKeepsTheCredentialsThatItWasMadeWith(t *testing.T) {
 	}
 }
 
-func overTLS(t *testing.T, f *storetest.S3, h2 bool) (objectstore.Location, objectstore.Credentials, *x509.CertPool) {
+func overTLS(t *testing.T, f *storetest.S3, h2 bool, pipes *storetest.Pipes) (objectstore.Location, objectstore.Credentials, *x509.CertPool) {
 	t.Helper()
-	server := httptest.NewUnstartedServer(f)
+	server := storetest.Unstarted(f, pipes)
 	server.EnableHTTP2 = h2
 	server.Config.ConnContext = f.Config.ConnContext
 	server.StartTLS()
@@ -739,7 +537,7 @@ func TestAPartCarriesAChecksumOnlyWhereTheSecretAsksForOne(t *testing.T) {
 				f := storetest.New(t, bucket)
 				l, c := location(f, ownPrefix), secret("")
 				if tls {
-					l, c, _ = overTLS(t, f, false)
+					l, c, _ = overTLS(t, f, false, nil)
 				}
 				if asks != "" {
 					c["requestChecksumCalculation"] = []byte(asks)

@@ -36,6 +36,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -45,7 +46,7 @@ const operatorEnv = "LODIA_FLEET_OPERATOR"
 type operatorSettings struct {
 	Kubeconfig            string        `json:"kubeconfig"`
 	Tenants               string        `json:"tenants"`
-	Etcd                  string        `json:"etcd"`
+	Helpers               string        `json:"helpers"`
 	Version               string        `json:"version"`
 	MaxConcurrentRollouts int           `json:"maxConcurrentRollouts"`
 	Stats                 string        `json:"stats"`
@@ -107,12 +108,13 @@ func operate(s operatorSettings) error {
 	}
 	in := operator.Inputs{
 		Config: config, Version: s.Version, SignerImage: "registry.example/lodia-signer:fleet", ExecImage: "registry.example/lodia-exec:fleet",
-		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, EtcdDruidDeployment: druidDeployment, OperatorNamespace: operatorNamespace, Served: served,
+		EtcdHelperImage: helperImage, OperatorNamespace: operatorNamespace, Served: served,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if address != s.Etcd {
-				address = s.Tenants
+			to := s.Tenants
+			if _, port, _ := net.SplitHostPort(address); port == strconv.Itoa(etcdpage.PortHelper) {
+				to = s.Helpers
 			}
-			return (&net.Dialer{}).DialContext(ctx, network, address)
+			return (&net.Dialer{}).DialContext(ctx, network, to)
 		},
 	}
 	if _, err := operator.Setup(mgr, in); err != nil {

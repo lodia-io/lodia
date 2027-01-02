@@ -10,19 +10,20 @@ import (
 	"slices"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/versions"
 )
 
-// restoreFirst is why no Etcd starts, since one without the data of cp's Backup would start empty.
-func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, error) {
+// restoreFirst is why no etcd starts, since one without the data of cp's Backup would start empty.
+func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *appsv1.StatefulSet) (*metav1.Condition, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
@@ -37,7 +38,7 @@ func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	if message := incompatible(cp, backup, rendered); message != "" {
 		return new(notReady(lodiav1alpha1.ReasonBackupIncompatible, message)), nil
 	}
-	// No Etcd has a store, and the class is not to be pointed back at that one, since others may run on it.
+	// No etcd has a store, and the class is not to be pointed back at that one, since others may run on it.
 	return new(notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf(
 		"DatastoreClass %s has no backup store, while Backup %s was sealed in %s: create the ControlPlane again with a DatastoreClass of its own for that store, or from another Backup",
 		class.Name, name, storeOf(backup.Status.Snapshots.SnapshotLocation)))), nil
@@ -60,14 +61,14 @@ func unsealed(backup *lodiav1alpha1.Backup) (string, string) {
 	return lodiav1alpha1.ReasonWaitingForBackup, fmt.Sprintf("Backup %s is %s: %s", backup.Name, ready.Reason, ready.Message)
 }
 
-func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, rendered *etcddruid.Store) string {
+func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, rendered *appsv1.StatefulSet) string {
 	recorded, _ := versions.Minor(backup.Status.KubernetesVersion)
 	minor, _ := versions.Minor(cp.Spec.Version)
 	network := backup.Status.Networking
 	differs := func(field string, spec, recorded any) string {
 		return fmt.Sprintf("spec.networking.%s is %v, and Backup %s was taken of a network with %v: create the ControlPlane again with that", field, spec, backup.Name, recorded)
 	}
-	quota := backup.Status.QuotaBackendBytes
+	quota, given := backup.Status.QuotaBackendBytes, etcd.Quota(rendered)
 	switch {
 	case minor != recorded:
 		return fmt.Sprintf("Backup %s was taken at Kubernetes %q, and spec.version %s is of another minor: create the ControlPlane again at the Backup's", backup.Name, backup.Status.KubernetesVersion, cp.Spec.Version)
@@ -77,9 +78,9 @@ func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, 
 		return differs("podCIDRs", cp.Spec.Networking.PodCIDRs, network.PodCIDRs)
 	case cp.Spec.Networking.ClusterDomain != network.ClusterDomain:
 		return differs("clusterDomain", cp.Spec.Networking.ClusterDomain, network.ClusterDomain)
-	case rendered.Quota().Cmp(*quota) < 0:
+	case given.Cmp(*quota) < 0:
 		return fmt.Sprintf("Backup %s comes from an etcd with quota %s; this ControlPlane's class gives %s: create the ControlPlane again with a DatastoreClass of at least %s",
-			backup.Name, quota.String(), rendered.Quota().String(), quota.String())
+			backup.Name, quota.String(), given.String(), quota.String())
 	}
 	return ""
 }
@@ -91,7 +92,7 @@ func restores(cp *lodiav1alpha1.ControlPlane) bool {
 
 func (r *Part) gateFirstEtcd(ctx context.Context, p *pass) (err error) {
 	switch {
-	// Claims of this ControlPlane's hold the data of an Etcd that it had.
+	// Claims of this ControlPlane's hold the data of an etcd that it had.
 	case p.current != nil || len(p.claims) > 0:
 	case p.cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}):
 		p.awaited = caPredates(p.cp, p.certificates.ClusterCAIssued)
@@ -119,7 +120,7 @@ func caPredates(cp *lodiav1alpha1.ControlPlane, issued time.Time) *metav1.Condit
 	switch {
 	case issued.IsZero():
 		return new(notReady(lodiav1alpha1.ReasonWaitingForCertificates,
-			"the first Etcd waits for the cluster CA: CertificatesReady says what is missing"))
+			"the first StatefulSet waits for the cluster CA: CertificatesReady says what is missing"))
 	case issued.Add(clockSkew).Before(cp.CreationTimestamp.Time):
 		return new(notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
 			"the cluster CA in Secret %s is of %s, older than this ControlPlane (%s): its Secrets came back without its data, and its nodes would join an empty cluster; if the management cluster was lost, restore its etcd; else create the ControlPlane again from a Backup, or, to start empty, create a CredentialRotation with credential ClusterCA",

@@ -171,7 +171,7 @@ type process struct {
 func New(t testing.TB, c client.Client, namespace, helper string) *StandIn {
 	t.Helper()
 	s := &StandIn{
-		ServesOn: servesOn, t: t, c: c, namespace: namespace, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(),
+		ServesOn: servesOn, t: t, c: c, namespace: namespace, helper: helper, etcd: testetcd.Binary(t), dir: t.TempDir(),
 		pods: map[types.UID]*pod{}, ports: map[string]map[string]string{}, cut: map[[2]string]bool{}, tunnels: map[net.Conn][2]*pod{}, silent: map[string]bool{}, off: map[string]bool{},
 	}
 	for range etcd.MostMembers {
@@ -328,8 +328,22 @@ func (s *StandIn) Freeze(uid types.UID) {
 
 // Pass does once what they do for a StatefulSet and its pods, and what it finds missing waits for the next.
 func (s *StandIn) Pass(ctx context.Context, key types.NamespacedName) error {
+	return pass(ctx, s.c, key, s.stands, s.run)
+}
+
+// Pass does once what the StatefulSet controller does, and has kubelet pass over each pod that stands.
+func Pass(ctx context.Context, c client.Client, key types.NamespacedName, kubelet func(context.Context, *corev1.Pod) error) error {
+	return pass(ctx, c, key, func(ctx context.Context, set *appsv1.StatefulSet, revision string, ordinal int) (*corev1.Pod, error) {
+		if ordinal >= int(ptr.Deref(set.Spec.Replicas, 1)) {
+			return nil, nil
+		}
+		return standing(ctx, c, set, revision, ordinal, node)
+	}, kubelet)
+}
+
+func pass(ctx context.Context, c client.Client, key types.NamespacedName, pod func(ctx context.Context, set *appsv1.StatefulSet, revision string, ordinal int) (*corev1.Pod, error), kubelet func(context.Context, *corev1.Pod) error) error {
 	set := &appsv1.StatefulSet{}
-	if err := s.c.Get(ctx, key, set); err != nil {
+	if err := c.Get(ctx, key, set); err != nil {
 		return err
 	}
 	revision, err := revisionOf(set)
@@ -338,21 +352,33 @@ func (s *StandIn) Pass(ctx context.Context, key types.NamespacedName) error {
 	}
 	var pods []*corev1.Pod
 	for i := range etcd.MostMembers {
-		stands, err := s.stands(ctx, set, revision, i)
+		stands, err := pod(ctx, set, revision, i)
 		if err != nil {
 			return err
 		}
 		if stands == nil {
 			continue
 		}
-		if err := s.run(ctx, stands); err != nil {
+		if err := kubelet(ctx, stands); err != nil {
 			return err
 		}
 		pods = append(pods, stands)
 	}
 	before := set.DeepCopy()
 	set.Status = counted(set, revision, pods)
-	return report(ctx, s.c, set, before)
+	return report(ctx, c, set, before)
+}
+
+// Runs is the kubelet's pass over a pod whose container of etcd runs, for a test that has no process behind the pod.
+// It ends a pod that is being deleted, and serves is asked about any other once that has its address.
+func Runs(ctx context.Context, c client.Client, pod *corev1.Pod, serves func(*corev1.Pod) bool) error {
+	if !pod.DeletionTimestamp.IsZero() {
+		return client.IgnoreNotFound(c.Delete(ctx, pod, client.GracePeriodSeconds(0), client.Preconditions{UID: &pod.UID}))
+	}
+	before := pod.DeepCopy()
+	pod.Status.PodIP = addressOf(pod)
+	(&member{pod: pod, stays: true, serves: serves(pod)}).tell()
+	return report(ctx, c, pod, before)
 }
 
 // counted is the status of a StatefulSet whose newest revision is this one and that has these pods
@@ -431,7 +457,7 @@ func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision 
 	}
 }
 
-// node is the name of the one that takes each pod of Serve, so that only a forced deletion or a terminal phase ends the pod.
+// node is the name of the one that takes each pod of Pass and Serve, so that only a forced deletion or a terminal phase ends the pod.
 const node = "node-1"
 
 // standing is the pod of an ordinal, made with its claims where there is none, and nil while one of these is being deleted

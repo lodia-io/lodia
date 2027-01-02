@@ -304,10 +304,6 @@ func (c *Client) Connect(ctx context.Context, cp string, set *appsv1.StatefulSet
 	return c.connect(ctx, cp, set, pod, false)
 }
 
-// connect makes a client that writes no log of its own, since its errors hold the cause.
-// It pings a member that keeps a call waiting, as kube-apiserver's client does: without that only the kernel finds that a node is gone, after hours
-// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L61-L65,
-// grpc@v1.86.0 internal/tcp_keepalive_unix.go#L30-L54).
 func (c *Client) connect(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod, once bool) (*clientv3.Client, error) {
 	address, err := addressOf(pod, etcdpage.PortClients)
 	if err != nil {
@@ -321,7 +317,6 @@ func (c *Client) connect(ctx context.Context, cp string, set *appsv1.StatefulSet
 		// The credentials' own server name gives way to the address
 		// (grpc@v1.86.0 credentials/tls.go, ClientHandshake).
 		grpc.WithAuthority(contract.EtcdMemberHost(pod.Namespace, cp, pod.Name)),
-		grpc.WithNoProxy(), grpc.WithChainUnaryInterceptor(withCause),
 	}
 	if c.Dial != nil {
 		options = append(options, grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) { return c.Dial(ctx, "tcp", address) }))
@@ -332,16 +327,30 @@ func (c *Client) connect(ctx context.Context, cp string, set *appsv1.StatefulSet
 		// (https://github.com/etcd-io/etcd/blob/v3.7.5/client/v3/options.go#L24-L46).
 		tries, options = 1, append(options, grpc.WithChainUnaryInterceptor(failingFast))
 	}
+	return open(ctx, "https://"+address, credentials, tries, options...)
+}
+
+// Connect gives etcd's own client to one endpoint, for a program that holds its credentials as files.
+func Connect(ctx context.Context, endpoint string, credentials *tls.Config) (*clientv3.Client, error) {
+	return open(ctx, endpoint, credentials, 0)
+}
+
+// open makes a client that writes no log of its own, since its errors hold the cause.
+// It pings a member that keeps a call waiting, as kube-apiserver's client does: without that only the kernel finds that a node is gone, after hours
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L61-L65,
+// grpc@v1.86.0 internal/tcp_keepalive_unix.go#L30-L54).
+// etcd answers a ping while it compacts or defragments, too, and refuses only one within five seconds of the last (etcd@v3.7.5 server/embed/config.go#L69).
+func open(ctx context.Context, endpoint string, credentials *tls.Config, tries uint, options ...grpc.DialOption) (*clientv3.Client, error) {
 	return clientv3.New(clientv3.Config{
 		Context:              ctx,
-		Endpoints:            []string{"https://" + address},
+		Endpoints:            []string{endpoint},
 		DialTimeout:          5 * time.Second,
 		DialKeepAliveTime:    30 * time.Second,
 		DialKeepAliveTimeout: 10 * time.Second,
 		MaxUnaryRetries:      tries,
 		TLS:                  credentials,
 		Logger:               zap.NewNop(),
-		DialOptions:          options,
+		DialOptions:          append(options, grpc.WithNoProxy(), grpc.WithChainUnaryInterceptor(withCause)),
 	})
 }
 

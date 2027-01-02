@@ -12,6 +12,8 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
+const CopyWaits = copyWaits
+
 func (m *Memory) LeavesOut(obj client.Object, listed bool) bool {
 	cp, name := m.inputs.ControlPlane, obj.GetName()
 	switch o := obj.(type) {

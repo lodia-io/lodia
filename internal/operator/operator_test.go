@@ -25,8 +25,6 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
-	"github.com/gardener/etcd-druid/api/core/v1alpha1/crds"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -36,6 +34,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -66,7 +65,9 @@ import (
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/controller/workloads"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
+	"go.lodia.io/lodia/internal/etcd/members"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
@@ -95,7 +96,7 @@ func TestTheCacheHoldsTheGatewayAPIWholeOnlyWhereItIsServed(t *testing.T) {
 	}
 }
 
-func TestTheCacheHoldsTheRehearsalsCopiesAloneOfThePods(t *testing.T) {
+func TestTheCacheHoldsThePodsOfRehearsalsAndOfEtcdsAlone(t *testing.T) {
 	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -115,30 +116,14 @@ func TestTheCacheHoldsTheRehearsalsCopiesAloneOfThePods(t *testing.T) {
 	}{
 		{labels.Set{lodiav1alpha1.ControlPlaneLabel: "dev", lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}, true},
 		{labels.Set{lodiav1alpha1.ControlPlaneLabel: "dev", lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent}, false},
-		{labels.Set{lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}, false},
+		{labels.Set{lodiav1alpha1.ControlPlaneLabel: "dev", lodiav1alpha1.ComponentLabel: lodiav1alpha1.EtcdComponent}, true},
+		{labels.Set{lodiav1alpha1.ComponentLabel: lodiav1alpha1.EtcdComponent}, false},
 		{labels.Set{lodiav1alpha1.ControlPlaneLabel: "dev"}, false},
 	} {
 		if got := pods.Matches(c.labels); got != c.held {
 			t.Errorf("the cache holds a Pod labelled %v: %t, want %t", c.labels, got, c.held)
 		}
 	}
-}
-
-func TestTheCacheHoldsTheStatefulSetsOfEtcdDruid(t *testing.T) {
-	options, err := operator.Cache(false, operator.DiscoveryConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for obj, byObject := range options.ByObject {
-		if gvk, err := apiutil.GVKForObject(obj, operator.Scheme()); err != nil || gvk != appsv1.SchemeGroupVersion.WithKind("StatefulSet") {
-			continue
-		}
-		if of := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: "dev-etcd"}); !byObject.Label.Matches(labels.Set(of)) || byObject.Label.Empty() {
-			t.Errorf("the cache holds StatefulSets by %q, want those labelled %v alone", byObject.Label, of)
-		}
-		return
-	}
-	t.Error("the cache holds StatefulSets by the default selector, and etcd-druid's carry no label of Lodia's")
 }
 
 func TestTheCacheHoldsEveryKindOfLodiaWhole(t *testing.T) {
@@ -184,6 +169,17 @@ func (w *watched) GetInformer(ctx context.Context, obj client.Object, opts ...ca
 	return w.Cache.GetInformer(ctx, obj, opts...)
 }
 
+func (w *watched) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	kind, err := heldAs(obj)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.kinds[kind] = true
+	w.mu.Unlock()
+	return w.Cache.Get(ctx, key, obj, opts...)
+}
+
 func heldAs(obj client.Object) (string, error) {
 	gvk, err := apiutil.GVKForObject(obj, operator.Scheme())
 	if _, ok := obj.(*metav1.PartialObjectMetadata); ok {
@@ -192,7 +188,7 @@ func heldAs(obj client.Object) (string, error) {
 	return gvk.String(), err
 }
 
-func TestTheKindsOnRecordAreThoseThatControllersWatchAndWriteOrReadLive(t *testing.T) {
+func TestTheKindsOnRecordAreThoseThatControllersWatchOrRead(t *testing.T) {
 	cfg := start(t, append(gatewayAPI(t), backendTrafficPolicy(t))...)
 	in := testInputs
 	in.Served = operator.Served{GatewayAPI: true, BackendTrafficPolicy: true}
@@ -248,7 +244,21 @@ func TestTheKindsOnRecordAreThoseThatControllersWatchAndWriteOrReadLive(t *testi
 			t.Errorf("manager: %v", err)
 		}
 	})
+	if err := mgr.GetClient().Create(t.Context(), &lodiav1alpha1.DatastoreClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "fast", Annotations: map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}},
+		Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cp := createControlPlane(t, mgr.GetClient())
 	testenv.Eventually(t, func() error {
+		set := &appsv1.StatefulSet{}
+		if err := mgr.GetAPIReader().Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, set); err != nil {
+			return err
+		}
+		if set.Annotations[lodiav1alpha1.EtcdSaysAnnotation] == "" {
+			return errors.New("the members' controller has not passed yet")
+		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		var watches []string
@@ -258,7 +268,7 @@ func TestTheKindsOnRecordAreThoseThatControllersWatchAndWriteOrReadLive(t *testi
 			}
 		}
 		if !slices.Equal(watches, recorded) {
-			return fmt.Errorf("the controllers watch, and write or read live, %q, and on record are %q", watches, recorded)
+			return fmt.Errorf("the controllers watch or read %q, and on record are %q", watches, recorded)
 		}
 		return nil
 	})
@@ -440,11 +450,17 @@ func TestTheMetricsServeTheSamplesOfTheSamplerSetupReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp := createControlPlane(t, k8s)
-	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{
-		Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace, UID: "etcd-of-dev",
-		Annotations:     map[string]string{lodiav1alpha1.EtcdFormedAnnotation: "etcd-of-dev"},
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
-	}}
+	held := fake.NewClientBuilder().WithScheme(operator.Scheme()).WithObjects(cp).WithStatusSubresource(&appsv1.StatefulSet{}, &corev1.Pod{}).Build()
+	class := &lodiav1alpha1.DatastoreClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "fast", UID: "class-of-the-sampler", Generation: 1},
+		Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")}},
+	}
+	if _, err := etcdtest.Apply(t.Context(), held, etcd.Inputs{ControlPlane: cp, Class: class}); err != nil {
+		t.Fatal(err)
+	}
+	if err := etcdtest.Serve(t.Context(), held, cp.Namespace, cp.Name); err != nil {
+		t.Fatal(err)
+	}
 
 	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
@@ -463,8 +479,8 @@ func TestTheMetricsServeTheSamplesOfTheSamplerSetupReturns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources.Etcd.Cache = fake.NewClientBuilder().WithScheme(operator.Scheme()).WithObjects(cp, etcd).Build()
-	sources.Etcd.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+	sources.Etcd.Cache = held
+	sources.Etcd.EtcdClient = func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
 		return clientv3.New(clientv3.Config{Endpoints: []string{member.ClientURL}, DialTimeout: 5 * time.Second})
 	}
 	collector, err := operator.Metrics(mgr.GetCache(), mgr.Elected(), testInputs, sources)
@@ -510,7 +526,7 @@ func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 		Tenant: operator.ControllerConfig{ConcurrentSyncs: 27}, Health: operator.ControllerConfig{ConcurrentSyncs: 28}, HealthNodes: operator.ControllerConfig{ConcurrentSyncs: 29},
 		Rehearsal: operator.ControllerConfig{ConcurrentSyncs: 31}, ComponentCredential: operator.ControllerConfig{ConcurrentSyncs: 32},
 		BackupRehearsal: operator.ControllerConfig{ConcurrentSyncs: 33}, DatastoreSpace: operator.ControllerConfig{ConcurrentSyncs: 34},
-		DatastoreEncryption: operator.ControllerConfig{ConcurrentSyncs: 35},
+		DatastoreEncryption: operator.ControllerConfig{ConcurrentSyncs: 35}, DatastoreMembers: operator.ControllerConfig{ConcurrentSyncs: 36},
 	}
 	if _, err := operator.Setup(mgr, in); err != nil {
 		t.Fatal(err)
@@ -526,7 +542,7 @@ func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 	})
 	want := map[string]float64{
 		"kubeconfigrequest": 22, datastore.BackupName: 24, datastore.SampleName: 25,
-		controlplane.Name: 26, tenant.Name: 27, health.Name: 28, health.NodesName: 29, workloads.RehearsalName: 31, "componentcredential": 32, datastore.BackupRehearsalName: 33, datastore.SpaceName: 34, datastore.EncryptionName: 35,
+		controlplane.Name: 26, tenant.Name: 27, health.Name: 28, health.NodesName: 29, workloads.RehearsalName: 31, "componentcredential": 32, datastore.BackupRehearsalName: 33, datastore.SpaceName: 34, datastore.EncryptionName: 35, members.Name: 36,
 	}
 	testenv.Eventually(t, func() error {
 		families, err := ctrlmetrics.Registry.Gather()
@@ -565,13 +581,11 @@ func TestSetupRefusesWithAnInformerGateOffBeforeItRegistersAnything(t *testing.T
 	}
 }
 
-func TestSetupRefusesADiscoveryNamespaceOfTheOperatorsOrEtcdDruids(t *testing.T) {
-	for _, namespace := range []string{testInputs.OperatorNamespace, testInputs.EtcdDruidNamespace} {
-		in := testInputs
-		in.Config.Discovery = operator.DiscoveryConfig{URL: "https://oidc.example.com", Namespace: namespace}
-		if _, err := operator.Setup(nil, in); err == nil || !strings.Contains(err.Error(), "discovery.namespace "+namespace) {
-			t.Errorf("Setup with the discovery namespace %s returned %v, want a refusal naming it", namespace, err)
-		}
+func TestSetupRefusesTheOperatorsNamespaceForDiscovery(t *testing.T) {
+	in := testInputs
+	in.Config.Discovery = operator.DiscoveryConfig{URL: "https://oidc.example.com", Namespace: in.OperatorNamespace}
+	if _, err := operator.Setup(nil, in); err == nil || !strings.Contains(err.Error(), "discovery.namespace "+in.OperatorNamespace) {
+		t.Errorf("Setup with the discovery namespace %s returned %v, want a refusal naming it", in.OperatorNamespace, err)
 	}
 }
 
@@ -589,25 +603,13 @@ func startEnv(t *testing.T, extra ...*apiextensionsv1.CustomResourceDefinition) 
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is not set; run make test")
 	}
-	manifests, err := crds.GetAll("1.38")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var all []*apiextensionsv1.CustomResourceDefinition
-	for name, manifest := range manifests {
-		crd := &apiextensionsv1.CustomResourceDefinition{}
-		if err := yaml.Unmarshal([]byte(manifest), crd); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		all = append(all, crd)
-	}
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "api", "crds")},
 		ErrorIfCRDPathMissing: true,
-		CRDs:                  append(all, extra...),
+		CRDs:                  extra,
 		UseExistingCluster:    new(false),
 	}
-	_, err = env.Start()
+	_, err := env.Start()
 	t.Cleanup(func() { _ = env.Stop() })
 	if err != nil {
 		t.Fatal(err)
@@ -713,7 +715,7 @@ func runAs(t *testing.T, cfg, as *rest.Config, in operator.Inputs) (client.Clien
 	return k8s, stopped
 }
 
-var testInputs = operator.Inputs{Config: operator.DefaultConfig(), Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", ExecImage: "registry.example/lodia-exec:test", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "etcd-druid", EtcdDruidDeployment: "etcd-druid", OperatorNamespace: "lodia-system"}
+var testInputs = operator.Inputs{Config: operator.DefaultConfig(), Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", ExecImage: "registry.example/lodia-exec:test", EtcdHelperImage: "registry.example/lodia-etcd:test", OperatorNamespace: "lodia-system"}
 
 func createControlPlane(t *testing.T, k8s client.Client) *lodiav1alpha1.ControlPlane {
 	t.Helper()

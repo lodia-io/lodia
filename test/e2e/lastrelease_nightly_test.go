@@ -25,7 +25,7 @@ import (
 
 const (
 	publishedChart  = "oci://ghcr.io/lodia-io/charts/lodia"
-	brokenOnPurpose = ""
+	brokenOnPurpose = "v0.1.0-alpha.9"
 )
 
 func init() { install = installLastRelease }
@@ -122,7 +122,7 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 			end := time.Now()
 			history.check(t, start, end, gateBound)
 			after, logs := readLoopsPast(ctx, t, end, loops)
-			checkLoops(t, loops, before, after, logs, endedWithoutStatus...)
+			checkLoopsTolerating(t, loops, before, after, logs, endedWithoutStatus)
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

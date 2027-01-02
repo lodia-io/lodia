@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -90,9 +89,6 @@ func installLodia(ctx context.Context, cfg *envconf.Config) (context.Context, er
 type lodiaImages map[string]reference.NamedTagged
 
 func buildLodia(ctx context.Context, cfg *envconf.Config) (lodiaImages, error) {
-	if out, err := exec.CommandContext(ctx, "helm", "dependency", "build", chart).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("build the chart's dependencies: %w\n%s", err, out)
-	}
 	images := lodiaImages{}
 	for value, command := range map[string]string{"image": "./cmd/lodia", "signerImage": "./cmd/lodia-signer", "execImage": "./cmd/lodia-exec", "etcdHelperImage": "./cmd/lodia-etcd"} {
 		image, err := build(ctx, cfg.KubeconfigFile(), command)
@@ -116,7 +112,7 @@ func (images lodiaImages) install(ctx context.Context, cfg *envconf.Config) erro
 	if err != nil {
 		return fmt.Errorf("install the chart: %w", err)
 	}
-	fmt.Printf("the chart installed %s into %s with %v and etcd-druid, after %s\n", release, operatorNamespace, images, time.Since(start).Round(time.Second))
+	fmt.Printf("the chart installed %s into %s with %v, after %s\n", release, operatorNamespace, images, time.Since(start).Round(time.Second))
 	return nil
 }
 
@@ -171,7 +167,7 @@ func buildAs(ctx context.Context, kubeconfig, dir, command, version string, tags
 func newClient(t *testing.T, cfg *envconf.Config) client.WithWatch {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, lodiav1alpha1.AddToScheme, druidv1alpha1.AddToScheme, gatewayv1.Install} {
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, lodiav1alpha1.AddToScheme, gatewayv1.Install} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +207,7 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("the builder starts the example's rotation once its ControlPlane has an Etcd", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the builder starts the example's rotation once its ControlPlane has its etcd", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rotation := &lodiav1alpha1.CredentialRotation{}
 			if err := decoder.DecodeFile(os.DirFS(examples), "credentialrotation.yaml", rotation); err != nil {
 				t.Fatal(err)

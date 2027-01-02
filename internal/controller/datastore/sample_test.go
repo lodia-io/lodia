@@ -19,10 +19,11 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc/connectivity"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -38,8 +39,9 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
-	"go.lodia.io/lodia/internal/etcddruid"
+	engine "go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
@@ -48,24 +50,39 @@ import (
 
 var sampledAt = time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC)
 
-func sampledControlPlane(name string, uid types.UID) (*lodiav1alpha1.ControlPlane, *druidv1alpha1.Etcd) {
+type etcdDial = func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error)
+
+func sampledControlPlane(name string, uid types.UID) (*lodiav1alpha1.ControlPlane, *appsv1.StatefulSet) {
 	cp := controlPlane("tenants", name, "")
 	cp.UID = uid
-	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{
-		Name: name + "-etcd", Namespace: cp.Namespace, UID: types.UID("etcd-of-" + string(uid)),
-		Labels:          map[string]string{lodiav1alpha1.ControlPlaneLabel: name},
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
-	}}
-	etcd.Annotations = map[string]string{lodiav1alpha1.EtcdFormedAnnotation: string(etcd.UID)}
+	etcd := plainSet(cp.Namespace, name+"-etcd", *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane")))
+	etcd.UID = types.UID("etcd-of-" + string(uid))
+	etcd.Annotations = map[string]string{
+		lodiav1alpha1.EtcdMembersAnnotation: "1",
+		lodiav1alpha1.EtcdFormedAnnotation:  fmt.Sprintf(`{"cluster":"000000000000000a","from":"empty","minor":"3.7","voters":[{"name":"%s-0","id":"000000000000000b"}]}`, etcd.Name),
+	}
 	return cp, etcd
+}
+
+func memberOf(cp *lodiav1alpha1.ControlPlane, etcd *appsv1.StatefulSet) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: etcd.Name + "-0", Namespace: etcd.Namespace, Labels: engine.PodLabels(cp.Name),
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(etcd, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))},
+		},
+		Status: corev1.PodStatus{PodIP: "10.0.0.1"},
+	}
 }
 
 func fakeCache(objs ...client.Object) client.WithWatch {
 	return fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(objs...).Build()
 }
 
-func dialURL(endpoint string) func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-	return func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+func dialURL(endpoint string) etcdDial {
+	return func(_ context.Context, cp string, set *appsv1.StatefulSet, _ *corev1.Pod) (*clientv3.Client, error) {
+		if set.Name != contract.EtcdName(cp) {
+			return nil, fmt.Errorf("%s is not the etcd of ControlPlane %s", set.Name, cp)
+		}
 		return clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second})
 	}
 }
@@ -111,10 +128,9 @@ func dbSize(t *testing.T, c *clientv3.Client, endpoint string) int64 {
 	return status.DbSize
 }
 
-func sampler(objs ...client.Object) (*datastore.SampleReconciler, *clocktesting.FakeClock) {
+func sampler(cp *lodiav1alpha1.ControlPlane, etcd *appsv1.StatefulSet) (*datastore.SampleReconciler, *clocktesting.FakeClock) {
 	clk := clocktesting.NewFakeClock(sampledAt)
-	c := fakeCache(objs...)
-	return &datastore.SampleReconciler{Druid: newDruid(), Cache: c, Clock: clk, Latches: datastore.NewLatches()}, clk
+	return &datastore.SampleReconciler{Cache: fakeCache(cp, etcd, memberOf(cp, etcd)), Clock: clk}, clk
 }
 
 func TestOneMemberGivesItsLeaderAndItsSizes(t *testing.T) {
@@ -309,15 +325,22 @@ func TestALearnerIsNotCountedInTheQuorum(t *testing.T) {
 	})
 }
 
-func TestAMemberListThatFailsGivesNoLeaderAndNoSize(t *testing.T) {
+func TestAnEtcdWithoutAMemberListGivesNoLeaderAndNoSize(t *testing.T) {
 	t.Parallel()
-	cp, etcd := sampledControlPlane("unlisted", "uid-unlisted")
-	r, clk := sampler(cp, etcd)
-	r.EtcdClient = dialURL(unreachable.String())
-	samplePass(t, r, client.ObjectKeyFromObject(cp))
-	clk.Step(5 * time.Second)
-	if got := servedSample(t, r, cp); got.HasLeader || got.DBSize != nil {
-		t.Errorf("an etcd whose member list fails gives %+v with size %v, want no leader and no size", got, got.DBSize)
+	for name, address := range map[string]string{"no member answers": "10.0.0.1", "no member has an address": ""} {
+		t.Run(name, func(t *testing.T) {
+			cp, etcd := sampledControlPlane("unlisted", "uid-unlisted")
+			r, clk := sampler(cp, etcd)
+			r.EtcdClient = dialURL(unreachable.String())
+			member := memberOf(cp, etcd)
+			member.Status.PodIP = address
+			r.Cache = fakeCache(cp, etcd, member)
+			samplePass(t, r, client.ObjectKeyFromObject(cp))
+			clk.Step(5 * time.Second)
+			if got := servedSample(t, r, cp); got.HasLeader || got.DBSize != nil {
+				t.Errorf("an etcd of which %s gives %+v with size %v, want no leader and no size", name, got, got.DBSize)
+			}
+		})
 	}
 }
 
@@ -333,10 +356,10 @@ func TestAClientThatLeavesThePassTooLittleOfItsDeadlineKeepsNoSample(t *testing.
 		t.Run(c.left.String()+" left", func(t *testing.T) {
 			cp, etcd := sampledControlPlane("slow", "uid-slow")
 			r, clk := sampler(cp, etcd)
-			r.EtcdClient = func(ctx context.Context, e *etcddruid.Store) (*clientv3.Client, error) {
+			r.EtcdClient = func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
 				deadline, _ := ctx.Deadline()
 				time.Sleep(time.Until(deadline) - c.left)
-				return dialURL(member.ClientURL)(ctx, e)
+				return dialURL(member.ClientURL)(ctx, cp, set, pod)
 			}
 			samplePass(t, r, client.ObjectKeyFromObject(cp))
 			clk.Step(5 * time.Second)
@@ -363,8 +386,8 @@ func TestEveryPassClosesItsClient(t *testing.T) {
 			cp, etcd := sampledControlPlane("closing", "uid-closing")
 			r, clk := sampler(cp, etcd)
 			var dialled []*clientv3.Client
-			r.EtcdClient = func(ctx context.Context, e *etcddruid.Store) (*clientv3.Client, error) {
-				c, err := dialURL(member.ClientURL)(ctx, e)
+			r.EtcdClient = func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
+				c, err := dialURL(member.ClientURL)(ctx, cp, set, pod)
 				dialled = append(dialled, c)
 				return c, err
 			}
@@ -392,30 +415,30 @@ func TestWhatIsNotSampledIsForgotten(t *testing.T) {
 	member := testetcd.Start(t, testetcd.Config{})
 	for _, c := range []struct {
 		name         string
-		change       func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object
+		change       func(cp *lodiav1alpha1.ControlPlane, etcd *appsv1.StatefulSet) []client.Object
 		requeueAfter time.Duration
 	}{
-		{"deleted", func(*lodiav1alpha1.ControlPlane, *druidv1alpha1.Etcd) []client.Object { return nil }, 0},
-		{"being deleted", func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
+		{"deleted", func(*lodiav1alpha1.ControlPlane, *appsv1.StatefulSet) []client.Object { return nil }, 0},
+		{"being deleted", func(cp *lodiav1alpha1.ControlPlane, etcd *appsv1.StatefulSet) []client.Object {
 			cp.Finalizers, cp.DeletionTimestamp = []string{lodiav1alpha1.DatastoreFinalizer}, &metav1.Time{Time: sampledAt}
 			return []client.Object{cp, etcd}
 		}, time.Minute},
-		{"paused", func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
+		{"paused", func(cp *lodiav1alpha1.ControlPlane, etcd *appsv1.StatefulSet) []client.Object {
 			cp.Spec.Paused = new(true)
 			return []client.Object{cp, etcd}
 		}, time.Minute},
-		{"without its Etcd", func(cp *lodiav1alpha1.ControlPlane, _ *druidv1alpha1.Etcd) []client.Object {
+		{"without its StatefulSet", func(cp *lodiav1alpha1.ControlPlane, _ *appsv1.StatefulSet) []client.Object {
 			return []client.Object{cp}
 		}, time.Minute},
-		{"with an Etcd not formed", func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
+		{"whose etcd has formed no cluster yet", func(cp *lodiav1alpha1.ControlPlane, etcd *appsv1.StatefulSet) []client.Object {
 			delete(etcd.Annotations, lodiav1alpha1.EtcdFormedAnnotation)
 			return []client.Object{cp, etcd}
 		}, time.Minute},
-		{"with an Etcd marked formed with another UID", func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
-			etcd.Annotations[lodiav1alpha1.EtcdFormedAnnotation] = "a-predecessor"
+		{"whose etcd has a record that nobody can read", func(cp *lodiav1alpha1.ControlPlane, etcd *appsv1.StatefulSet) []client.Object {
+			etcd.Annotations[lodiav1alpha1.EtcdFormedAnnotation] = "no JSON"
 			return []client.Object{cp, etcd}
 		}, time.Minute},
-		{"with an Etcd another ControlPlane controls", func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
+		{"with a StatefulSet that another ControlPlane controls", func(cp *lodiav1alpha1.ControlPlane, etcd *appsv1.StatefulSet) []client.Object {
 			etcd.OwnerReferences[0].UID = "a-predecessor"
 			return []client.Object{cp, etcd}
 		}, time.Minute},
@@ -427,7 +450,7 @@ func TestWhatIsNotSampledIsForgotten(t *testing.T) {
 			samplePass(t, r, client.ObjectKeyFromObject(cp))
 			clk.Step(5 * time.Second)
 			servedSample(t, r, cp)
-			r.Cache = fakeCache(c.change(cp.DeepCopy(), etcd.DeepCopy())...)
+			r.Cache = fakeCache(append(c.change(cp.DeepCopy(), etcd.DeepCopy()), memberOf(cp, etcd))...)
 			if got := samplePass(t, r, client.ObjectKeyFromObject(cp)); got.RequeueAfter != c.requeueAfter {
 				t.Errorf("the pass requeues after %s, want %s", got.RequeueAfter, c.requeueAfter)
 			}
@@ -438,101 +461,10 @@ func TestWhatIsNotSampledIsForgotten(t *testing.T) {
 	}
 }
 
-func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatReadsNone(t *testing.T) {
-	t.Parallel()
-	recorded := lodiav1alpha1.MemberRestoreStatus{Member: asSidecar.Name, DetectionTime: metav1.NewTime(sampledAt.Add(-2 * time.Hour)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
-	earlier := lodiav1alpha1.MemberRestoreStatus{Member: asSidecar.Name, DetectionTime: metav1.NewTime(sampledAt.Add(-time.Hour)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
-	for _, c := range []struct {
-		name      string
-		between   func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object
-		listFails bool
-		recreated bool
-		kept      bool
-	}{
-		{name: "deleted", between: func(*lodiav1alpha1.ControlPlane, *druidv1alpha1.Etcd) []client.Object { return nil }},
-		{name: "being deleted", between: func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
-			cp.Finalizers, cp.DeletionTimestamp = []string{lodiav1alpha1.DatastoreFinalizer}, &metav1.Time{Time: sampledAt}
-			return []client.Object{cp, etcd}
-		}},
-		{name: "created again", recreated: true},
-		{name: "paused", kept: true, between: func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
-			cp.Spec.Paused = new(true)
-			return []client.Object{cp, etcd}
-		}},
-		{name: "without its Etcd", kept: true, between: func(cp *lodiav1alpha1.ControlPlane, _ *druidv1alpha1.Etcd) []client.Object {
-			return []client.Object{cp}
-		}},
-		{name: "with an Etcd not formed", kept: true, between: func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
-			delete(etcd.Annotations, lodiav1alpha1.EtcdFormedAnnotation)
-			return []client.Object{cp, etcd}
-		}},
-		{name: "with an Etcd created again", kept: true, between: func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
-			etcd.Annotations[lodiav1alpha1.EtcdFormedAnnotation] = "a-predecessor"
-			return []client.Object{cp, etcd}
-		}},
-		{name: "with an Etcd another ControlPlane controls", kept: true, between: func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
-			etcd.OwnerReferences[0].UID = "a-predecessor"
-			return []client.Object{cp, etcd}
-		}},
-		{name: "whose member list fails", kept: true, listFails: true, between: func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object {
-			return []client.Object{cp, etcd}
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			member := testetcd.Start(t, asSidecar)
-			member.Restart(asSidecar)
-			cp, etcd := sampledControlPlane("restored", "uid-restored")
-			cp.Status.MemberRestore = recorded
-			r, clk := sampler(cp, etcd)
-			dial := func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
-				return clientv3.New(clientv3.Config{Endpoints: []string{member.ClientURL}, DialTimeout: 5 * time.Second})
-			}
-			r.EtcdClient = dial
-			drain(t, r.Latches)
-			key := client.ObjectKeyFromObject(cp)
-			samplePass(t, r, key)
-			if got := datastore.Latched(r.Latches, key); got != nil {
-				t.Fatalf("the first answer of a restored member under a record from snapshots told %+v, want nothing", got)
-			}
-			datastore.Tell(r.Latches, key, cp.UID, earlier)
-			datastore.TellFull(r.Latches, cp, true)
-			if c.recreated {
-				cp, etcd = sampledControlPlane("restored", "uid-created-again")
-				cp.Status.MemberRestore = recorded
-				r.Cache = fakeCache(cp, etcd)
-				if r.Latches.Full(cp) {
-					t.Error("a ControlPlane created again has the full etcd of the one before it")
-				}
-			} else {
-				r.Cache = fakeCache(c.between(cp.DeepCopy(), etcd.DeepCopy())...)
-				if c.listFails {
-					r.EtcdClient = dialURL(unreachable.String())
-				}
-				samplePass(t, r, key)
-				if got := datastore.Latched(r.Latches, key); (got != nil) != c.kept {
-					t.Errorf("a pass on a ControlPlane %s left the latch %+v, want it kept: %t", c.name, got, c.kept)
-				}
-				if got := r.Latches.Full(cp); got != c.kept {
-					t.Errorf("a pass on a ControlPlane %s left its etcd full: %t, want %t", c.name, got, c.kept)
-				}
-				r.Cache, r.EtcdClient = fakeCache(cp, etcd), dial
-			}
-			member.StartEmpty(asSidecar)
-			clk.Step(time.Minute)
-			samplePass(t, r, key)
-			got := datastore.Latched(r.Latches, key)
-			if told := got != nil && got.DetectionTime.Equal(&metav1.Time{Time: clk.Now()}); told != c.kept || !c.kept && got != nil {
-				t.Errorf("a member restored again after a pass on a ControlPlane %s left the latch %+v, want its new life told: %t", c.name, got, c.kept)
-			}
-		})
-	}
-}
-
 func TestAReadOfTheCacheThatFailsForgetsTheSampleUntilTheNextMinute(t *testing.T) {
 	t.Parallel()
 	member := testetcd.Start(t, testetcd.Config{})
-	for _, failing := range []client.Object{&lodiav1alpha1.ControlPlane{}, &druidv1alpha1.Etcd{}} {
+	for _, failing := range []any{&lodiav1alpha1.ControlPlane{}, &appsv1.StatefulSet{}, &corev1.PodList{}} {
 		t.Run(fmt.Sprintf("%T", failing), func(t *testing.T) {
 			cp, etcd := sampledControlPlane("unread", "uid-unread")
 			r, clk := sampler(cp, etcd)
@@ -540,12 +472,18 @@ func TestAReadOfTheCacheThatFailsForgetsTheSampleUntilTheNextMinute(t *testing.T
 			samplePass(t, r, client.ObjectKeyFromObject(cp))
 			clk.Step(5 * time.Second)
 			servedSample(t, r, cp)
-			r.Cache = interceptor.NewClient(fakeCache(cp, etcd), interceptor.Funcs{
+			r.Cache = interceptor.NewClient(fakeCache(cp, etcd, memberOf(cp, etcd)), interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 					if reflect.TypeOf(obj) == reflect.TypeOf(failing) {
 						return errors.New("injected: the cache did not answer")
 					}
 					return c.Get(ctx, key, obj, opts...)
+				},
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if reflect.TypeOf(list) == reflect.TypeOf(failing) {
+						return errors.New("injected: the cache did not answer")
+					}
+					return c.List(ctx, list, opts...)
 				},
 			})
 			if got := samplePass(t, r, client.ObjectKeyFromObject(cp)); got.RequeueAfter != time.Minute {
@@ -567,7 +505,7 @@ func TestADialThatFailsForgetsTheSample(t *testing.T) {
 	samplePass(t, r, client.ObjectKeyFromObject(cp))
 	clk.Step(5 * time.Second)
 	servedSample(t, r, cp)
-	r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+	r.EtcdClient = func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
 		return nil, errors.New("injected: the client certificate cannot be read")
 	}
 	if got := samplePass(t, r, client.ObjectKeyFromObject(cp)); got.RequeueAfter != time.Minute {
@@ -582,9 +520,9 @@ func TestAnEtcdThatNoPassCanSampleIsOneLineAndNotOneAtEachPass(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, cause string
-		dial        func(context.Context, *etcddruid.Store) (*clientv3.Client, error)
+		dial        etcdDial
 	}{
-		{"undialled-for-long", "the client certificate cannot be read", func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		{"undialled-for-long", "the client certificate cannot be read", func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
 			return nil, errors.New("injected: the client certificate cannot be read")
 		}},
 		{"dialled-too-late", "less than 1s was left for its calls", dialURL("http://127.0.0.1:1")},
@@ -634,7 +572,7 @@ func TestThePassBeginsOnceTheCacheHoldsWhatTheOperatorFoundAtItsStart(t *testing
 		t.Run(c.name, func(t *testing.T) {
 			r, clk := sampler(cp, etcd)
 			r.Record = c.record(t, clk)
-			r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+			r.EtcdClient = func(context.Context, string, *appsv1.StatefulSet, *corev1.Pod) (*clientv3.Client, error) {
 				t.Error("the pass went to the etcd, want nothing done")
 				return nil, errors.New("not to be dialled")
 			}
@@ -657,7 +595,7 @@ func TestARecreatedControlPlaneIsSampledUnderItsNewUIDAlone(t *testing.T) {
 	servedSample(t, r, first)
 
 	successor, successorEtcd := sampledControlPlane("again", "uid-successor")
-	r.Cache = fakeCache(successor, successorEtcd)
+	r.Cache = fakeCache(successor, successorEtcd, memberOf(successor, successorEtcd))
 	if got, ok := r.Sample(key, successor.UID); ok {
 		t.Errorf("the successor is served its predecessor's sample %+v", got)
 	}
@@ -680,9 +618,9 @@ func TestEachSampleStandsAMinuteWhateverItsPassTook(t *testing.T) {
 	r, clk := sampler(cp, etcd)
 	took := 100 * time.Millisecond
 	endpoint := member.ClientURL
-	r.EtcdClient = func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
+	r.EtcdClient = func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
 		clk.Step(took)
-		return dialURL(endpoint)(ctx, etcd)
+		return dialURL(endpoint)(ctx, cp, set, pod)
 	}
 	key := client.ObjectKeyFromObject(cp)
 	at := func(offset time.Duration) (metrics.EtcdSample, bool) {
@@ -754,7 +692,7 @@ func formedControlPlane(t *testing.T, ns, name string) *lodiav1alpha1.ControlPla
 	createClass(t, newClass(ns, "Delete"))
 	create(t, controlPlane(ns, name, ns))
 	waitEtcd(t, ns, name, namesGeneration(1))
-	readyOn(t, ns, name, 1)
+	readyOn(t, ns, name)
 	return getControlPlane(t, ns, name)
 }
 
@@ -788,11 +726,11 @@ func runIn(t *testing.T, ns string, setup func(ctrl.Manager) error) {
 	})
 }
 
-func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.Store) (*clientv3.Client, error)) *datastore.SampleReconciler {
+func runSampler(t *testing.T, ns string, dial etcdDial) *datastore.SampleReconciler {
 	t.Helper()
 	var r *datastore.SampleReconciler
 	runIn(t, ns, func(mgr ctrl.Manager) error {
-		r = &datastore.SampleReconciler{Druid: newDruid(), Cache: mgr.GetCache(), EtcdClient: dial, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+		r = &datastore.SampleReconciler{Cache: mgr.GetCache(), EtcdClient: dial, Clock: clock.RealClock{}}
 		return r.SetupWithManager(mgr, 1)
 	})
 	return r
@@ -850,8 +788,8 @@ func TestASecretReadThatHangsEndsThePassWithinItsDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := runSampler(t, ns, func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
-		return newDruid().Dial(ctx, hanging, etcd)
+	r := runSampler(t, ns, func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
+		return (&engine.Client{Secrets: hanging}).Connect(ctx, cp, set, pod)
 	})
 	select {
 	case got := <-reads:
@@ -879,9 +817,9 @@ func TestOnlyACreationOrADeletionBringsAPassBeforeItsMinute(t *testing.T) {
 	ns := namespace(t)
 	cp := formedControlPlane(t, ns, "steady")
 	var dials atomic.Int32
-	r := runSampler(t, ns, func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
+	r := runSampler(t, ns, func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
 		dials.Add(1)
-		return dialURL(member.ClientURL)(ctx, etcd)
+		return dialURL(member.ClientURL)(ctx, cp, set, pod)
 	})
 	testenv.EventuallyWithin(t, 15*time.Second, func() error {
 		if got, ok := r.Sample(client.ObjectKeyFromObject(cp), cp.UID); !ok || !got.HasLeader {
@@ -903,6 +841,7 @@ func TestOnlyACreationOrADeletionBringsAPassBeforeItsMinute(t *testing.T) {
 	if err := k8s.Delete(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
+	waitDeleted(t, ns, cp.Name)
 	testenv.Eventually(t, func() error {
 		if got, ok := r.Sample(client.ObjectKeyFromObject(cp), cp.UID); ok {
 			return fmt.Errorf("a deleted ControlPlane is still served %+v", got)

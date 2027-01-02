@@ -28,6 +28,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -42,17 +44,26 @@ import (
 	"go.lodia.io/lodia/internal/etcd/members"
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/objectwrite"
+	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
 var (
 	env    *testenv.Env
+	role   *rest.Config
+	holds  cache.TransformFunc
 	helper string
 )
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the tests of the etcd members' controller")
 	env = testenv.Start(testenv.Options{Scheme: testenv.Scheme()})
+	role = env.AsController(members.Name)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
+	if err != nil {
+		env.Fatal("read what the operator's cache holds", err)
+	}
+	holds = options.DefaultTransform
 	dir, err := os.MkdirTemp("", "lodia-etcd-")
 	if err != nil {
 		env.Fatal("make a directory for lodia-etcd", err)
@@ -170,7 +181,11 @@ func cached() client.WithWatch {
 		case *corev1.Node, *corev1.PersistentVolume, *storagev1.StorageClass:
 			return fmt.Errorf("%T %s is read from the cache", obj, key.Name)
 		}
-		return c.Get(ctx, key, obj, opts...)
+		if err := c.Get(ctx, key, obj, opts...); err != nil {
+			return err
+		}
+		_, err := holds(obj)
+		return err
 	}})
 }
 

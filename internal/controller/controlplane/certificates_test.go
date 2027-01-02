@@ -118,7 +118,7 @@ func TestCertificatesThatCannotBeCheckedLeaveTheLastAnswerAndWithoutOneTheDeploy
 				t.Errorf("the scheduler's Deployment is made again: %t, want %t", made, row.made)
 			}
 			if after := etcdOf(t, cp); !equality.Semantic.DeepEqual(after.Spec, etcd.Spec) {
-				t.Errorf("the Etcd went from\n%+v to\n%+v", etcd.Spec, after.Spec)
+				t.Errorf("the StatefulSet went from\n%+v to\n%+v", etcd.Spec, after.Spec)
 			}
 			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); !equality.Semantic.DeepEqual(c, issued) {
 				t.Errorf("CertificatesReady went from %+v to %+v", issued, c)
@@ -227,8 +227,8 @@ func TestAPassLinksANewClusterCAToTheOldOneOnceNodesMayTrustThat(t *testing.T) {
 		etcd        bool
 		links, told int
 	}{
-		{"before the first Etcd", false, 0, 1},
-		{"beside an Etcd", true, 1, 2},
+		{"before the first etcd", false, 0, 1},
+		{"beside an etcd", true, 1, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, b := controlPlane(t), operatorAt(k8s, revisionA)
@@ -302,9 +302,7 @@ func TestARotationRestartsItsComponentBesideALostKeyOfAnotherAndTakesNoEditAlong
 			mustPass(t, b, cp)
 			buildertest.DeleteSecret(t, k8s, cp, cp.Name+"-"+row.lost)
 			if row.etcdGone {
-				kept := memberClaim(cp, 0)
-				kept.Labels = map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}
-				if err := errors.Join(k8s.Create(t.Context(), kept), k8s.Delete(t.Context(), etcdOf(t, cp))); err != nil {
+				if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -503,7 +501,7 @@ func TestANewTenantWhoseKeyIsRefusedGetsItFromTheNextPass(t *testing.T) {
 		t.Errorf("CertificatesReady is %+v after the next pass, want True", c)
 	}
 	if etcdOf(t, cp) == nil {
-		t.Error("the next pass made no Etcd")
+		t.Error("the next pass made no StatefulSet")
 	}
 }
 

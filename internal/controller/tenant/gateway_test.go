@@ -69,7 +69,7 @@ func gatewayTenantWithoutAccess(t *testing.T, namespace string) (*lodiav1alpha1.
 	publishGateway(t, cp)
 	writeCertificates(t, gatewayIssuer(), cp)
 	admin := startTenant(t, cp)
-	setDial(t, admin.host)
+	setDial(t, cp, admin.host)
 	return cp, admin
 }
 
@@ -81,6 +81,7 @@ func gatewayTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane,
 }
 
 func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := gatewayTenant(t, "tenant-gateway-objects")
 	testenv.Eventually(t, func() error {
@@ -166,7 +167,7 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 		Konnectivity: lodiav1alpha1.HostPort{Host: endpointHost, Port: konnectivityPort},
 		InCluster:    lodiav1alpha1.HostPort{Host: endpointHost, Port: inClusterPort},
 	}
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: left}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: *dial.Load()}
+	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: left}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: dial}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +226,7 @@ func TestABlockingDialCostsThePassItsTimeoutAndThePassReports(t *testing.T) {
 }
 
 func TestAPassThatWaitsForTheAPIServerOrHasNothingToDoDialsNoTenant(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-dials-nothing", gatewayMode)
 	publishGateway(t, cp)
@@ -270,6 +272,7 @@ func inTenant(t *testing.T, admin *tenantClient) map[string]map[string]any {
 }
 
 func TestASecretTenantCannotUseIsReportedAndNothingIsWritten(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	cp, admin := servedTenant(t, "tenant-missing-secret")
 	applied(t, cp)
@@ -278,7 +281,7 @@ func TestASecretTenantCannotUseIsReportedAndNothingIsWritten(t *testing.T) {
 	pass := func() ctrl.Result {
 		t.Helper()
 		refresh(t, cp)
-		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
+		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: dial}
 		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		if err != nil {
 			t.Fatal(err)
@@ -783,6 +786,7 @@ func (c *countingSecrets) Get(ctx context.Context, key client.ObjectKey, obj cli
 }
 
 func TestACopyOfASecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLive(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-copy-lags", gatewayMode)
 	publishGateway(t, cp)
 	writeCertificates(t, gatewayIssuer(), cp)
@@ -828,6 +832,7 @@ func (c goneControlPlane) Get(ctx context.Context, key client.ObjectKey, obj cli
 }
 
 func TestAControlPlaneThatIsGoneLeavesNoClientAndNoConnectionOfTenant(t *testing.T) {
+	t.Parallel()
 	cp := controlPlane(t, "tenant-forgotten", gatewayMode)
 	publishGateway(t, cp)
 	writeCertificates(t, gatewayIssuer(), cp)

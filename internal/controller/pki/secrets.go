@@ -190,7 +190,9 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	// Later than every time that a component may have restarted for: one from a clock that is ahead would pass for the restart that is asked for now.
 	newest := t.seen.TemplateTime
 	for _, s := range t.existing {
-		newest = later(newest, contract.RestartTime(s.Annotations))
+		// A certificate that has restarted nobody has its time beside it alone.
+		beside, _ := time.Parse(time.RFC3339, string(s.Data[volumewatch.TimeFile]))
+		newest = later(later(newest, beside), contract.RestartTime(s.Annotations))
 	}
 	t.newTime = later(t.now, newest.Add(time.Second))
 	return nil
@@ -256,7 +258,7 @@ func (t *tenant) current(c, ca *certs.Certificate, p certs.Profile) bool {
 }
 
 func (r *Part) issue(ctx context.Context, t *tenant) error {
-	// Once there is an Etcd no key is made any more (docs/decisions/lost-keys-are-put-back.md), so a restore writes nothing before it has its Backup's keys.
+	// Once there is an etcd no key is made any more (docs/decisions/lost-keys-are-put-back.md), so a restore writes nothing before it has its Backup's keys.
 	if t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && t.backupProviders == nil &&
 		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.seen.NoEtcdYet {
 		return nil
@@ -284,6 +286,11 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 				return err
 			}
 		}
+	} else if serving := t.existing[t.secret(lodiav1alpha1.APIServerServingSecret)]; serving != nil {
+		// As clusterBundle does, for one that a person has put back.
+		content := map[string][]byte{volumewatch.TimeFile: []byte(rfc3339(t.newTime))}
+		maps.Copy(content, serving.Data)
+		r.applySecret(ctx, t, serving.Name, serving.Type, content, nil)
 	}
 
 	if err := r.clientBundle(ctx, t); err != nil {
@@ -317,8 +324,8 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		return err
 	}
 	if t.internal[etcdCA].own != nil {
-		// Last of all. A quota's last place goes to a single create before, and not to one of these five.
-		// And with a generation the first Etcd can come, after which no CA or key is made any more (docs/decisions/lost-keys-are-put-back.md).
+		// Last of all. A quota's last place goes to a single create before, and not to one of these four.
+		// And with a generation the first etcd can come, after which no CA or key is made any more (docs/decisions/lost-keys-are-put-back.md).
 		if err := r.etcd(ctx, t); err != nil {
 			return err
 		}
@@ -326,7 +333,7 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// completeEtcdGeneration is the newest one that an Etcd may name.
+// completeEtcdGeneration is the newest one that the StatefulSet may name.
 func (t *tenant) completeEtcdGeneration() int {
 	newest := 0
 	for g := range t.generations {
@@ -575,7 +582,7 @@ func (r *Part) backupKeys(ctx context.Context, t *tenant) error {
 
 // remove deletes nothing after a failed write.
 func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) {
-	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
+	if s == nil || t.writeErr != nil {
 		return
 	}
 	err := consistency.Locked(r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},

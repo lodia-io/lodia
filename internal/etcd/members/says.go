@@ -356,7 +356,7 @@ func awaits(r *reading) string {
 	case r.records.Born != nil:
 		return lost(r.claim(i), *r.records.Born)
 	default:
-		return fmt.Sprintf("%s holds no data, and %s was created while the claim was there, so no etcd cluster begins: a person has to put the data back", r.claim(i), set)
+		return fmt.Sprintf("%s holds no data, and %s, made beside a claim, begins no etcd cluster: put the data back, or, to begin empty, pause the ControlPlane until its StatefulSet and claims are deleted", r.claim(i), set)
 	}
 }
 
@@ -393,7 +393,7 @@ func (r *reading) strange() string {
 	case expected:
 		return r.pod(i) + " begins a new etcd cluster"
 	}
-	return fmt.Sprintf("%s serves the etcd cluster %s, which the start on record does not make: look where the data on %s comes from", r.pod(i), cluster, r.claim(i))
+	return fmt.Sprintf("%s serves the etcd cluster %s, which the start on record does not make: look where the data on %s comes from, and to go on with it delete StatefulSet %s alone", r.pod(i), cluster, r.claim(i), r.set.Name)
 }
 
 func lost(claim string, cluster etcdpage.ID) string {

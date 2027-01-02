@@ -29,11 +29,8 @@ func deployment(name, initContainers string, containers ...string) string {
 	return out + "      containers:\n" + strings.Join(containers, "")
 }
 
-const druid = "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: etcd-druid\nspec:\n  template:\n    spec:\n      containers:\n" +
-	"        - name: etcd-druid\n          image: europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-druid:v0.40.1\n"
-
 func operatorRender(operator, signer, exec, helper string) string {
-	return deployment("lodia", "", container("lodia", operator, "--operator-image="+operator, "--signer-image="+signer, "--exec-image="+exec, "--etcd-helper-image="+helper, "--etcd-druid-version=v0.40.1")) + druid
+	return deployment("lodia", "", container("lodia", operator, "--operator-image="+operator, "--signer-image="+signer, "--exec-image="+exec, "--etcd-helper-image="+helper))
 }
 
 func TestReleaseRenderCheckRequiresEachReferenceInItsRole(t *testing.T) {
@@ -47,26 +44,26 @@ func TestReleaseRenderCheckRequiresEachReferenceInItsRole(t *testing.T) {
 		ok     bool
 	}{
 		{name: "each reference in its role", render: operatorRender(operator, signer, exec, helper), ok: true},
-		{name: "the arguments in the other order", render: deployment("lodia", "", container("lodia", operator, helperArg, execArg, signerArg, operatorArg)) + druid, ok: true},
+		{name: "the arguments in the other order", render: deployment("lodia", "", container("lodia", operator, helperArg, execArg, signerArg, operatorArg)), ok: true},
 		{name: "a container and a Deployment that hold no reference", render: operatorRender(operator, signer, exec, helper) + deployment("other", "", container("lodia", pause)), ok: true},
 		{name: "the operator's and the signer's swapped", render: operatorRender(signer, operator, exec, helper)},
 		{name: "the signer's and lodia-exec's swapped", render: operatorRender(operator, exec, signer, helper)},
 		{name: "the operator's and lodia-exec's swapped", render: operatorRender(exec, signer, operator, helper)},
-		{name: "the operator's argument without the operator's image", render: deployment("lodia", "", container("lodia", operator, "--operator-image="+signer, signerArg, execArg, helperArg)) + druid},
-		{name: "the operator's argument missing", render: deployment("lodia", "", container("lodia", operator, signerArg, execArg, helperArg)) + druid},
+		{name: "the operator's argument without the operator's image", render: deployment("lodia", "", container("lodia", operator, "--operator-image="+signer, signerArg, execArg, helperArg))},
+		{name: "the operator's argument missing", render: deployment("lodia", "", container("lodia", operator, signerArg, execArg, helperArg))},
 		{name: "a digest of another repository in a role", render: operatorRender(operator, "ghcr.io/lodia-io/lodia-signer@sha256:"+digestA, exec, helper)},
 		{name: "lodia-exec by tag", render: operatorRender(operator, signer, "ghcr.io/lodia-io/lodia-exec:0.2.0-rc.1", helper)},
 		{name: "lodia-etcd by tag", render: operatorRender(operator, signer, exec, "ghcr.io/lodia-io/lodia-etcd:0.2.0-rc.1")},
-		{name: "the operator's image missing", render: deployment("lodia", "", "        - name: lodia\n          args:\n            - "+operatorArg+"\n            - "+signerArg+"\n            - "+execArg+"\n            - "+helperArg+"\n") + druid},
-		{name: "the operator's image in an init container and another in the container lodia", render: deployment("lodia", container("prepare", operator), container("lodia", pause, operatorArg, signerArg, execArg, helperArg)) + druid},
-		{name: "the signer's argument in a container beside it", render: deployment("lodia", "", container("lodia", operator, operatorArg, execArg, helperArg), container("sidecar", pause, signerArg)) + druid},
-		{name: "lodia-exec's argument in an init container", render: deployment("lodia", container("prepare", pause, execArg), container("lodia", operator, operatorArg, signerArg, helperArg)) + druid},
-		{name: "the five roles in a container not named lodia", render: deployment("lodia", "", container("manager", operator, operatorArg, signerArg, execArg, helperArg)) + druid},
-		{name: "the five roles in a Deployment not named lodia", render: deployment("other", "", container("lodia", operator, operatorArg, signerArg, execArg, helperArg)) + druid},
+		{name: "the operator's image missing", render: deployment("lodia", "", "        - name: lodia\n          args:\n            - "+operatorArg+"\n            - "+signerArg+"\n            - "+execArg+"\n            - "+helperArg+"\n")},
+		{name: "the operator's image in an init container and another in the container lodia", render: deployment("lodia", container("prepare", operator), container("lodia", pause, operatorArg, signerArg, execArg, helperArg))},
+		{name: "the signer's argument in a container beside it", render: deployment("lodia", "", container("lodia", operator, operatorArg, execArg, helperArg), container("sidecar", pause, signerArg))},
+		{name: "lodia-exec's argument in an init container", render: deployment("lodia", container("prepare", pause, execArg), container("lodia", operator, operatorArg, signerArg, helperArg))},
+		{name: "the five roles in a container not named lodia", render: deployment("lodia", "", container("manager", operator, operatorArg, signerArg, execArg, helperArg))},
+		{name: "the five roles in a Deployment not named lodia", render: deployment("other", "", container("lodia", operator, operatorArg, signerArg, execArg, helperArg))},
 		{name: "the five roles in an object that is not a Deployment", render: strings.Replace(operatorRender(operator, signer, exec, helper), "kind: Deployment", "kind: StatefulSet", 1)},
 		{name: "a reference of another image", render: operatorRender(operator, signer, exec, helper) + deployment("other", "", container("other", stranger))},
-		{name: "the operator's image again in another container", render: deployment("lodia", "", container("lodia", operator, operatorArg, signerArg, execArg, helperArg), container("sidecar", operator)) + druid},
-		{name: "an argument twice", render: deployment("lodia", "", container("lodia", operator, operatorArg, signerArg, signerArg, execArg, helperArg)) + druid},
+		{name: "the operator's image again in another container", render: deployment("lodia", "", container("lodia", operator, operatorArg, signerArg, execArg, helperArg), container("sidecar", operator))},
+		{name: "an argument twice", render: deployment("lodia", "", container("lodia", operator, operatorArg, signerArg, signerArg, execArg, helperArg))},
 		{name: "a reference in a comment", render: operatorRender(operator, signer, exec, helper) + "# " + stranger + "\n"},
 		{name: "a reference after the argument of a role on its line", render: strings.Replace(operatorRender(operator, signer, exec, helper), signerArg+"\n", signerArg+" # "+stranger+"\n", 1)},
 		{name: "nothing", render: ""},

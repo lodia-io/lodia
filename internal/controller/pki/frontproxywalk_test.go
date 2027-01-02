@@ -86,7 +86,7 @@ func (w *frontProxyWalker) write(s frontProxyWalk) *frontProxyStep {
 	} else if asks.Wait {
 		q = &wish{replace: asks.WaitWord}
 	}
-	shown := s.Pair[0] != 0 && s.Pair[0] == s.CA.Own && !s.ClockBehind
+	shown := s.Pair[0] != 0 && s.Pair[0] == s.CA.Own && s.API[0].Pair == s.Pair && s.API[1].Pair == s.Pair && !s.ClockBehind
 	next, err := rec.step(told, q, s.Asked && s.Old != 0 && !s.Deleted && !lost, shown, func(there set) (*certs.Certificate, error) {
 		if there.youngerThan(w.cas[s.CAs+1].Cert) || there.has(w.cas[s.CAs+1].Cert) {
 			return nil, fmt.Errorf("CA %d is no younger than those there", s.CAs+1)
@@ -165,8 +165,8 @@ func (w *frontProxyWalker) steps(s frontProxyWalk) []frontProxyStep {
 			add(fmt.Sprintf("API server %d takes the pair", i), func(t *frontProxyWalk) { t.API[i].Pair = s.Pair })
 		}
 		if s.API[i].Stale && s.Bundle != 0 && s.Pair[0] != 0 {
-			add(fmt.Sprintf("API server %d restarts", i), func(t *frontProxyWalk) {
-				t.API[i], t.Copy = proxyingAPIServer{Trust: s.Bundle, Pair: s.Pair}, s.Copy|s.Bundle
+			add(fmt.Sprintf("API server %d restarts, with the pair that its kubelet had", i), func(t *frontProxyWalk) {
+				t.API[i], t.Copy = proxyingAPIServer{Trust: s.Bundle, Pair: s.API[i].Pair}, s.Copy|s.Bundle
 			})
 		}
 	}

@@ -50,9 +50,9 @@ func port(name string, number int32) corev1.ServicePort {
 }
 
 // Servers is the value of kube-apiserver's --etcd-servers.
+// The name is bare, since one that ends in .svc goes through the search list first, and behind a dead nameserver that takes most of the startup probe.
 func Servers(cp *lodiav1alpha1.ControlPlane) string {
-	host := contract.ServiceHost(cp.Namespace, contract.EtcdClientServiceName(cp.Name))
-	return "https://" + net.JoinHostPort(host, strconv.Itoa(etcdpage.PortClients))
+	return "https://" + net.JoinHostPort(contract.EtcdClientServiceName(cp.Name), strconv.Itoa(etcdpage.PortClients))
 }
 
 // MostMembers is how many pods the StatefulSet can have.

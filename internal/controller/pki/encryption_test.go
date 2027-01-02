@@ -317,6 +317,31 @@ func TestAChangeOfTheProviderTakesADayUnlessAnObjectBesideItAsksForLess(t *testi
 	e.added(t, encryptionkeys.AESCBC, third, second, first)
 }
 
+func TestAKeyLeftBehindBesideAnObjectWaitsADayAtALaterChangeOfTheProvider(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-left-behind")
+	first := e.keys(t)[0]
+	done := newRotation(t, e.cp, "done", 3600, ofEncryptionKey)
+	second := e.added(t, encryptionkeys.Secretbox, first)
+	e.finds(t, loaded)
+	e.clock.SetTime(e.clock.Now().Add(time.Hour))
+	e.pass(t)
+	encryptWith(t, e.cp, encryptionkeys.AESCBC)
+	third, over := e.added(t, encryptionkeys.AESCBC, second, first), e.clock.Now().Truncate(time.Second).Add(25*time.Hour)
+	encryptWith(t, e.cp, encryptionkeys.Secretbox)
+	for _, found := range []func(string) lodiav1alpha1.EncryptionStatus{loaded, rewritten} {
+		e.finds(t, found)
+		e.pass(t)
+	}
+	expectRotation(t, done, "True", lodiav1alpha1.ReasonCompleted)
+
+	encryptWith(t, e.cp, encryptionkeys.AESCBC)
+	e.clock.SetTime(over.Add(-time.Second))
+	e.pass(t)
+	e.holds(t, "in the day of a key that was added beside an object which is Completed since", second, first, third)
+	e.certificatesSay(t, allIssued+"; Secrets are written into etcd with "+nameOf(second)+" until "+stampOf(over)+", and then with "+nameOf(third)+": copy Secret dev-encryption-config now")
+}
+
 func TestAnObjectStartsBehindOneThatASecretHoldsOnceThatIsDeleted(t *testing.T) {
 	t.Parallel()
 	e := encryptionTenant(t, "encryption-turn")
@@ -351,6 +376,62 @@ func TestAnObjectStartsBehindOneThatASecretHoldsOnceThatIsDeleted(t *testing.T) 
 	e.clock.SetTime(over.Add(2 * time.Hour))
 	e.pass(t)
 	e.holds(t, "after the grace of an object that is deleted", third, second, first)
+}
+
+func TestTheWordOfAnObjectThatStoodBesideAnotherGoesWithIt(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, encryptionRotation) func(){
+		"provider": func(t *testing.T, e encryptionRotation) func() {
+			t.Helper()
+			encryptWith(t, e.cp, encryptionkeys.AESCBC)
+			return func() {}
+		},
+		"uncopied": func(t *testing.T, e encryptionRotation) func() {
+			t.Helper()
+			held := secretOf(t, e.cp, "dev-cakey-front-proxy")
+			deleteSecrets(t, e.cp, held.Name)
+			e.pass(t)
+			e.clock.SetTime(e.clock.Now().Add(3 * time.Minute))
+			e.pass(t)
+			return func() { putBack(t, e.cp, held) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := encryptionTenant(t, "encryption-beside-another-"+name)
+			first := e.keys(t)[0]
+			newRotation(t, e.cp, "rotates", 90000, ofEncryptionKey)
+			e.added(t, encryptionkeys.Secretbox, first)
+			goOn := change(t, e)
+			beside := newRotation(t, e.cp, "beside", 0, ofEncryptionKey)
+			e.pass(t)
+			if err := k8s.Delete(t.Context(), beside); err != nil {
+				t.Fatal(err)
+			}
+			goOn()
+			e.pass(t)
+			e.finds(t, loaded)
+			e.pass(t)
+			if writes := e.keys(t)[0]; writes != first {
+				t.Errorf("%s writes minutes after it was added, once the object with a grace of 0 that stood beside it is deleted, want %s for a day", writes, first)
+			}
+		})
+	}
+}
+
+func TestAChangeOfTheProviderKeepsTheWeekOfTheObjectUnderWay(t *testing.T) {
+	t.Parallel()
+	e := encryptionTenant(t, "encryption-week-beside-a-change")
+	first := e.keys(t)[0]
+	week, sooner := newRotation(t, e.cp, "week", 604800, ofEncryptionKey), newRotation(t, e.cp, "sooner", 0, ofEncryptionKey)
+	second := e.added(t, encryptionkeys.Secretbox, first)
+	if err := k8s.Delete(t.Context(), sooner); err != nil {
+		t.Fatal(err)
+	}
+	encryptWith(t, e.cp, encryptionkeys.AESCBC)
+	e.added(t, encryptionkeys.AESCBC, first, second)
+	over := e.clock.Now().Truncate(time.Second).Add(7 * 24 * time.Hour)
+	e.says(t, week, lodiav1alpha1.ReasonPrepared, "copy Secret dev-encryption-config now; the new key writes from "+stampOf(over)+" on, and a lower gracePeriodSeconds has it write sooner", over)
 }
 
 func TestNothingIsRotatedWhileTheFileLacksAKey(t *testing.T) {
@@ -625,7 +706,7 @@ func TestALostFileOfEncryptionKeysIsMadeAnewOnlyWhereThereIsNoEtcd(t *testing.T)
 				attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp)})
 			}
 			if secretsOf(t, cp)[encryptionConfig] != nil {
-				t.Fatal("a file of encryption keys was made beside an Etcd")
+				t.Fatal("a file of encryption keys was made beside an etcd")
 			}
 			if c := certificatesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonKeyMissing || !strings.Contains(c.Message, encryptionConfig) {
 				t.Errorf("CertificatesReady is %s %s: %q, want False %s naming %s", c.Status, c.Reason, c.Message, lodiav1alpha1.ReasonKeyMissing, encryptionConfig)
@@ -633,7 +714,7 @@ func TestALostFileOfEncryptionKeysIsMadeAnewOnlyWhereThereIsNoEtcd(t *testing.T)
 
 			attemptSeeing(t, r, cp, pki.Seen{Secrets: labelledSecrets(t, cp), NoEtcdYet: true})
 			if made := secretsOf(t, cp)[encryptionConfig] != nil; made == c.backupGone {
-				t.Errorf("without an Etcd a file of encryption keys was made: %t, want %t", made, !c.backupGone)
+				t.Errorf("without an etcd a file of encryption keys was made: %t, want %t", made, !c.backupGone)
 			}
 		})
 	}

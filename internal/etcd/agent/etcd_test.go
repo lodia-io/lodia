@@ -50,7 +50,7 @@ func clientOf(t *testing.T, member *testetcd.Member, files *testetcd.TLS) *etcd 
 func startEtcd(t *testing.T, cfg testetcd.Config) *etcd {
 	t.Helper()
 	cfg.TLS = testetcd.NewTLS(t)
-	return clientOf(t, testetcd.StartEngine(t, cfg), cfg.TLS)
+	return clientOf(t, testetcd.Start(t, cfg), cfg.TLS)
 }
 
 func (e *etcd) put(key string) {
@@ -80,7 +80,7 @@ func (e *etcd) statusOf(save []byte) string {
 	if err := os.WriteFile(file, save, 0o600); err != nil {
 		e.t.Fatal(err)
 	}
-	etcdutl := filepath.Join(filepath.Dir(testetcd.EngineBinary(e.t)), "etcdutl")
+	etcdutl := filepath.Join(filepath.Dir(testetcd.Binary(e.t)), "etcdutl")
 	out, err := exec.CommandContext(e.t.Context(), etcdutl, "snapshot", "status", "--write-out=json", file).Output()
 	if err != nil {
 		e.t.Fatalf("etcdutl says of the save: %v: %s", err, out)
@@ -201,6 +201,7 @@ func TestSavesOfARunningEtcd(t *testing.T) {
 				t.Errorf("after the save of %s the next is due at %s", page.Newest.Time, page.Due)
 			}
 		}
+		w.skipPause(&w.state.failed.retention)
 		w.await("four are left", func(etcdpage.Saves) bool { return len(w.objects()) == 4 })
 		ahead := key(e.cluster(), 2, time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), objectstore.CauseScheduled)
 		w.put(ahead)
@@ -210,6 +211,7 @@ func TestSavesOfARunningEtcd(t *testing.T) {
 		if page.Newest.Revision == 2 {
 			t.Errorf("the newest save is %s, by a clock that ran ahead", page.Newest.Object)
 		}
+		w.skipPause(&w.state.failed.retention)
 		w.await("the older revision of a later date is deleted", func(etcdpage.Saves) bool { return !slices.Contains(w.objects(), ahead) })
 	})
 
@@ -426,7 +428,7 @@ func TestAMemberThatStandsStillForAMomentIsSavedAndOneThatStaysSoIsGivenUp(t *te
 func TestAnOpenSaveGoesOnWhileTheLeadershipMovesAway(t *testing.T) {
 	t.Parallel()
 	files := testetcd.NewTLS(t)
-	cluster := testetcd.StartEngineCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
+	cluster := testetcd.StartCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
 	members := make([]*etcd, len(cluster.Members))
 	for i, member := range cluster.Members {
 		members[i] = clientOf(t, member, files)

@@ -8,6 +8,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,23 @@ func TestOperatorFromTheChart(t *testing.T) {
 				return fmt.Errorf("%d of %d replicas available: %+v", deployment.Status.AvailableReplicas, ptr.Deref(deployment.Spec.Replicas, 1), deployment.Status.Conditions)
 			})
 			t.Logf("%d of %d replicas available, image %s", deployment.Status.AvailableReplicas, ptr.Deref(deployment.Spec.Replicas, 1), deployment.Spec.Template.Spec.Containers[0].Image)
+			return ctx
+		}).
+		Assess("the chart runs the operator and the discovery server, and nothing beside them", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			deployments := &appsv1.DeploymentList{}
+			if err := k8s.List(ctx, deployments); err != nil {
+				t.Fatal(err)
+			}
+			var runs []string
+			for i := range deployments.Items {
+				if d := &deployments.Items[i]; d.Annotations["meta.helm.sh/release-name"] == release {
+					runs = append(runs, d.Namespace+"/"+d.Name)
+				}
+			}
+			slices.Sort(runs)
+			if want := []string{"lodia-discovery/lodia-discovery", "lodia-system/lodia"}; !slices.Equal(runs, want) {
+				t.Errorf("the chart runs the Deployments %v, want %v", runs, want)
+			}
 			return ctx
 		}).
 		Assess("one replica holds the leader lease", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

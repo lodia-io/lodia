@@ -52,7 +52,7 @@ func TestASaveIsEtcdsDatabaseWithItsSHA256AndThePageSaysWhatItIs(t *testing.T) {
 }
 
 func TestAStreamThatIsNotWholeLeavesNothingInTheStore(t *testing.T) {
-	const large = 40 << 20
+	const large, cut = 24 << 20, 20 << 20
 	for _, c := range []struct {
 		name  string
 		words string
@@ -65,13 +65,13 @@ func TestAStreamThatIsNotWholeLeavesNothingInTheStore(t *testing.T) {
 			return stream.Send(&etcdserverpb.SnapshotResponse{Blob: make([]byte, sha256.Size)})
 		}},
 		{"an end within the database", "etcd ended its snapshot before the snapshot was whole", func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error {
-			return sendDatabase(stream, database, large/2)
+			return sendDatabase(stream, database, cut)
 		}},
 		{"an end before the SHA-256", "etcd ended its snapshot before the snapshot was whole", func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error {
 			return sendDatabase(stream, database, large)
 		}},
 		{"an error", "etcd broke its snapshot off: etcdserver: no space", func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error {
-			if err := sendDatabase(stream, database, large/2); err != nil {
+			if err := sendDatabase(stream, database, cut); err != nil {
 				return err
 			}
 			return status.Error(codes.Internal, "etcdserver: no space")
@@ -88,6 +88,8 @@ func TestAStreamThatIsNotWholeLeavesNothingInTheStore(t *testing.T) {
 			w, etcd := beside(t, nil)
 			etcd.database, etcd.send = random(large), c.send
 			w.start()
+			w.await("the save failed", func(p etcdpage.Saves) bool { return p.Failed.Save != nil })
+			w.skipPause(&w.state.failed.save)
 			page := w.await("the save failed twice", func(p etcdpage.Saves) bool { return p.Failed.Save != nil && p.Failed.Save.Count >= 2 })
 			if page.Failed.Save.Words != c.words || page.Newest != nil {
 				t.Errorf("the page says %q with the newest save %v, want %q and none", page.Failed.Save.Words, page.Newest, c.words)
@@ -306,6 +308,9 @@ func TestAnUploadThatFailsAtAnyCallIsTriedAgainAndLeavesNothing(t *testing.T) {
 			if !strings.Contains(page.Failed.Save.Words, "AccessDenied") || page.Newest != nil {
 				t.Errorf("the page is %s, want the store's refusal and no newest save", text(page))
 			}
+			w.skipPause(&w.state.failed.save)
+			w.await("the save failed twice", func(p etcdpage.Saves) bool { return p.Failed.Save != nil && p.Failed.Save.Count == 2 })
+			w.skipPause(&w.state.failed.save)
 			page = w.await("the next save is done", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Saving == nil })
 			if page.Failed.Save != nil || page.Newest.Bytes != 20<<20+sha256.Size {
 				t.Errorf("the page is %s, want no failure and a whole save", text(page))
@@ -440,6 +445,45 @@ func TestASaveWhoseLastCallGotNoAnswerCountsByTheListing(t *testing.T) {
 	}
 }
 
+func TestASaveWhoseLastCallGotNoAnswerCountsByALaterListing(t *testing.T) {
+	w, _ := beside(t, nil)
+	w.store.Next("CompleteMultipartUpload", slices.Repeat([]storetest.Fault{{Answer: true, Cut: true}}, 5)...)
+	w.store.Next("ListObjectsV2", storetest.Fault{}, storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
+	w.start()
+	page := w.await("the save is there", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Failed.Save == nil })
+	if objects := w.objects(); !slices.Equal(objects, []string{page.Newest.Object}) || count(w.store.Operations(), "CreateMultipartUpload") != 1 {
+		t.Errorf("the store has %q after %q, want the one save that the page names", objects, w.store.Operations())
+	}
+}
+
+func TestASaveWaitsForAnotherSecondThanTheLastOneHas(t *testing.T) {
+	w, etcd := beside(t, nil)
+	second := time.Now().UTC().Truncate(time.Second)
+	w.clock.standAt(second)
+	w.start()
+	w.await("the first save is done", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Saving == nil })
+	etcd.set(func(f *fakeEtcd) { f.revision++ })
+	done := w.asked("one").Asked["one"].Done.Object
+	w.store.Next("UploadPart", slices.Repeat([]storetest.Fault{{Status: http.StatusForbidden, Code: "AccessDenied"}}, 100)...)
+	w.ask("two")
+	questions := func() (n int) { etcd.set(func(f *fakeEtcd) { n = f.asked }); return n }
+	began, before := time.Now(), questions()
+	time.Sleep(300 * time.Millisecond)
+	page, err := w.get()
+	two, kept := page.Asked["two"]
+	if err != nil || !kept || two.Done != nil || two.Failed != nil || page.Failed.Save != nil || page.Newest == nil || page.Newest.Object != done {
+		t.Errorf("the page is %s, %v; want %s as the newest save, and the second request as it was taken", text(page), err, done)
+	}
+	if asked, passes := questions()-before, int(time.Since(began)/w.every)+2; asked > 2*passes {
+		t.Errorf("etcd was asked %d times in %d passes, want one question of each pass and one beside it", asked, passes)
+	}
+	w.clock.standAt(second.Add(time.Second))
+	page = w.await("the second request failed", func(p etcdpage.Saves) bool { return p.Asked["two"].Failed != nil })
+	if page.Newest == nil || page.Newest.Object != done || !page.Current.Equal(second) {
+		t.Errorf("the page is %s, want %s as the newest save, and nothing known since", text(page), done)
+	}
+}
+
 func TestASaveEndsWithTheCredentialsThatItBeganWith(t *testing.T) {
 	w, _ := beside(t, nil)
 	hold := make(chan struct{})
@@ -474,6 +518,7 @@ func TestToldToEndTheAgentLetsGoOfEtcdAtOnceAndLeavesNothing(t *testing.T) {
 	w, etcd := beside(t, nil)
 	etcd.database = random(40 << 20)
 	hold := make(chan struct{})
+	defer close(hold)
 	w.store.Next("UploadPart", storetest.Fault{Hold: hold, Bytes: 64 << 20})
 	w.start()
 	w.store.Await(t, "UploadPart", 1)
@@ -484,7 +529,6 @@ func TestToldToEndTheAgentLetsGoOfEtcdAtOnceAndLeavesNothing(t *testing.T) {
 	}
 	w.told()
 	etcd.letGo(t, time.Second)
-	close(hold)
 	w.stop()
 	w.mustHaveNothing()
 	lines := strings.Split(strings.TrimSpace(w.log.String()), "\n")
@@ -497,11 +541,11 @@ func TestAnUploadThatTheLastLookEndsIsNotLeft(t *testing.T) {
 	t.Parallel()
 	w, etcd := beside(t, nil)
 	etcd.database = random(40 << 20)
-	part, look := make(chan struct{}), make(chan struct{})
-	w.store.Next("UploadPart", storetest.Fault{Hold: part, Bytes: 64 << 20})
+	part, came, look := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	w.store.Next("UploadPart", storetest.Fault{Hold: part, Held: came, Bytes: 64 << 20})
 	w.store.Next("ListMultipartUploads", storetest.Fault{}, storetest.Fault{Hold: look})
 	w.start()
-	w.store.Await(t, "UploadPart", 1)
+	<-came
 	w.told()
 	w.store.Await(t, "ListMultipartUploads", 2)
 	close(part)

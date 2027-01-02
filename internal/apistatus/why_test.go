@@ -124,7 +124,7 @@ func TestWhyNamesInAFewWordsWhatStoppedARequestThatGotNoAnswer(t *testing.T) {
 		{"another CA's certificate", unanswered(t, secure.URL, trusting()), "its certificate does not verify: certificate signed by unknown authority"},
 		{"an expired certificate", unanswered(t, outdated.URL, trusting(ca.Cert)), "its certificate does not verify: certificate has expired or is not yet valid: current time is after " + expired.Format(time.RFC3339)},
 		{"a server that wants a certificate", get("remote error", "", errors.New("tls: certificate required")), "remote error: tls: certificate required"},
-		{"the step before it", fmt.Errorf("connect to Etcd dev-etcd: %w", refused), "connect to Etcd dev-etcd: connection refused"},
+		{"the step before it", fmt.Errorf("connect to StatefulSet dev-etcd: %w", refused), "connect to StatefulSet dev-etcd: connection refused"},
 		{"a deadline alone", fmt.Errorf("list the etcd's members: %w", context.DeadlineExceeded), "list the etcd's members: timed out"},
 		{"an error of Lodia's own", errors.New("the response is not JSON"), "the response is not JSON"},
 		{"two of them", fmt.Errorf("write: %w", errors.Join(fmt.Errorf("apply Secret a: %w", refused), fmt.Errorf("apply Secret b: %w", context.DeadlineExceeded))), "write: apply Secret a: connection refused; apply Secret b: timed out"},
@@ -148,7 +148,7 @@ func TestWhyIsAnAnswerInItsOwnWordsAndFailureTheStepBeforeItToo(t *testing.T) {
 		why, step string
 	}{
 		{"a quota", fmt.Errorf("apply Secret dev-ca: %w", quota), `secrets "dev-ca" is forbidden: exceeded quota: small`, "apply Secret dev-ca: "},
-		{"a webhook's words on two lines", fmt.Errorf("apply Etcd dev-etcd: %w", denialAs(http.StatusForbidden, "probe.lodia.io", "no\n\tEtcd here")), `admission webhook "probe.lodia.io" denied the request: no Etcd here`, "apply Etcd dev-etcd: "},
+		{"a webhook's words on two lines", fmt.Errorf("apply StatefulSet dev-etcd: %w", denialAs(http.StatusForbidden, "probe.lodia.io", "no\n\tStatefulSet here")), `admission webhook "probe.lodia.io" denied the request: no StatefulSet here`, "apply StatefulSet dev-etcd: "},
 		{"no wraps", quota, `secrets "dev-ca" is forbidden: exceeded quota: small`, ""},
 		{"one alone among those joined", errors.Join(nil, fmt.Errorf("apply Secret dev-ca: %w", quota)), `secrets "dev-ca" is forbidden: exceeded quota: small`, "apply Secret dev-ca: "},
 		{"no words", fmt.Errorf("read Lease a: %w", &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusBadGateway, Message: "\n\u200b\x1b"}}), "HTTP status 502", "read Lease a: "},

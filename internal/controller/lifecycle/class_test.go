@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func datastoreClass(t *testing.T, c client.Client, name string) *lodiav1alpha1.D
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: lodiav1alpha1.DatastoreClassSpec{
 			Storage:   lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi"), ReclaimPolicy: "Retain"},
-			Placement: &lodiav1alpha1.Placement{PriorityClassName: name},
+			Placement: &lodiav1alpha1.Placement{NodeSelector: map[string]lodiav1alpha1.LabelValue{"class": lodiav1alpha1.LabelValue(name)}},
 		},
 	}
 	if err := c.Create(t.Context(), class); err != nil {
@@ -49,7 +50,7 @@ func editClass(t *testing.T, c client.Client, name string) int64 {
 	if err := c.Get(t.Context(), client.ObjectKey{Name: name}, class); err != nil {
 		t.Fatal(err)
 	}
-	class.Spec.Placement = &lodiav1alpha1.Placement{PriorityClassName: fmt.Sprintf("edit-%d", class.Generation)}
+	class.Spec.Placement = &lodiav1alpha1.Placement{NodeSelector: map[string]lodiav1alpha1.LabelValue{"edit": lodiav1alpha1.LabelValue(strconv.FormatInt(class.Generation, 10))}}
 	if err := c.Update(t.Context(), class); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 	for class, cp := range tenants {
 		testenv.Eventually(t, func() error {
 			if got := classTarget(get(t, cp)); got != classAt(classes[class], 1) {
-				return fmt.Errorf("target.datastoreClass is %+v, want generation 1 of UID %s, what the Etcd runs", got, classes[class].UID)
+				return fmt.Errorf("target.datastoreClass is %+v, want generation 1 of UID %s, what the etcd runs", got, classes[class].UID)
 			}
 			return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonIdle)
 		})
@@ -151,7 +152,7 @@ func TestAClassEditReachesAnEtcdThatNeverRolledOutOnATokenAlone(t *testing.T) {
 			r := deciding(quiet, quiet, later, 5)
 			mustPass(t, r, cp)
 			if got := classTarget(getQuiet(t, cp)); got != classAt(class, 1) {
-				t.Fatalf("target.datastoreClass is %+v, want generation 1 of UID %s, what the Etcd was applied with", got, class.UID)
+				t.Fatalf("target.datastoreClass is %+v, want generation 1 of UID %s, what the etcd was applied with", got, class.UID)
 			}
 
 			generation := editClass(t, quiet, class.Name)
@@ -197,7 +198,7 @@ func TestAClassEditReachesAnEtcdCreatedAgainFromAnotherClass(t *testing.T) {
 			r := deciding(quiet, quiet, later, 5)
 			mustPass(t, r, cp)
 			if got := classTarget(getQuiet(t, cp)); got != classAt(predecessor, 1) {
-				t.Fatalf("target.datastoreClass is %+v, want generation 1 of UID %s, what the Etcd runs", got, predecessor.UID)
+				t.Fatalf("target.datastoreClass is %+v, want generation 1 of UID %s, what the etcd runs", got, predecessor.UID)
 			}
 
 			applyQuiet(t, cp, "test/class", runsClass(class))

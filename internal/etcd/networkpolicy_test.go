@@ -55,7 +55,7 @@ func TestThePolicyHoldsTheMembersWholeTraffic(t *testing.T) {
 		"none":  {nil, []networkingv1.NetworkPolicyEgressRule{members}},
 	} {
 		want.Egress = c.egress
-		network := egress.Network{DNSPorts: c.dnsPorts, BlockCIDRs: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}, APIServerEgress: anywhere, StoreEgress: anywhere, ManagementAPIPorts: []int32{443}}
+		network := egress.Network{DNSPorts: c.dnsPorts, BlockCIDRs: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}, APIServerEgress: anywhere, StoreEgress: anywhere}
 		if diff := cmp.Diff(want, etcd.NetworkPolicy(controlPlane(1), "lodia-system", network).Spec); diff != "" {
 			t.Errorf("with %s the policy of the members is another (-want +got):\n%s", name, diff)
 		}

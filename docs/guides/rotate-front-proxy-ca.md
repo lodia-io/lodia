@@ -27,7 +27,7 @@ spec:
 kubectl -n team-a wait credentialrotation/prod-eu-front-proxy-ca-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-It takes some ten minutes.
+It takes some fifteen minutes.
 Then [copy the CA keys](../operate/ca-keys.md) again.
 
 ## Extension API servers

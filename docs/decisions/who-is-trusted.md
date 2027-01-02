@@ -8,7 +8,7 @@ Decided 2026-11-12.
   No tenant has credentials for it, and nobody gives tenants Lodia's objects: a platform that offers self-service puts an API of its own in front.
 - **Whoever changes Lodia's own objects in the management cluster against its docs answers for what follows.**
   Lodia applies what it renders again, and what else other software or a person makes of them is no reason for code.
-  The exception is what cannot be undone: a deletion asks for a confirmation, and one in the bucket [checks its prefix](one-client-for-a-store.md) first.
+  The exception is what cannot be undone: a deletion asks for a confirmation.
 - **A tenant's administrator is untrusted inside the tenant.**
   Lodia reads what a tenant serves as if an adversary had written it: bounded in bytes, items and time.
 - **Deleting a `ControlPlane`, a `Backup` that a restore could use, or the CRD of either needs a confirmation:** the annotation `lodia.io/deletion-confirmed: "true"`.
@@ -19,8 +19,7 @@ Decided 2026-11-12.
 
 ## Why
 
-- A tenant namespace holds the tenant's CA keys and the credentials of its class's bucket, which read and delete the snapshots of every tenant on that class.
-  Whoever writes a `ControlPlane` reaches all of it.
+- A tenant namespace holds the tenant's CA keys, and whoever writes a `ControlPlane` reaches them.
 - `cluster-admin` inside a tenant is enough for an attack.
   It writes the Nodes and Leases that Health counts, and an `APIService` can put a server of its own [in the place of a built-in group](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/apiserver/aggregator.go#L355-L381).
 - There is no end to what somebody can do to an object, and code for it is never exercised.
@@ -31,7 +30,7 @@ Decided 2026-11-12.
 
 ## Rejected
 
-- **Tenants that write `ControlPlane`s in namespaces of their own:** they would reach the bucket's credentials and every field that acts outside their cluster.
+- **Tenants that write `ControlPlane`s in namespaces of their own:** they would reach every field that acts outside their cluster.
 - **A guard on namespaces:** a policy cannot tell which of them hold tenants, and Lodia has no webhook that could ([no-admission-webhooks](no-admission-webhooks.md)).
   A platform that can tell them guards them [itself](../guides/delete.md#delete-a-namespace).
 

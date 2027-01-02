@@ -23,6 +23,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap/zapcore"
+	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -218,7 +221,7 @@ func (c counted) Close() error {
 func TestNoConnectionOutlivesTheQuestionThatItWasMadeFor(t *testing.T) {
 	t.Parallel()
 	members, files := signedIn(t)
-	member := testetcd.StartEngine(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
+	member := testetcd.Start(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
 	helper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"pod":"pod-1","state":"Runs","understands":1}`))
 	}))
@@ -286,7 +289,7 @@ func TestNoDialOutlivesTheQuestionThatItWasMadeFor(t *testing.T) {
 func TestAMemberAnswersForItsClusterItsMembersAndItsAlarms(t *testing.T) {
 	t.Parallel()
 	members, files := signedIn(t)
-	member := testetcd.StartEngine(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
+	member := testetcd.Start(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
 	members.Dial = to(member.ClientURL)
 	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -313,7 +316,7 @@ func TestAMemberAnswersForItsClusterItsMembersAndItsAlarms(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := &etcd.Answer{
-			Cluster: etcdpage.ID(status.Header.GetClusterId()), Member: id, Leader: id, Version: strings.TrimPrefix(versions.EngineEtcdVersion, "v"),
+			Cluster: etcdpage.ID(status.Header.GetClusterId()), Member: id, Leader: id, Version: strings.TrimPrefix(versions.EtcdVersion, "v"),
 			Alarms: alarms, Members: []etcd.Listed{{ID: id, Name: "dev-etcd-0", PeerURLs: []string{member.PeerURL}}}, Revision: 1,
 		}
 		if diff := cmp.Diff(want, answer); diff != "" {
@@ -346,7 +349,7 @@ func TestWhatAnotherMemberAnswersAfterTheFirstIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	members, files := signedIn(t)
 	cluster := testetcd.StartCluster(t, 2, func(_ int, cfg *testetcd.Config) { cfg.TLS = files })
-	lone := testetcd.StartEngine(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
+	lone := testetcd.Start(t, testetcd.Config{Name: "dev-etcd-0", TLS: files})
 	set, pod := rendered(t, inputs(1)), podAt("10.244.0.1")
 	first := cluster.Members[0].ClientURL
 	members.Dial = to(first)
@@ -436,5 +439,101 @@ etcd_network_snapshot_send_inflights_total{To="a1"} 0
 				t.Errorf("the metrics fail with %v, want %q", answer.Unmeasured, c.failure)
 			}
 		})
+	}
+}
+
+func TestACallThatFindsNoConnectionSaysWhyAndNoLogOfTheClientDoes(t *testing.T) {
+	t.Parallel()
+	c, err := etcd.Connect(t.Context(), "http://127.0.0.1:1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if c.GetLogger().Core().Enabled(zapcore.ErrorLevel) {
+		t.Error("etcd's client writes lines of its own, want none")
+	}
+	for name, call := range map[string]func(context.Context) error{
+		"a read": func(ctx context.Context) error { _, err := c.Get(ctx, "/key"); return err },
+		"a transaction": func(ctx context.Context) error {
+			_, err := c.Txn(ctx).Then(clientv3.OpPut("/key", "")).Commit()
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if err := call(ctx); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "dial tcp 127.0.0.1:1: connect: connection refused") {
+				t.Errorf("a call to an address where nothing listens returned %v, want its deadline and the refused connection", err)
+			}
+		})
+	}
+}
+
+type busyMember struct {
+	etcdserverpb.UnimplementedMaintenanceServer
+	asked, over chan struct{}
+}
+
+func (m *busyMember) Defragment(context.Context, *etcdserverpb.DefragmentRequest) (*etcdserverpb.DefragmentResponse, error) {
+	close(m.asked)
+	<-m.over
+	return &etcdserverpb.DefragmentResponse{}, nil
+}
+
+func TestAMemberThatFallsSilentInTheMiddleOfACallIsGivenUp(t *testing.T) {
+	t.Parallel()
+	listen := func() net.Listener {
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		return l
+	}
+	behind, front := listen(), listen()
+	member := &busyMember{asked: make(chan struct{}), over: make(chan struct{})}
+	server := grpc.NewServer()
+	etcdserverpb.RegisterMaintenanceServer(server, member)
+	go func() { _ = server.Serve(behind) }()
+	t.Cleanup(func() { close(member.over); server.Stop() })
+	go func() {
+		here, err := front.Accept()
+		if err != nil {
+			return
+		}
+		there, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", behind.Addr().String())
+		if err != nil {
+			return
+		}
+		t.Cleanup(func() { _, _ = here.Close(), there.Close() })
+		until := func(to, from net.Conn) {
+			buffer := make([]byte, 4<<10)
+			for {
+				n, err := from.Read(buffer)
+				select {
+				case <-member.asked:
+					return
+				default:
+				}
+				if _, failed := to.Write(buffer[:n]); err != nil || failed != nil {
+					return
+				}
+			}
+		}
+		go until(here, there)
+		until(there, here)
+	}()
+	endpoint := "http://" + front.Addr().String()
+	c, err := etcd.Connect(t.Context(), endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_, err = c.Defragment(ctx, endpoint)
+	if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "keepalive ping failed") {
+		t.Errorf("a call to a member that fell silent returned %v, want its unanswered pings within a minute", err)
 	}
 }

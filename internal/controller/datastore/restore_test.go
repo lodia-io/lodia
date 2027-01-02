@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -118,8 +118,8 @@ func readyAs(status metav1.ConditionStatus, reason, message string) func(*lodiav
 
 func (r *restore) noEtcd(t *testing.T) {
 	t.Helper()
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: r.ns, Name: restoredCP + "-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
-		t.Errorf("want no Etcd, got %v", err)
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: r.ns, Name: restoredCP + "-etcd"}, &appsv1.StatefulSet{}); !apierrors.IsNotFound(err) {
+		t.Errorf("want no StatefulSet, got %v", err)
 	}
 }
 
@@ -266,8 +266,8 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	noEtcd := func(t *testing.T, ns string) {
 		t.Helper()
 		consistently(t, func() error {
-			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "old-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
-				return fmt.Errorf("want no Etcd, got %w", err)
+			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "old-etcd"}, &appsv1.StatefulSet{}); !apierrors.IsNotFound(err) {
+				return fmt.Errorf("want no StatefulSet, got %w", err)
 			}
 			return nil
 		})
@@ -296,7 +296,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		ns, issued := copied(t, 2*time.Minute)
 		predates(t, ns, issued)
 		rewrite(t, ns, map[string][]byte{lodiav1alpha1.TLSCertKey: []byte("unreadable"), lodiav1alpha1.TLSPrivateKeyKey: []byte("unreadable")})
-		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "the first Etcd waits for the cluster CA: CertificatesReady says what is missing")
+		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "the first StatefulSet waits for the cluster CA: CertificatesReady says what is missing")
 		noEtcd(t, ns)
 		takeSecret(t, ns, "old-cakey-cluster")
 		waitEtcd(t, ns, old, nil)
@@ -309,7 +309,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		ns, issued := copied(t, 2*time.Minute)
 		predates(t, ns, issued)
 		setPaused(t, ns, old, true)
-		create(t, classed(claim(ns, "old-etcd-old-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(getControlPlane(t, ns, old).UID)}), ns))
+		create(t, ownClaim(getControlPlane(t, ns, old), 0, ns))
 		setPaused(t, ns, old, false)
 		waitEtcd(t, ns, old, nil)
 	})

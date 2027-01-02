@@ -11,15 +11,13 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// EtcdMembers is what the engine of a tenant's etcd says of its members, for whoever writes their certificates
-// (docs/decisions/etcd-druid-behind-a-seam.md).
+// EtcdMembers is what the builder's part for etcd says of a tenant's members to the one that writes their certificates
+// (docs/decisions/etcds-certificates-are-generations.md).
 // It is zero where the tenant has no etcd.
 type EtcdMembers struct {
-	// Generation is the one of the certificates that the etcd names, and Ready says that every member runs it and is ready.
+	// Generation is the one of the certificates that the StatefulSet names, and Ready says that every member runs it and is ready.
 	Generation int
 	Ready      bool
-	// Stranded says that a member which stops now may not start again.
-	Stranded bool
 }
 
 // Run says whether every member runs the generation, so that none runs an older one.
@@ -29,7 +27,7 @@ func (m EtcdMembers) Run(generation int) bool {
 
 // MayRoll says whether the generation after this one, whose certificates end then, may come now.
 func (m EtcdMembers) MayRoll(generation int, ends, now time.Time) bool {
-	return m.Run(generation) && !m.Stranded || !now.Before(ends)
+	return m.Run(generation) || !now.Before(ends)
 }
 
 // BucketFails says that no snapshot of the tenant's etcd reaches its bucket.

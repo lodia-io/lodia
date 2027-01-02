@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package testetcd starts the etcd that runs in production, and the one of Lodia's own engine, for test files alone.
+// Package testetcd starts the etcd that runs in production, for test files alone.
 package testetcd
 
 import (
@@ -33,13 +33,10 @@ import (
 	"go.lodia.io/lodia/internal/versions"
 )
 
-const (
-	BinaryEnv       = "LODIA_ETCD_BINARY"
-	EngineBinaryEnv = "LODIA_ENGINE_ETCD_BINARY"
-)
+const BinaryEnv = "LODIA_ETCD_BINARY"
 
 // readyLine shows that this process holds its client port, which an answer at the port does not
-// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/serve.go#L119-L124).
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/embed/serve.go#L133-L139).
 const readyLine = "ready to serve client requests"
 
 const (
@@ -60,6 +57,8 @@ type Config struct {
 	Name, PeerURL, Token string
 	// With TLS the member refuses a client without a certificate of its CA.
 	TLS *TLS
+	// With GRPCAlone the client port serves no HTTP, which gets another port.
+	GRPCAlone bool
 }
 
 // TLS names the files of a CA and of one certificate of it, which the member serves with and a client signs in with.
@@ -76,7 +75,6 @@ type Cluster struct {
 	token   string
 	sockets atomic.Int32
 	port    func() (string, error)
-	env     string
 	wanted  string
 }
 
@@ -111,23 +109,14 @@ func Start(t testing.TB, cfg Config) *Member {
 	return StartCluster(t, 1, func(_ int, c *Config) { *c = cfg }).Members[0]
 }
 
-// StartEngine starts the etcd of versions.EngineEtcdVersion.
-func StartEngine(t testing.TB, cfg Config) *Member {
+// Binary is the path of etcd, for a test that lets lodia-etcd start it.
+func Binary(t testing.TB) string {
 	t.Helper()
-	return StartEngineCluster(t, 1, func(_ int, c *Config) { *c = cfg }).Members[0]
-}
-
-func StartEngineCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Cluster {
-	t.Helper()
-	c := newCluster(t)
-	c.env, c.wanted = EngineBinaryEnv, versions.EngineEtcdVersion
-	return c.start(n, configure)
-}
-
-// EngineBinary is the path of the etcd of versions.EngineEtcdVersion, for a test that lets lodia-etcd start it.
-func EngineBinary(t testing.TB) string {
-	t.Helper()
-	return binary(t, EngineBinaryEnv, versions.EngineEtcdVersion)
+	binary := os.Getenv(BinaryEnv)
+	if binary == "" {
+		t.Fatalf("%s is not set: make test fetches etcd %s and sets it, and `export %s=\"$(go run ./test/etcdbinary work/etcd)\"` does the same by hand", BinaryEnv, versions.EtcdVersion, BinaryEnv)
+	}
+	return binary
 }
 
 func NewTLS(t testing.TB) *TLS {
@@ -177,11 +166,7 @@ func (c *TLS) Client() (*tls.Config, error) {
 
 func StartCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Cluster {
 	t.Helper()
-	return newCluster(t).start(n, configure)
-}
-
-func (c *Cluster) start(n int, configure func(i int, cfg *Config)) *Cluster {
-	c.t.Helper()
+	c := newCluster(t)
 	for i := range n {
 		var cfg Config
 		if configure != nil {
@@ -197,8 +182,8 @@ func (c *Cluster) start(n int, configure func(i int, cfg *Config)) *Cluster {
 func (c *Cluster) Prepare(name string, cfg Config) *Member {
 	c.t.Helper()
 	// This is the name of a file in the members' directory, which no other process can take.
-	// An advertised URL has to be host:port, also that of a socket
-	// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/config.go#L694-L701).
+	// It has a port, since the HTTP client of another member adds one where there is none
+	// (https://github.com/golang/go/blob/go1.27.5/src/net/http/transport.go#L3223-L3230).
 	socket := "unix://127.0.0.1:" + strconv.Itoa(int(c.sockets.Add(1)))
 	m := &Member{
 		Name:       cmp.Or(cfg.Name, name),
@@ -248,13 +233,15 @@ func (m *Member) Signal(signal os.Signal) {
 
 // Restart starts the member on the data that it has, so that a Token in cfg changes nothing.
 func (m *Member) Restart(cfg Config) {
-	m.cluster.t.Helper()
-	m.relaunch(cfg, true)
-}
-
-func (m *Member) StartEmpty(cfg Config) {
-	m.cluster.t.Helper()
-	m.relaunch(cfg, false)
+	c := m.cluster
+	c.t.Helper()
+	m.Stop()
+	m.mu.Lock()
+	m.cfg, m.keep = cfg, true
+	m.Name, m.PeerURL = cmp.Or(cfg.Name, m.Name), cmp.Or(cfg.PeerURL, m.listenPeer)
+	m.attempts = 0
+	m.mu.Unlock()
+	c.boot([]*Member{m}, "new", c.initialCluster([]*Member{m}))
 }
 
 // Restore leaves the member stopped, and Restart starts it on the restored data.
@@ -267,23 +254,12 @@ func (m *Member) Restore(snapshot string, cfg Config) {
 	}
 	peer := cmp.Or(cfg.PeerURL, m.listenPeer)
 	name := cmp.Or(cfg.Name, m.Name)
-	cmd := exec.CommandContext(c.t.Context(), filepath.Join(filepath.Dir(c.binary()), "etcdutl"), "snapshot", "restore", snapshot, //nolint:gosec // G204: etcdutl beside the binary BinaryEnv names
+	cmd := exec.CommandContext(c.t.Context(), filepath.Join(filepath.Dir(Binary(c.t)), "etcdutl"), "snapshot", "restore", snapshot, //nolint:gosec // G204: etcdutl beside the binary BinaryEnv names
 		"--name", name, "--initial-cluster", name+"="+peer, "--initial-cluster-token", cmp.Or(cfg.Token, c.token),
 		"--initial-advertise-peer-urls", peer, "--data-dir", m.data)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		c.t.Fatalf("etcdutl snapshot restore %s: %v\n%s", snapshot, err, out)
 	}
-}
-
-func (m *Member) relaunch(cfg Config, keep bool) {
-	c := m.cluster
-	m.Stop()
-	m.mu.Lock()
-	m.cfg, m.keep = cfg, keep
-	m.Name, m.PeerURL = cmp.Or(cfg.Name, m.Name), cmp.Or(cfg.PeerURL, m.listenPeer)
-	m.attempts = 0
-	m.mu.Unlock()
-	c.boot([]*Member{m}, "new", c.initialCluster([]*Member{m}))
 }
 
 func newCluster(t testing.TB) *Cluster {
@@ -292,7 +268,7 @@ func newCluster(t testing.TB) *Cluster {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &Cluster{t: t, dir: dir, token: strings.ReplaceAll(t.Name(), "/", "-"), port: freePort, env: BinaryEnv, wanted: versions.EtcdVersion}
+	c := &Cluster{t: t, dir: dir, token: strings.ReplaceAll(t.Name(), "/", "-"), port: freePort, wanted: versions.EtcdVersion}
 	t.Cleanup(func() { c.cleanup() })
 	return c
 }
@@ -326,23 +302,9 @@ func (c *Cluster) initialCluster(members []*Member) string {
 	return strings.Join(pairs, ",")
 }
 
-func (c *Cluster) binary() string {
-	c.t.Helper()
-	return binary(c.t, c.env, c.wanted)
-}
-
-func binary(t testing.TB, env, version string) string {
-	t.Helper()
-	binary := os.Getenv(env)
-	if binary == "" {
-		t.Fatalf("%s is not set: make test fetches etcd %s and sets it, and `export %s=\"$(go run ./test/etcdbinary work/etcd %s)\"` does the same by hand", env, version, env, version)
-	}
-	return binary
-}
-
 func (c *Cluster) boot(members []*Member, state, initial string) {
 	c.t.Helper()
-	binary := c.binary()
+	binary := Binary(c.t)
 	for _, m := range members {
 		m.launch(binary, state, initial)
 	}
@@ -425,11 +387,14 @@ func (m *Member) launch(binary, state, initial string) {
 	if m.cfg.NoStrictReconfigCheck {
 		args = append(args, "--strict-reconfig-check=false")
 	}
+	if m.cfg.GRPCAlone {
+		args = append(args, "--listen-client-http-urls", strings.TrimSuffix(m.ClientURL, port)+"0")
+	}
 	if m.cfg.TLS != nil {
 		args = append(args, "--client-cert-auth", "--trusted-ca-file", m.cfg.TLS.CACert, "--cert-file", m.cfg.TLS.Cert, "--key-file", m.cfg.TLS.Key)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // G204: the binary is the one that the cluster's env names
+	cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // G204: the binary is the one that BinaryEnv names
 	cmd.Dir = c.dir
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = stopWithin
@@ -521,7 +486,7 @@ func (m *Member) version() error {
 		return errNotReady
 	}
 	if want := strings.TrimPrefix(m.cluster.wanted, "v"); status.Version != want {
-		return fmt.Errorf("%s is etcd %s, want %s", os.Getenv(m.cluster.env), status.Version, want)
+		return fmt.Errorf("%s is etcd %s, want %s", os.Getenv(BinaryEnv), status.Version, want)
 	}
 	return nil
 }

@@ -35,7 +35,7 @@ func (rec record) lentStep(told set, w *wish, f lentFacts, now time.Time, issue 
 		return begun, err
 	}
 	rec.grace = shorter(rec.grace, new(f.lives))
-	if !rec.since.IsZero() && !now.Before(rec.graceEnd()) && told.has(rec.own.Cert) && rec.signs(told, f.taken, now) {
+	if !rec.since.IsZero() && !now.Before(rec.graceEnd()) && rec.signs(told, f.taken, now) {
 		rec.authority = rec.drop()
 	}
 	return rec, nil

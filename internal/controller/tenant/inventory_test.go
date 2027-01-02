@@ -17,6 +17,7 @@ import (
 )
 
 func TestAnObjectAtAnotherVersionIsNotStale(t *testing.T) {
+	t.Parallel()
 	previous := []entry{
 		{Group: "apps", Version: "v1beta2", Kind: "DaemonSet", Namespace: "kube-system", Name: "kube-proxy"},
 		{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "gone"},
@@ -31,6 +32,7 @@ func TestAnObjectAtAnotherVersionIsNotStale(t *testing.T) {
 }
 
 func TestAnotherOwnersObjectIsNamedWithItsFieldManagers(t *testing.T) {
+	t.Parallel()
 	var managers managers
 	for _, name := range []string{"kubectl", "helm", "kubectl", "my\ntool"} {
 		managers.add(name)
@@ -44,6 +46,7 @@ func TestAnotherOwnersObjectIsNamedWithItsFieldManagers(t *testing.T) {
 }
 
 func TestAnEntryThatTheTenantWroteIsNamedOnOneLine(t *testing.T) {
+	t.Parallel()
 	for want, e := range map[string]entry{
 		"ConfigMap kube-system/a b": {Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "a\nb"},
 		"ClusterRole a b":           {Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole", Name: "a\nb"},
@@ -55,6 +58,7 @@ func TestAnEntryThatTheTenantWroteIsNamedOnOneLine(t *testing.T) {
 }
 
 func TestAManagerNameBeyondItsBoundIsKeptAndSearchedCut(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("m", 300)
 	var managers managers
 	for _, name := range []string{"helm", long, long, long + "x", "helm"} {
@@ -69,6 +73,7 @@ func TestAManagerNameBeyondItsBoundIsKeptAndSearchedCut(t *testing.T) {
 }
 
 func TestThePrunesGoOnPastARefusedOne(t *testing.T) {
+	t.Parallel()
 	refused, pruned := entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "a-left-the-render"}, entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "b-left-the-render"}
 	listed, err := json.Marshal([]entry{refused, pruned, configMap})
 	if err != nil {

@@ -13,7 +13,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -63,7 +62,6 @@ const (
 	tokenLoop      = apiLoop + "-token"
 	webStarted     = "Started HTTP server on port 8080"
 	rejoinGrace    = 2 * time.Hour
-	etcdClientPort = 2379
 )
 
 type streamEnd struct {
@@ -278,7 +276,7 @@ func TestCARotations(t *testing.T) {
 			holdsTheBundleAlone(ctx, t, k8s, key, person)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the ServiceAccount key is Preparing, and goes on beside the next three", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the ServiceAccount key is Preparing, and goes on beside the next two", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			ofOldKey = loopToken(ctx, t, person)
 			serviceAccountKey = createRotation(ctx, t, k8s, key, "serviceaccount-key", lodiav1alpha1.CredentialRotationSpec{Credential: lodiav1alpha1.RotationCredentialServiceAccountKey})
 			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonPreparing, time.Minute)
@@ -347,6 +345,66 @@ func TestCARotations(t *testing.T) {
 					t.Errorf("a kubeconfig from %s the rotation refuses the API server's certificate: %v", name, err)
 				}
 			}
+			return ctx
+		}).
+		Assess("within ten minutes of a restart of the kubelets, which the guide asks for, a running pod goes on with a token of the new ServiceAccount key", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			before = readLoops(ctx, t, "the loop's counts are read before the kubelets are restarted", loops)
+			ofNewKey := loopToken(ctx, t, person)
+			held := func() string {
+				t.Helper()
+				token, err := dockerStdout(ctx, "exec", nodes[1], "sh", "-c", "cat /var/lib/kubelet/pods/"+string(loops[0].pod.UID)+"/volumes/kubernetes.io~projected/*/token")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return token
+			}
+			if signingKey(held()) != signingKey(ofOldKey) {
+				t.Fatal("the loop's pod has no token of the old ServiceAccount key any more, so a restart of its kubelet would prove nothing")
+			}
+			for _, node := range nodes {
+				if _, err := docker(ctx, "exec", node, "systemctl", "restart", "kubelet"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			until(ctx, t, 9*time.Minute, "the loop's pod has a token of the new ServiceAccount key", func(context.Context) error {
+				if signingKey(held()) != signingKey(ofNewKey) {
+					return errors.New("its token is still of the old one")
+				}
+				return nil
+			})
+			t.Log("a program built on client-go reads its token's file again within a minute")
+			time.Sleep(time.Minute)
+			return ctx
+		}).
+		Assess("beside a lost key of etcd's CA, the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: through it and the restart of the kubelets the pod lost no request, the tunnel carries logs, a token of the old key is refused, a watch of every Secret that it opened has ended, and one of the new key is answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			ofNewKey := loopToken(ctx, t, person)
+			stolen := watchUntilItEnds(ctx, t, readsEverySecret(ctx, t, person, ofOldKey))
+			lost = losesASecret(ctx, t, k8s, key, "cakey-etcd")
+			patch := client.MergeFrom(serviceAccountKey.DeepCopy())
+			serviceAccountKey.Spec.GracePeriodSeconds = new(int64)
+			if err := k8s.Patch(ctx, serviceAccountKey, patch); err != nil {
+				t.Fatal(err)
+			}
+			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
+			ended := time.Now()
+			select {
+			case e := <-stolen:
+				t.Logf("the watch opened with a token of the old ServiceAccount key ended at %s", e.at.Format(time.RFC3339Nano))
+			case <-time.After(time.Minute):
+				t.Error("the watch opened with a token of the old ServiceAccount key still runs a minute after the rotation")
+			}
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionFalse)
+			create(ctx, t, k8s, lost)
+			certificatesRead(ctx, t, k8s, key, metav1.ConditionTrue)
+			if err := signsIn(ctx, person, ofOldKey); !apierrors.IsUnauthorized(err) {
+				t.Errorf("after the grace a token of the old ServiceAccount key is answered %v, want 401 Unauthorized", err)
+			}
+			if err := signsIn(ctx, person, ofNewKey); err != nil {
+				t.Errorf("a token of the new ServiceAccount key is answered %v", err)
+			}
+			after, logs := readLoopsPast(ctx, t, ended, loops)
+			checkLoops(t, loops, before, after, logs)
+			logsComeThroughTheTunnel(ctx, t, person, web)
 			return ctx
 		}).
 		Assess("before a rotation of etcd's CA and one of the front proxy's, etcd takes the API servers' certificate, and an API server takes a user's name from who shows that of the front proxy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -425,7 +483,7 @@ func TestCARotations(t *testing.T) {
 			stayedReady(ctx, t, person, nodes[1:], rejoined)
 			return ctx
 		}).
-		Assess("a CredentialRotation of the kubelet signer with no grace has the certificates of both nodes refused within five minutes, while their holder goes on asking for new ones, and goes on beside the next one", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a CredentialRotation of the kubelet signer with no grace has the certificates of both nodes refused within five minutes, while their holder goes on asking for new ones", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			joinAgain(ctx, t, k8s, key, person, nodes[0])
 			kubelets = nil
 			for _, node := range nodes {
@@ -445,33 +503,6 @@ func TestCARotations(t *testing.T) {
 					}
 					return nil
 				})
-			}
-			return ctx
-		}).
-		Assess("beside a lost key of etcd's CA, the rotation of the ServiceAccount key is Completed once gracePeriodSeconds is 0: a token of the old key is refused, a watch of every Secret that it opened has ended, and one of the new key is answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			ofNewKey := loopToken(ctx, t, person)
-			stolen := watchUntilItEnds(ctx, t, readsEverySecret(ctx, t, person, ofOldKey))
-			lost = losesASecret(ctx, t, k8s, key, "cakey-etcd")
-			patch := client.MergeFrom(serviceAccountKey.DeepCopy())
-			serviceAccountKey.Spec.GracePeriodSeconds = new(int64)
-			if err := k8s.Patch(ctx, serviceAccountKey, patch); err != nil {
-				t.Fatal(err)
-			}
-			rotationReads(ctx, t, k8s, serviceAccountKey, lodiav1alpha1.ReasonCompleted, 15*time.Minute)
-			select {
-			case e := <-stolen:
-				t.Logf("the watch opened with a token of the old ServiceAccount key ended at %s", e.at.Format(time.RFC3339Nano))
-			case <-time.After(time.Minute):
-				t.Error("the watch opened with a token of the old ServiceAccount key still runs a minute after the rotation")
-			}
-			certificatesRead(ctx, t, k8s, key, metav1.ConditionFalse)
-			create(ctx, t, k8s, lost)
-			certificatesRead(ctx, t, k8s, key, metav1.ConditionTrue)
-			if err := signsIn(ctx, person, ofOldKey); !apierrors.IsUnauthorized(err) {
-				t.Errorf("after the grace a token of the old ServiceAccount key is answered %v, want 401 Unauthorized", err)
-			}
-			if err := signsIn(ctx, person, ofNewKey); err != nil {
-				t.Errorf("a token of the new ServiceAccount key is answered %v", err)
 			}
 			return ctx
 		}).
@@ -546,42 +577,26 @@ func encryptsWith(ctx context.Context, t *testing.T, k8s client.Client, key clie
 
 func etcdTakes(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, pair *corev1.Secret) error {
 	t.Helper()
-	member, bundle := &corev1.Pod{}, &corev1.Secret{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name) + "-0"}, member); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.EtcdCASecret.Name(key.Name)}, bundle); err != nil {
-		t.Fatal(err)
-	}
-	roots, err := certutil.NewPoolFromBytes(bundle.Data[lodiav1alpha1.CACertKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	shown, err := tls.X509KeyPair(pair.Data[lodiav1alpha1.TLSCertKey], pair.Data[lodiav1alpha1.TLSPrivateKeyKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	local, stop := forward(t, cfg.Client().RESTConfig(), member, etcdClientPort)
-	defer stop()
+	c, hangUp := dialEtcd(ctx, t, cfg, showing{k8s, key.Name, pair}, key)
+	defer hangUp()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+local+"/version", http.NoBody)
-	if err != nil {
-		t.Fatal(err)
+	_, err := c.Status(ctx, c.Endpoints()[0])
+	return err
+}
+
+type showing struct {
+	client.Client
+	cp   string
+	pair *corev1.Secret
+}
+
+func (s showing) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	secret, ok := obj.(*corev1.Secret)
+	if generation, ofEtcd := contract.ParseEtcdCertificateSecretName(s.cp, key.Name); !ok || !ofEtcd || key.Name != contract.EtcdCertificateSecretName(s.cp, contract.EtcdClientRole, generation) {
+		return s.Client.Get(ctx, key, obj, opts...)
 	}
-	direct := &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: roots, MinVersion: tls.VersionTLS12,
-		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &shown, nil },
-	}}
-	defer direct.CloseIdleConnections()
-	answer, err := direct.RoundTrip(request)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = answer.Body.Close() }()
-	if answer.StatusCode != http.StatusOK {
-		return fmt.Errorf("etcd answers %s", answer.Status)
-	}
+	s.pair.DeepCopyInto(secret)
 	return nil
 }
 
@@ -672,6 +687,11 @@ func loopToken(ctx context.Context, t *testing.T, access *tenantAccess) string {
 		t.Fatal(err)
 	}
 	return request.Status.Token
+}
+
+func signingKey(token string) string {
+	header, _, _ := strings.Cut(token, ".")
+	return header
 }
 
 func signsIn(ctx context.Context, access *tenantAccess, token string) error {

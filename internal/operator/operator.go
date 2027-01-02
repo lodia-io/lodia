@@ -7,10 +7,11 @@ package operator
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -46,7 +47,8 @@ import (
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/envoygateway"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcd/members"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/objectwrite"
@@ -59,7 +61,6 @@ func Scheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(lodiav1alpha1.AddToScheme(scheme))
-	utilruntime.Must(etcddruid.AddToScheme(scheme))
 	utilruntime.Must(gatewayv1.Install(scheme))
 	utilruntime.Must(envoygateway.AddToScheme(scheme))
 	return scheme
@@ -114,11 +115,10 @@ func Kinds(served Served) ([]consistency.Kind, error) {
 	if err != nil {
 		return nil, err
 	}
-	rehearsals, err := labels.NewRequirement(lodiav1alpha1.ComponentLabel, selection.Equals, []string{lodiav1alpha1.RehearsalComponent})
+	pods, err := labels.NewRequirement(lodiav1alpha1.ComponentLabel, selection.In, []string{lodiav1alpha1.RehearsalComponent, lodiav1alpha1.EtcdComponent})
 	if err != nil {
 		return nil, err
 	}
-	druid := &etcddruid.Engine{}
 	kinds := []consistency.Kind{
 		{Object: &lodiav1alpha1.ControlPlane{}, Selector: labels.Everything()},
 		{Object: &lodiav1alpha1.Backup{}, Selector: labels.Everything()},
@@ -129,10 +129,10 @@ func Kinds(served Served) ([]consistency.Kind, error) {
 		{Object: metadataOf(corev1.SchemeGroupVersion.WithKind("Secret")), Selector: labelled},
 		{Object: &networkingv1.NetworkPolicy{}, Selector: labelled},
 		{Object: &policyv1.PodDisruptionBudget{}, Selector: labelled},
-		{Object: druid.StoreObject(), Selector: labelled},
-		{Object: druid.RolloutObject(), Selector: etcddruid.Labelled()},
-		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
-		{Object: &corev1.Pod{}, Selector: labelled.Add(*rehearsals)},
+		{Object: &appsv1.StatefulSet{}, Selector: labelled},
+		{Object: &corev1.PersistentVolumeClaim{}, Selector: labelled},
+		// The pods of rehearsals and of etcd alone. A cached list of a control plane's other Pods is empty, without an error.
+		{Object: &corev1.Pod{}, Selector: labelled.Add(*pods)},
 	}
 	if served.GatewayAPI {
 		kinds = append(kinds, consistency.Kind{Object: &gatewayv1.TLSRoute{}, Selector: labels.Everything()})
@@ -218,9 +218,10 @@ func transform(obj any) (any, error) {
 		if o.GetAPIVersion() == "v1" && o.GetKind() == "Secret" {
 			unstructured.RemoveNestedField(o.Object, "data")
 		}
-	// Nothing reads more of the spec of etcd's.
-	case *appsv1.StatefulSet:
-		o.Spec = appsv1.StatefulSetSpec{Replicas: o.Spec.Replicas}
+	case *corev1.Pod:
+		if o.Labels[lodiav1alpha1.ComponentLabel] == lodiav1alpha1.EtcdComponent {
+			keepMember(o)
+		}
 	}
 	if o, err := meta.Accessor(obj); err == nil {
 		objectwrite.KeepDigests(o)
@@ -228,18 +229,36 @@ func transform(obj any) (any, error) {
 	return obj, nil
 }
 
+// keepMember leaves of a pod of etcd what the members' controller reads.
+func keepMember(pod *corev1.Pod) {
+	maps.DeleteFunc(pod.Annotations, func(key, _ string) bool { return key != lodiav1alpha1.EtcdStartAnnotation })
+	containers := slices.DeleteFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name != etcd.ContainerName })
+	for i, c := range containers {
+		containers[i] = corev1.Container{Name: c.Name, Command: c.Command}
+	}
+	pod.Spec = corev1.PodSpec{
+		NodeName: pod.Spec.NodeName, Containers: containers,
+		Volumes: slices.DeleteFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Secret == nil }),
+	}
+	statuses := slices.DeleteFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name != etcd.ContainerName })
+	for i, c := range statuses {
+		statuses[i] = corev1.ContainerStatus{Name: c.Name, Ready: c.Ready, State: c.State, LastTerminationState: c.LastTerminationState}
+	}
+	pod.Status = corev1.PodStatus{
+		PodIP: pod.Status.PodIP, ContainerStatuses: statuses,
+		Conditions: slices.DeleteFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type != corev1.PodReady }),
+	}
+}
+
 type Inputs struct {
-	Config              Config
-	Version             string
-	OperatorImage       string
-	SignerImage         string
-	ExecImage           string
-	EtcdHelperImage     string
-	EtcdDruidVersion    string
-	EtcdDruidNamespace  string
-	EtcdDruidDeployment string
-	OperatorNamespace   string
-	Served              Served
+	Config            Config
+	Version           string
+	OperatorImage     string
+	SignerImage       string
+	ExecImage         string
+	EtcdHelperImage   string
+	OperatorNamespace string
+	Served            Served
 	// Dial is for tests: nothing outside a cluster resolves a tenant's names.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -250,7 +269,6 @@ type Sources struct {
 	Health *health.Reconciler
 	Nodes  *health.NodesReconciler
 	Etcd   *datastore.SampleReconciler
-	Druid  *etcddruid.Engine
 }
 
 type controllers struct {
@@ -258,6 +276,7 @@ type controllers struct {
 	credentials     *pki.ComponentCredentialReconciler
 	backup          *datastore.BackupReconciler
 	backupRehearsal *datastore.BackupRehearsalReconciler
+	members         *members.Reconciler
 	sampler         *datastore.SampleReconciler
 	space           *datastore.SpaceReconciler
 	encryption      *datastore.EncryptionReconciler
@@ -268,8 +287,6 @@ type controllers struct {
 	rehearsal       *workloads.RehearsalReconciler
 	sources         *Sources
 }
-
-const druidPoll = 15 * time.Second
 
 const signerPropagation = 5 * time.Minute
 
@@ -283,18 +300,15 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		return nil, err
 	}
 	secrets := secretcache.New(mgr.GetCache(), mgr.GetAPIReader())
-	druid := &etcddruid.Engine{Namespace: in.EtcdDruidNamespace, Deployment: in.EtcdDruidDeployment, Version: in.EtcdDruidVersion, Poll: druidPoll, DialContext: in.Dial}
-	dialEtcd := func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
-		return druid.Dial(ctx, secrets, etcd)
-	}
-	latches := datastore.NewLatches()
+	etcds := &etcd.Client{Secrets: secrets, Dial: in.Dial}
 	c := &controllers{
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second, SignerPropagation: signerPropagation},
 		credentials: &pki.ComponentCredentialReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
-		backup:      &datastore.BackupReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader(), Druid: druid},
-		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
-		space:       &datastore.SpaceReconciler{Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
-		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial},
+		backup:      &datastore.BackupReconciler{Client: discreet{mgr.GetClient()}, Reader: mgr.GetAPIReader()},
+		members:     &members.Reconciler{Etcd: etcds, Clock: clock.RealClock{}},
+		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), EtcdClient: etcds.Connect, Clock: clock.RealClock{}},
+		space:       &datastore.SpaceReconciler{EtcdClient: etcds.Connect, Clock: clock.RealClock{}},
+		encryption:  &datastore.EncryptionReconciler{Secrets: secrets, EtcdClient: etcds.Connect, Clock: clock.RealClock{}, Timeout: healthTimeout, Dial: in.Dial},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
 			PKI: &pki.Part{
@@ -305,8 +319,8 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 				Clock:             clock.RealClock{},
 			},
 			Datastore: &datastore.Part{
-				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
-				Clock: clock.RealClock{}, Latches: latches,
+				HelperImage: in.EtcdHelperImage, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
+				Clock: clock.RealClock{},
 			},
 			Parts: &workloads.Parts{
 				SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
@@ -317,9 +331,9 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: time.Minute, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(secrets, in.Config.Health),
 		nodes:     newNodes(secrets, in.Config.Health),
-		rehearsal: newRehearsal(secrets, druid, in),
+		rehearsal: newRehearsal(secrets, in),
 	}
-	c.backupRehearsal = &datastore.BackupRehearsalReconciler{Druid: druid}
+	c.backupRehearsal = &datastore.BackupRehearsalReconciler{}
 	c.backupRehearsal.Record, c.backupRehearsal.Client, _ = recorded()
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
 	for _, each := range []struct {
@@ -332,13 +346,14 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		{&c.health.Record, &c.health.Client, &c.health.Reader},
 		{&c.nodes.Record, &c.nodes.Client, &c.nodes.Reader},
 		{&c.rehearsal.Record, &c.rehearsal.Client, &c.rehearsal.Reader},
+		{&c.members.Record, &c.members.Client, &c.members.Reader},
 		{&c.encryption.Record, &c.encryption.Client, &c.encryption.Reader},
 		{&c.space.Record, &c.space.Client, &c.space.Reader},
 	} {
 		*each.record, *each.client, *each.reader = recorded()
 	}
 	c.sampler.Record, _, _ = recorded()
-	c.sources = &Sources{Cache: seen, Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: druid}
+	c.sources = &Sources{Cache: seen, Health: c.health, Nodes: c.nodes, Etcd: c.sampler}
 	return c, nil
 }
 
@@ -351,8 +366,8 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	if err != nil {
 		return nil, err
 	}
-	if d := in.Config.Discovery; d.URL != "" && (d.Namespace == in.OperatorNamespace || d.Namespace == in.EtcdDruidNamespace) {
-		return nil, fmt.Errorf("discovery.namespace %s is the operator's or etcd-druid's: the discovery documents and their server take a namespace of their own", d.Namespace)
+	if d := in.Config.Discovery; d.URL != "" && d.Namespace == in.OperatorNamespace {
+		return nil, fmt.Errorf("discovery.namespace %s is the operator's: the discovery documents and their server take a namespace of their own", d.Namespace)
 	}
 	workers := in.Config.Controllers
 	c, err := newControllers(mgr, in, revision)
@@ -370,6 +385,9 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	}
 	if err := c.backupRehearsal.SetupWithManager(mgr, workers.BackupRehearsal.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the backup rehearsal reconciler: %w", err)
+	}
+	if err := c.members.SetupWithManager(mgr, workers.DatastoreMembers.ConcurrentSyncs); err != nil {
+		return nil, fmt.Errorf("set up the datastore members reconciler: %w", err)
 	}
 	if err := c.sampler.SetupWithManager(mgr, workers.DatastoreSample.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the etcd sampler: %w", err)
@@ -405,7 +423,7 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 		return nil, err
 	}
 	return &metrics.Collector{
-		Reader: reader, Druid: sources.Druid, Elected: elected, Revision: revision, MaxConcurrentRollouts: in.Config.Fleet.MaxConcurrentRollouts, NodeLeaseFailureFraction: sources.Nodes.NodeLeaseFailureFraction,
+		Reader: reader, Elected: elected, Revision: revision, MaxConcurrentRollouts: in.Config.Fleet.MaxConcurrentRollouts, NodeLeaseFailureFraction: sources.Nodes.NodeLeaseFailureFraction,
 		EtcdSample: sources.Etcd.Sample, NodeCounts: sources.Nodes.Counts, CacheBehind: sources.Cache.Behind, SampleLag: sources.Nodes.SampleLag, ProbeFailures: sources.Health.ProbeFailures,
 	}, nil
 }
@@ -421,10 +439,10 @@ func newDecider(cfg Config, revision string) *lifecycle.Decider {
 	}
 }
 
-func newRehearsal(secrets client.Reader, druid *etcddruid.Engine, in Inputs) *workloads.RehearsalReconciler {
+func newRehearsal(secrets client.Reader, in Inputs) *workloads.RehearsalReconciler {
 	return &workloads.RehearsalReconciler{
 		Secrets: secrets, Clock: clock.RealClock{}, SignerImage: in.SignerImage, OperatorNamespace: in.OperatorNamespace,
-		Network: in.Config.Network, Resources: in.Config.Defaults.Resources, DiscoveryURL: in.Config.Discovery.URL, Druid: druid,
+		Network: in.Config.Network, Resources: in.Config.Defaults.Resources, DiscoveryURL: in.Config.Discovery.URL,
 		MaxConcurrent: in.Config.Fleet.MaxConcurrentRehearsals, Timeout: healthTimeout, Dial: in.Dial,
 	}
 }

@@ -218,7 +218,7 @@ func TestAClassEditIsGrantedByItsOwnRules(t *testing.T) {
 	nextStart := time.Date(2026, 11, 9, 13, 0, 0, 0, time.UTC)
 	nowSecond := now.Rfc3339Copy().Time
 	waitsForTheWindow := granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, message: "DatastoreClass shared generation 5 waits for the maintenance window 13:00-14:00 UTC, which opens at 2026-11-09T13:00:00Z", scheduleTime: &nextStart, requeue: 30 * time.Minute}
-	refusedEtcd := condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses Etcd dev-etcd"})
+	refusedEtcd := condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses StatefulSet dev-etcd"})
 	for _, c := range []struct {
 		name  string
 		f     facts
@@ -230,7 +230,7 @@ func TestAClassEditIsGrantedByItsOwnRules(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "etcd: runs DatastoreClass shared generation 4, not 5", lastHandled: "t1"}, 5},
 		{"at once in a slot, which it keeps", held(running(revisionA), closedWindow, onClass(4, 4, 5), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: etcd: runs DatastoreClass shared generation 4, not 5", slot: true}, 5},
-		{"not at once with no target yet, which takes what the Etcd runs", held(running(revisionA), closedWindow, onClass(4, 0, 5)), waitsForTheWindow, 4},
+		{"not at once with no target yet, which takes what the etcd runs", held(running(revisionA), closedWindow, onClass(4, 0, 5)), waitsForTheWindow, 4},
 		{"not at once on an owner's edit not taken up", held(running(revisionA), closedWindow, onClass(4, 4, 5), progressingAs(lodiav1alpha1.ReasonIdle, 2)), waitsForTheWindow, 4},
 		{"not at once during an owner's upgrade", held(running(revisionA), closedWindow, onClass(4, 4, 5), upgrading(lodiav1alpha1.UpgradeStepAddons), func(f *facts) { f.cp.Status.Addons.Version = "v1.37.0" }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading, message: "; DatastoreClass shared generation 5 waits for the maintenance window", scheduleTime: &nextStart, requeue: 30 * time.Minute}, 4},
@@ -247,20 +247,20 @@ func TestAClassEditIsGrantedByItsOwnRules(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: etcd: runs DatastoreClass shared generation 4, not 5", slot: true, takesSlot: true}, 5},
 		{"in a free slot while the bucket of a single etcd fails, which it may mend, and the revision with it", held(onClass(4, 4, 5), backupReadyFalse(lodiav1alpha1.ReasonBackupFailed)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}, 5},
-		{"an absent target takes what the Etcd runs at once", held(running(revisionA), closedWindow, onClass(4, 0, 4)),
+		{"an absent target takes what the etcd runs at once", held(running(revisionA), closedWindow, onClass(4, 0, 4)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, 4},
-		{"so does a target the class is not at, once it is at what the Etcd runs", held(running(revisionA), closedWindow, onClass(7, 5, 7)),
+		{"so does a target the class is not at, once it is at what the etcd runs", held(running(revisionA), closedWindow, onClass(7, 5, 7)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, 7},
 		{"a class that is gone is not pending", held(running(revisionA), closedWindow, onClass(4, 4, 0)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, 4},
-		{"a class gone before the Etcd took its granted edit leaves the target at what the Etcd runs", held(running(revisionA), closedWindow, onClass(4, 5, 0), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
+		{"a class gone before the etcd took its granted edit leaves the target at what the etcd runs", held(running(revisionA), closedWindow, onClass(4, 5, 0), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "keeps its slot of the fleet until", slot: true, settlingStartTime: &nowSecond, requeue: settling}, 4},
-		{"an Etcd without a class reported keeps the target", held(running(revisionA), closedWindow, func(f *facts) { f.cp.Status.Target.DatastoreClass = shared(4) }),
+		{"an etcd without a class reported keeps the target", held(running(revisionA), closedWindow, func(f *facts) { f.cp.Status.Target.DatastoreClass = shared(4) }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, 4},
 		{"the owner's edit refused is Failed", held(running(revisionA), onClass(4, 5, 5), refusedEtcd),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "DatastoreReady: Refused: the API server refuses Etcd dev-etcd"}, 5},
-		{"a standing refusal once the Etcd runs the target is Failed too", held(running(revisionA), onClass(5, 5, 5), refusedEtcd),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "DatastoreReady: Refused: the API server refuses Etcd dev-etcd"}, 5},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "DatastoreReady: Refused: the API server refuses StatefulSet dev-etcd"}, 5},
+		{"a standing refusal once the etcd runs the target is Failed too", held(running(revisionA), onClass(5, 5, 5), refusedEtcd),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "DatastoreReady: Refused: the API server refuses StatefulSet dev-etcd"}, 5},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			expectClass(t, expectGrant(t, c.f, c.want), shared(c.class))
@@ -306,7 +306,7 @@ func TestAClassEditInASlotRollsSettlesAndFails(t *testing.T) {
 	tenSecondsAgo := present.Add(-10 * time.Second)
 	inSlot := slotted(lodiav1alpha1.ReasonMaintaining, 3)
 	notReady := []func(*facts){
-		condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonQuorumLost, Message: "Etcd dev-etcd has 0 of 1 members ready"}),
+		condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonQuorumLost, Message: "StatefulSet dev-etcd has 0 of 1 members serving"}),
 		condition(metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonQuorumLost, ObservedGeneration: 3, LastTransitionTime: metav1.NewTime(present.Add(-time.Hour))}),
 	}
 	for _, c := range []struct {
@@ -315,21 +315,21 @@ func TestAClassEditInASlotRollsSettlesAndFails(t *testing.T) {
 		want  granted
 		class int64
 	}{
-		{"rolling while the Etcd runs another generation", held(running(revisionA), inSlot, onClass(4, 5, 5)),
+		{"rolling while the etcd runs another generation", held(running(revisionA), inSlot, onClass(4, 5, 5)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: etcd: runs DatastoreClass shared generation 4, not 5"}, 5},
 		{"rolled out once it runs the target: settlingStartTime now, a pass at S", held(running(revisionA), inSlot, onClass(5, 5, 5)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, slot: true, settlingStartTime: &nowSecond, requeue: settling}, 5},
 		{"Idle after S with Ready True", held(running(revisionA), inSlot, onClass(5, 5, 5), settlingAt(present.Add(-settling))),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, 5},
 		{"MaintenanceFailed after S with Ready not True", held(append([]func(*facts){running(revisionA), inSlot, onClass(5, 5, 5), settlingAt(present.Add(-settling))}, notReady...)...),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintenanceFailed, slot: true, message: "Ready is not True 45s after the change Lodia started rolled out: QuorumLost: DatastoreReady: Etcd dev-etcd has 0 of 1 members ready", settlingStartTime: new(present.Add(-settling))}, 5},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintenanceFailed, slot: true, message: "Ready is not True 45s after the change Lodia started rolled out: QuorumLost: DatastoreReady: StatefulSet dev-etcd has 0 of 1 members serving", settlingStartTime: new(present.Add(-settling))}, 5},
 		{"Maintaining within S with Ready not True", held(append([]func(*facts){running(revisionA), inSlot, onClass(5, 5, 5), settlingAt(tenSecondsAgo)}, notReady...)...),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, slot: true, settlingStartTime: &tenSecondsAgo, requeue: settling - 10*time.Second}, 5},
 		{"rolling again removes settlingStartTime", held(running(revisionA), inSlot, onClass(4, 5, 5), settlingAt(tenSecondsAgo)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: runs DatastoreClass shared generation 4, not 5"}, 5},
-		{"MaintenanceFailed at once on an Etcd refused", held(running(revisionA), inSlot, onClass(4, 5, 5),
-			condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses Etcd dev-etcd"})),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintenanceFailed, slot: true, message: "the change Lodia started failed: DatastoreReady: Refused: the API server refuses Etcd dev-etcd"}, 5},
+		{"MaintenanceFailed at once on a StatefulSet refused", held(running(revisionA), inSlot, onClass(4, 5, 5),
+			condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses StatefulSet dev-etcd"})),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintenanceFailed, slot: true, message: "the change Lodia started failed: DatastoreReady: Refused: the API server refuses StatefulSet dev-etcd"}, 5},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			expectClass(t, expectGrant(t, c.f, c.want), shared(c.class))
@@ -338,7 +338,7 @@ func TestAClassEditInASlotRollsSettlesAndFails(t *testing.T) {
 }
 
 func TestAClassHeldForItsCredentialsTakesNoSlotAndFailsInOne(t *testing.T) {
-	const note = "Etcd dev-etcd has quorum, 1 of 1 members ready; DatastoreClass shared generation 5 is not applied yet: Progressing says what it waits for; DatastoreClass shared is held: its credentials Secret lodia/s3-new is missing"
+	const note = "StatefulSet dev-etcd has quorum, 1 of 1 members serving; DatastoreClass shared generation 5 is not applied yet: Progressing says what it waits for; DatastoreClass shared is held: its credentials Secret lodia/s3-new is missing"
 	heldFor := func(reason string) func(*facts) {
 		return condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: reason, Message: note})
 	}
@@ -366,7 +366,7 @@ func TestAClassHeldForItsCredentialsTakesNoSlotAndFailsInOne(t *testing.T) {
 	adopt(f.cp, expectGrant(t, f, failed))
 	f.now = nextStart
 	adopt(f.cp, expectGrant(t, f, failed))
-	condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "Etcd dev-etcd has quorum, 1 of 1 members ready"})(&f)
+	condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "StatefulSet dev-etcd has quorum, 1 of 1 members serving"})(&f)
 	expectClass(t, expectGrant(t, f, granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "etcd: runs DatastoreClass shared generation 4, not 5", slot: true, takesSlot: true}), shared(5))
 }
 
@@ -415,17 +415,17 @@ func TestAClassCreatedAgainUnderItsNameWaitsForItsGrant(t *testing.T) {
 		{"at the generation granted to the class it replaces", held(running(revisionA), closedWindow, onClasses(shared(1), shared(1), again(1))), waits("1"), shared(1)},
 		{"at a generation above the one granted", held(running(revisionA), closedWindow, onClasses(shared(1), shared(1), again(2))), waits("2"), shared(1)},
 		{"reaching the generation granted to the class it replaces", held(running(revisionA), closedWindow, onClasses(shared(2), shared(2), again(2))), waits("2"), shared(2)},
-		{"with no target yet, which takes what the Etcd runs", held(running(revisionA), closedWindow, onClasses(shared(1), noClass, again(1))), waits("1"), shared(1)},
+		{"with no target yet, which takes what the etcd runs", held(running(revisionA), closedWindow, onClasses(shared(1), noClass, again(1))), waits("1"), shared(1)},
 		{"granted in a free slot", held(running(revisionA), onClasses(shared(1), shared(1), again(1))),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "the change Lodia started rolls: etcd: runs DatastoreClass shared generation 1, not 1 of UID " + recreateUID, slot: true, takesSlot: true}, again(1)},
 		{"granted at once in a slot", held(running(revisionA), closedWindow, onClasses(shared(1), shared(1), again(1)), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "etcd: runs DatastoreClass shared generation 1, not 1 of UID " + recreateUID, slot: true}, again(1)},
-		{"rolled out once the Etcd runs it", held(running(revisionA), onClasses(again(1), again(1), again(1)), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
+		{"rolled out once the etcd runs it", held(running(revisionA), onClasses(again(1), again(1), again(1)), slotted(lodiav1alpha1.ReasonMaintaining, 3)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonMaintaining, message: "keeps its slot of the fleet until", slot: true, settlingStartTime: &nowSecond, requeue: settling}, again(1)},
-		{"an Etcd created again by hand takes it as it is, and so does the target", held(running(revisionA), closedWindow, onClasses(again(1), shared(1), again(1))),
+		{"an etcd created again by hand takes it as it is, and so does the target", held(running(revisionA), closedWindow, onClasses(again(1), shared(1), again(1))),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, again(1)},
-		{"failed while the Etcd runs the class it replaces", held(running(revisionA), onClasses(shared(1), again(1), again(1)),
-			condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses Etcd dev-etcd"})),
+		{"failed while the etcd runs the class it replaces", held(running(revisionA), onClasses(shared(1), again(1), again(1)),
+			condition(metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses StatefulSet dev-etcd"})),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "DatastoreReady: Refused"}, again(1)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -449,7 +449,7 @@ func TestAStandingRefusalIsFailedWhereTheClassTargetTakesWhatTheEtcdRuns(t *test
 		class lodiav1alpha1.DatastoreClassGeneration
 	}{
 		{"an absent target", held(running(revisionA), onClass(4, 0, 4), refused), shared(4)},
-		{"an Etcd created again by hand", held(running(revisionA), onClass(7, 5, 7), refused), shared(7)},
+		{"an etcd created again by hand", held(running(revisionA), onClass(7, 5, 7), refused), shared(7)},
 		{"a class gone after its grant", held(running(revisionA), onClass(4, 5, 0), refused), shared(4)},
 	} {
 		t.Run(c.name, func(t *testing.T) {

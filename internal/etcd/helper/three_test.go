@@ -35,7 +35,7 @@ type three struct {
 
 func newThree(t *testing.T, host string) *three {
 	t.Helper()
-	c := &three{t: t, all: newTenant(t, host), binary: testetcd.EngineBinary(t)}
+	c := &three{t: t, all: newTenant(t, host), binary: testetcd.Binary(t)}
 	for i := range 3 {
 		c.members = append(c.members, c.pod(i))
 	}
@@ -406,24 +406,34 @@ func TestALeaderThatIsToldToEndHandsLeadershipOverFirst(t *testing.T) {
 	led := status(leader).Header.GetMemberId()
 	client, watched := others[0].dial(), others[1].dial()
 
-	ended := make(chan struct{})
+	ended, lost := make(chan struct{}), make(chan []error, 1)
+	go func() {
+		var failed []error
+		for over := false; !over; {
+			select {
+			case <-ended:
+				over = true
+			default:
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			if _, err := client.Put(ctx, "/meanwhile", "1"); err != nil {
+				failed = append(failed, err)
+			}
+			cancel()
+		}
+		lost <- failed
+	}()
 	leader.run.tell()
 	go func() {
 		<-leader.run.done
 		close(ended)
 	}()
-	handed, writes := false, 0
-	for over := false; !over; {
+	handed := false
+	for over := false; !over; time.Sleep(time.Millisecond) {
 		got, err := watched.Status(t.Context(), others[1].client)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		if _, err := client.Put(ctx, "/meanwhile", "1"); err != nil {
-			t.Errorf("a write at another member fails with %v", err)
-		}
-		cancel()
-		writes++
 		select {
 		case <-ended:
 			over = true
@@ -432,7 +442,10 @@ func TestALeaderThatIsToldToEndHandsLeadershipOverFirst(t *testing.T) {
 		}
 	}
 	if !handed {
-		t.Errorf("the leader %x ended after %d writes before another led", led, writes)
+		t.Errorf("the leader %x ended before another led", led)
+	}
+	if failed := <-lost; len(failed) > 1 {
+		t.Errorf("%d writes at another member failed, want at most the one that raft drops while it hands leadership over: %v", len(failed), failed)
 	}
 	if _, code := leader.ended(); code != 143 {
 		t.Errorf("the helper ended with %d, want 143", code)
@@ -441,7 +454,7 @@ func TestALeaderThatIsToldToEndHandsLeadershipOverFirst(t *testing.T) {
 
 func TestALearnerThatWasSentADatabaseStartsOnIt(t *testing.T) {
 	t.Parallel()
-	c := &three{t: t, all: newTenant(t, "127.0.0.1"), binary: testetcd.EngineBinary(t)}
+	c := &three{t: t, all: newTenant(t, "127.0.0.1"), binary: testetcd.Binary(t)}
 	c.members = []*member{c.pod(0), c.pod(1)}
 	first, m := c.members[0], c.members[1]
 	first.cfg.Etcd = append(first.cfg.Etcd, "--snapshot-count=10", "--snapshot-catchup-entries=10")
@@ -526,7 +539,7 @@ func (m *member) holdsAnEntry() bool {
 
 func TestALearnerServesWhereverItsFirstStartWasKilled(t *testing.T) {
 	t.Parallel()
-	c := &three{t: t, all: newTenant(t, "127.0.0.1"), binary: testetcd.EngineBinary(t)}
+	c := &three{t: t, all: newTenant(t, "127.0.0.1"), binary: testetcd.Binary(t)}
 	c.members = []*member{c.pod(0), c.pod(1)}
 	c.members[0].born()
 	m := c.members[1]

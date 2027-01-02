@@ -231,16 +231,6 @@ func refused(t *testing.T, err error, code string) {
 	}
 }
 
-func TestAGoneBucketLeavesNothingToDelete(t *testing.T) {
-	storetest.Clean(t)
-	f := storetest.New(t, bucket)
-	f.Gone = true
-	progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
-	if err != nil || !progress.Empty {
-		t.Fatalf("got %+v, %v; want the prefix empty", progress, err)
-	}
-}
-
 func TestTheStoresRefusalsHold(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -751,7 +741,7 @@ func TestAnXMLDeclarationTheDecoderRefusesIsAFailureAndNotARefusal(t *testing.T)
 func TestAnotherProviderIsNeverCalled(t *testing.T) {
 	storetest.Clean(t)
 	f := storetest.New(t, bucket)
-	for _, provider := range []string{"GCS", "ABS", "Swift", "", "s3"} {
+	for _, provider := range []string{"", "s3"} {
 		l := location(f, ownPrefix)
 		l.Provider = provider
 		_, err := objectstore.Delete(t.Context(), l, secret(""))
@@ -817,8 +807,10 @@ func TestAJSONFileThatCannotBeReadIsToldWithoutWhatItHolds(t *testing.T) {
 		`{"secretAccessKey":"spike\`:                         "the key credentials.json cannot be read as a JSON object",
 		`["spike"]`:                                          "the key credentials.json cannot be read as a JSON object",
 	} {
-		if _, err := objectstore.ParseS3(objectstore.Credentials{"credentials.json": []byte(file)}); err == nil || err.Error() != want {
-			t.Errorf("the file %s is refused with %v, want %q", file, err, want)
+		_, err := objectstore.Open(objectstore.Location{Provider: "S3", Bucket: bucket, Prefix: ownPrefix}, objectstore.Credentials{"credentials.json": []byte(file)})
+		refused(t, err, "CredentialsUnreadable")
+		if got, _ := strings.CutPrefix(err.Error(), "CredentialsUnreadable: "); got != want {
+			t.Errorf("the file %s is refused with %q, want %q", file, got, want)
 		}
 	}
 }
@@ -1028,11 +1020,17 @@ func TestASendFailureIsQuotedWithoutItsAddresses(t *testing.T) {
 }
 
 func TestARefusedConnectionIsQuotedWithoutTheStoresAddress(t *testing.T) {
-	stores := [2]*httptest.Server{httptest.NewServer(http.NotFoundHandler()), httptest.NewServer(http.NotFoundHandler())}
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
 	var failures [2]error
-	for i, store := range stores {
-		store.Close()
-		_, failures[i] = objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: store.URL, Bucket: bucket, Prefix: ownPrefix}, secret(""))
+	for i := range failures {
+		holder, err := net.Dial("tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Close() })
+		nobody := "http://" + holder.LocalAddr().String()
+		_, failures[i] = objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: nobody, Bucket: bucket, Prefix: ownPrefix}, secret(""))
 	}
 	if failures[0] == nil || failures[1] == nil || failures[0].Error() == failures[1].Error() {
 		t.Fatalf("got %v and %v, want two failures that name their own address", failures[0], failures[1])
@@ -1131,7 +1129,8 @@ func TestAKeysRefusalNamesTheFirstKeyByNameAndNoCount(t *testing.T) {
 		if err.Error() != want {
 			t.Errorf("the refusal says %q, want %q", err, want)
 		}
-		if cause := errors.Unwrap(err); cause == nil || !strings.HasPrefix(cause.Error(), count+" of the keys were not deleted, the first refused "+first) {
+		r, _ := errors.AsType[*objectstore.Refused](err)
+		if cause := r.Err; cause == nil || !strings.HasPrefix(cause.Error(), count+" of the keys were not deleted, the first refused "+first) {
 			t.Errorf("the refusal's cause is %v, want the count %s", cause, count)
 		}
 		if i == 0 {

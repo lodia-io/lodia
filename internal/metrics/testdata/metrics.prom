@@ -746,7 +746,7 @@ lodia_controlplane_datastore_db_size_in_use_bytes{controlplane="queued",namespac
 lodia_controlplane_datastore_db_size_in_use_bytes{controlplane="restored",namespace="tenants"} 8.05306368e+08
 lodia_controlplane_datastore_db_size_in_use_bytes{controlplane="rolling",namespace="tenants"} 4.194304e+07
 lodia_controlplane_datastore_db_size_in_use_bytes{controlplane="upgrading",namespace="tenants"} 1.8874368e+07
-# HELP lodia_controlplane_datastore_has_leader The last sample of the etcd: 1 when a quorum of the voting members answered naming one leader, else 0; absent while the ControlPlane is paused or being deleted, until its Etcd is formed, and after a pass that could not read the cache, or the client certificate in time, until one does.
+# HELP lodia_controlplane_datastore_has_leader The last sample of the etcd: 1 when a quorum of the voting members answered naming one leader, else 0; absent while the ControlPlane is paused or being deleted, until its etcd is formed, and after a pass that could not read the cache, or the client certificate in time, until one does.
 # TYPE lodia_controlplane_datastore_has_leader gauge
 lodia_controlplane_datastore_has_leader{controlplane="edge",namespace="tenants"} 1
 lodia_controlplane_datastore_has_leader{controlplane="failed",namespace="tenants"} 1
@@ -759,7 +759,7 @@ lodia_controlplane_datastore_has_leader{controlplane="waiting",namespace="tenant
 # TYPE lodia_controlplane_datastore_member_restore_timestamp_seconds gauge
 lodia_controlplane_datastore_member_restore_timestamp_seconds{controlplane="failed",from="Empty",namespace="tenants"} 1.7943768e+09
 lodia_controlplane_datastore_member_restore_timestamp_seconds{controlplane="restored",from="Snapshots",namespace="tenants"} 1.7943822e+09
-# HELP lodia_controlplane_datastore_quota_bytes The Etcd's spec.etcd.quota: the database size at which etcd arms NOSPACE.
+# HELP lodia_controlplane_datastore_quota_bytes The quota in the template of the StatefulSet <controlplane>-etcd: the database size at which etcd arms NOSPACE.
 # TYPE lodia_controlplane_datastore_quota_bytes gauge
 lodia_controlplane_datastore_quota_bytes{controlplane="deleting",namespace="tenants"} 4.294967296e+09
 lodia_controlplane_datastore_quota_bytes{controlplane="edge",namespace="tenants"} 8.589934592e+09
@@ -795,7 +795,7 @@ lodia_controlplane_datastore_replicas_ready{controlplane="restored",namespace="t
 lodia_controlplane_datastore_replicas_ready{controlplane="rolling",namespace="tenants"} 2
 lodia_controlplane_datastore_replicas_ready{controlplane="upgrading",namespace="tenants"} 1
 lodia_controlplane_datastore_replicas_ready{controlplane="waiting",namespace="tenants"} 1
-# HELP lodia_controlplane_datastore_replicas_updated status.datastore.updatedReplicas: those of them that run the Etcd's current spec and are available; absent while it is.
+# HELP lodia_controlplane_datastore_replicas_updated status.datastore.updatedReplicas: those of them that run the current template of the StatefulSet <controlplane>-etcd and are available; absent while it is.
 # TYPE lodia_controlplane_datastore_replicas_updated gauge
 lodia_controlplane_datastore_replicas_updated{controlplane="crowded",namespace="tenants"} 1
 lodia_controlplane_datastore_replicas_updated{controlplane="deleting",namespace="tenants"} 1

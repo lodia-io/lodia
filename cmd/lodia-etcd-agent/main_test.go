@@ -184,7 +184,7 @@ type pod struct {
 func podOf(t *testing.T, data int) *pod {
 	t.Helper()
 	files := testetcd.NewTLS(t)
-	member := testetcd.StartEngine(t, testetcd.Config{TLS: files})
+	member := testetcd.Start(t, testetcd.Config{TLS: files})
 	conf, err := files.Client()
 	if err != nil {
 		t.Fatal(err)

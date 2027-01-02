@@ -78,7 +78,7 @@ func TestTheFlowSchemaTakesTheOperatorsLeaseAlone(t *testing.T) {
 		{"the operator renews its lease", release, http.MethodPut, leases + lease, true},
 		{"the operator reads its ConfigMap", release, http.MethodGet, "/api/v1/namespaces/" + ns + "/configmaps/" + release + "-config", false},
 		{"the operator reads a lease in a tenant's namespace", release, http.MethodGet, "/apis/coordination.k8s.io/v1/namespaces/team-a/leases/prod-eu-etcd-0", false},
-		{"etcd-druid renews the operator's lease", "etcd-druid", http.MethodPut, leases + lease, false},
+		{"another account renews the operator's lease", "other", http.MethodPut, leases + lease, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if taken, err := takes(c.account, c.method, c.path); err != nil || taken != c.want {

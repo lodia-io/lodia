@@ -6,7 +6,7 @@ Decided 2026-10-27.
 
 - **Lodia writes a key with the `Backup`'s UID into the source's etcd, asks for a full snapshot in the same pass, and copies once that has succeeded.**
   Its [rehearsal](rehearse-a-restore.md) and a restore require that key in the etcd that comes back.
-- **A `Backup` starts once every ready member saves where its `Etcd` names, and its API servers run its target's minor.**
+- **A `Backup` starts once every ready member saves where its etcd names, and its API servers run its target's minor.**
 - **It ends a day after that at the latest:** `Failed` without a copy, and with one `Ready`, with the reason why it was not rehearsed.
 - **The copy is the newest full snapshot with the deltas after it,** under a prefix of the `Backup`'s own, where nothing else ever writes.
 - **The encryption key never goes into the bucket.**
@@ -20,7 +20,7 @@ Decided 2026-10-27.
 
 - A revision shows only that some etcd has no gap up to it.
   The key shows that this is the `Backup`'s own source, and that the copy reached it.
-- A finished snapshot task names no revision ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L137-L161)).
+- A finished snapshot names no revision.
   One asked for after the seal and that succeeded took a snapshot after it ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/server/httpAPI.go#L303-L315)).
   The snapshot Lease's holder can be of an earlier life of the etcd.
 - After a move the old leader of three members can still save to the old place, and the copy would read the new one.

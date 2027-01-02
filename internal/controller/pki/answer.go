@@ -37,7 +37,6 @@ type Answered struct {
 // Answer is what a run has found of a ControlPlane's certificates and keys once it has written them.
 // It stays in memory, so it holds no private key and no Secret.
 type Answer struct {
-	Generation   int64
 	Certificates metav1.Condition
 	// EtcdGeneration is the newest complete one of the etcd certificates, and 0 while there is none.
 	EtcdGeneration int
@@ -66,9 +65,9 @@ func (a *Answered) Lay(next *lodiav1alpha1.ControlPlane) {
 type Seen struct {
 	// Secrets are those with the ControlPlane's label, as the cache has them.
 	Secrets []metav1.PartialObjectMetadata
-	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim or snapshots of one, so that its cluster can have no node.
+	// NoEtcdYet says that the ControlPlane has neither an etcd nor a claim of one, so that its cluster can have no node.
 	NoEtcdYet bool
-	// Etcd is what its engine says of its members.
+	// Etcd is what the builder's part for etcd says of its members.
 	Etcd    contract.EtcdMembers
 	Issuers Issuers
 	// TemplateTime is the newest contract.RestartTime of its Deployments.
@@ -188,7 +187,7 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		t.wakeAt(t.now.Add(time.Minute))
 	}
 	out := &Answer{
-		Generation: t.cp.Generation, Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
+		Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
 		EtcdGeneration: t.completeEtcdGeneration(), notAfter: t.notAfter(),
 	}
 	if ca := readRecord(t.existing[t.name("cakey-"+clusterCA)]).own; ca != nil && len(t.pending) == 0 {

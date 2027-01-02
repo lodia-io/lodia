@@ -270,7 +270,7 @@ type BackupSnapshotLocation struct {
 	FromSecret *StoreSecretFields `json:"fromSecret,omitempty"`
 }
 
-// StoreSecretFields are the keys of a store's credentials Secret that name the store rather than authenticate to it, as etcd-backup-restore reads them; an absent key stays unset.
+// StoreSecretFields are the keys of a store's credentials Secret that name the store rather than authenticate to it; an absent key stays unset.
 // Each is one provider's.
 type StoreSecretFields struct {
 	// endpoint is S3's deprecated endpoint key.
@@ -287,31 +287,6 @@ type StoreSecretFields struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=2048
 	StorageAPIEndpoint *string `json:"storageAPIEndpoint,omitempty"`
-
-	// storageAccount is the ABS account.
-	// +optional
-	// +kubebuilder:validation:MaxLength=2048
-	StorageAccount *string `json:"storageAccount,omitempty"`
-
-	// domain is ABS's deprecated domain key.
-	// +optional
-	// +kubebuilder:validation:MaxLength=2048
-	Domain *string `json:"domain,omitempty"`
-
-	// authURL is Swift's Keystone, whose catalog names the store.
-	// +optional
-	// +kubebuilder:validation:MaxLength=2048
-	AuthURL *string `json:"authURL,omitempty"`
-
-	// tenantName is the Swift project, whose account holds the containers.
-	// +optional
-	// +kubebuilder:validation:MaxLength=2048
-	TenantName *string `json:"tenantName,omitempty"`
-
-	// domainName is the Keystone domain of the Swift project.
-	// +optional
-	// +kubebuilder:validation:MaxLength=2048
-	DomainName *string `json:"domainName,omitempty"`
 }
 
 // CredentialRotation asks for one credential of a ControlPlane to be replaced, and records how the replacement stands.

@@ -9,7 +9,7 @@ paths:
 - A test is for a fault: before you write one, name the change of the code that it notices and no other test does ([decision](../../docs/decisions/a-test-is-for-a-fault.md)).
   Make that change, see the test red, and take the change back.
 - One property has one test, the one that shows the fault most clearly and runs fastest: a row before a new test, a unit test before an envtest.
-- No test of Go, net/http, Kubernetes or etcd-druid, unless Lodia rests on the behaviour and nothing else would notice that it changed.
+- No test of Go, net/http, Kubernetes or etcd, unless Lodia rests on the behaviour and nothing else would notice that it changed.
 - A bound on memory or time is a round figure with slack, held by one measurement.
 - A golden file holds the render.
   A test beside it is for a rule that nobody would see in a diff of it: a root that can be written, a policy that opens too much.
@@ -25,5 +25,9 @@ paths:
 - A UID of a test's own choosing belongs to that test alone.
   `internal/statuswrite` keeps the answer to a write in the process for ten seconds by the object's UID, and its writers take turns by it.
   So two tests that share a UID would meet what the other left.
+- In a package whose tests run in parallel a new one says `t.Parallel()` and has a namespace of its own.
+  It runs alone only where it measures what the whole process shares, such as its allocations.
+- An API server that a test starts beside other tests, and its etcd, get ports below those that the kernel gives out (`ownPort` in `internal/controller/tenant`).
+  Envtest picks a free one a second before its server takes it, and the server of another test may have it by then and answer envtest's `/healthz`.
 - Whoever waits for silence waits longer than the period of what could break it.
 - The name says what holds, the message says what is wrong, and there is no comment.

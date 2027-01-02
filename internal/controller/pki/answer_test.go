@@ -214,15 +214,14 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"the in-cluster host", ofPlain, hosts("203.0.113.20", "203.0.113.21", "203.0.113.22", "", 443), true},
 		{"the tunnel's host", ofPlain, hosts("203.0.113.20", "203.0.113.21", "203.0.113.22", tunnelHost, 443), true},
 		{"a Secret that another writes", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			updateSecret(t, cp, "dev-etcd-ca-1", func(s *corev1.Secret) { s.Finalizers = append(s.Finalizers, "druid.gardener.cloud/test") })
+			updateSecret(t, cp, "dev-etcd-ca-1", func(s *corev1.Secret) { s.Finalizers = append(s.Finalizers, "example.com/held") })
 		}, true},
 		{"a Secret that goes", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { deleteSecrets(t, cp, "dev-ca-bundle") }, true},
 		{"the time that the tenant trusts the client CAs from", ofPlain, reportTrustLost, true},
 		{"the time that the tenant has the cluster CAs from", ofPlain, reportClusterCATaken, true},
-		{"the generation that the Etcd names", ofPlain, members(contract.EtcdMembers{Generation: 1}), true},
+		{"the generation that the StatefulSet names", ofPlain, members(contract.EtcdMembers{Generation: 1}), true},
 		{"whether every member runs it", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true}), true},
-		{"whether a member that stops would start again", ofPlain, members(contract.EtcdMembers{Generation: 1, Ready: true, Stranded: true}), true},
-		{"whether there has been an Etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
+		{"whether there has been an etcd", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) { ofPlain.noEtcd = true }, true},
 		{"the ServiceAccount issuers", ofPlain, func(*testing.T, *lodiav1alpha1.ControlPlane) {
 			ofPlain.seen.Served = issuers("https://id.example")
 		}, true},
@@ -739,7 +738,7 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 
 	third := func(change func(*corev1.Secret)) {
 		t.Helper()
-		for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
+		for _, role := range []string{"ca", "server", "client", "peer"} {
 			updateSecret(t, cp, "dev-etcd-"+role+"-3", change)
 		}
 	}
@@ -749,12 +748,9 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3})
 	expect("the third one its own again", 3, false)
 
-	updateSecret(t, cp, "dev-etcd-client-3", func(s *corev1.Secret) { s.Finalizers = []string{"example.com/held"} })
 	deleteSecrets(t, cp, "dev-etcd-client-3")
-	expect("the third one with a Secret that is being deleted", 1, false)
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 3, Ready: true})
 	r.Client = refusingNewPeers{controller}
-	expect("a fourth one without its peers' certificate", 1, true)
+	expect("the third one without its client's certificate, and a fourth one without its peers'", 1, true)
 	r.Client = controller
 	expect("a fifth one, whole", 5, false)
 }
@@ -773,8 +769,8 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 		return answered.Answer
 	}
 	first, _, third := answers(), answers(), answers()
-	if third.Generation != cp.Generation || third.EtcdGeneration != first.EtcdGeneration {
-		t.Errorf("the answer is of generation %d and names etcd's %d, want %d and %d", third.Generation, third.EtcdGeneration, cp.Generation, first.EtcdGeneration)
+	if third.Certificates.ObservedGeneration != cp.Generation || third.EtcdGeneration != first.EtcdGeneration {
+		t.Errorf("the answer is of generation %d and names etcd's %d, want %d and %d", third.Certificates.ObservedGeneration, third.EtcdGeneration, cp.Generation, first.EtcdGeneration)
 	}
 	stamps := func(a *pki.Answer) map[string]string {
 		out := map[string]string{}

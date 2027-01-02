@@ -78,8 +78,6 @@ func StatefulSet(in Inputs) (*appsv1.StatefulSet, error) {
 		from = givenBy(in.Class, in.Defaults)
 	} else {
 		from = keptBy(stored)
-		// From a stale cache it conflicts, and writes no older class back outside the window.
-		set.ResourceVersion = stored.ResourceVersion
 	}
 	set.Annotations = map[string]string{
 		lodiav1alpha1.EtcdMembersAnnotation:              strconv.Itoa(int(in.Members)),
@@ -104,7 +102,8 @@ func StatefulSet(in Inputs) (*appsv1.StatefulSet, error) {
 	if stored != nil {
 		// An apply with a UID creates nothing, so a pass whose cache still holds a deleted one brings none back
 		// (k8s.io/apiserver@v0.37.4 pkg/endpoints/handlers/patch.go#L608-L618).
-		set.UID = stored.UID
+		// With the version it conflicts once another has written, else it would put an older class back, or name certificates that are gone.
+		set.UID, set.ResourceVersion = stored.UID, stored.ResourceVersion
 		// An apply that leaves the birth out removes it, and one of another claim template is refused
 		// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/apis/apps/validation/validation.go#L262).
 		copyAnnotation(set, stored, lodiav1alpha1.EtcdBirthAnnotation)

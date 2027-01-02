@@ -4,7 +4,7 @@ Decided 2026-12-21.
 
 ## Decision
 
-- **Both rehearsals, the recovery of a full etcd, the encryption keys, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
+- **Both rehearsals, etcd's members, the recovery of a full etcd, the encryption keys, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
   A pass makes the copy right after the cached read, and decides by it alone, its checks included.
   Only what it writes of `status` goes over the whole object.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
@@ -15,7 +15,7 @@ Decided 2026-12-21.
   It also takes out a field whose change alone cannot change what the pass does.
   An own field goes too where no pass that changes it leaves its next step to that event.
   Each of Tenant's goes on with what it wrote, or ends with an error, a time to come back, or a wait for another field that wakes it.
-  Both rehearsals keep theirs: a pass that does nothing new costs less than a guard no test can hold.
+  Rehearsal keeps its own: a pass that does nothing new costs less than a guard no test can hold.
 - **An update that keeps the `resourceVersion` wakes these watches:** it is the cache's resync, every 10 hours ([controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/cache/cache.go#L94-L128)).
 - The `KubeconfigRequest`s that name a `ControlPlane`, and the Backup reconciler, read it through such a copy too, and filter the watch that maps it by that copy.
   The builder wakes a tenant that replaces another `ControlPlane` only for that one's deletion and new UID (`replacements`).
@@ -31,7 +31,7 @@ Decided 2026-12-21.
 
 ## Why
 
-- Unfiltered, every write of a `ControlPlane` by any controller wakes all of these, and each pass works through a tenant's objects.
+- Unfiltered, every write of a `ControlPlane` wakes all of these, and each pass works through a tenant's objects.
 - Of the fields that the copy holds, the filter misses only what clearing takes out.
   That is chosen by hand, and each controller's test lists what is left.
 

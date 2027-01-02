@@ -193,10 +193,10 @@ func TestTheKonnectivityPinReplacesTheTagsOfKonnectivityAlone(t *testing.T) {
 	}
 }
 
-func TestTheEnginesImageIsThatOfItsVersion(t *testing.T) {
-	want := regexp.MustCompile("^" + regexp.QuoteMeta("gcr.io/etcd-development/etcd:"+versions.EngineEtcdVersion) + "@sha256:[0-9a-f]{64}$")
-	if !want.MatchString(versions.EngineEtcdImage) {
-		t.Errorf("EngineEtcdImage is %s and EngineEtcdVersion %s: move both, the image with the digest of that version's index", versions.EngineEtcdImage, versions.EngineEtcdVersion)
+func TestTheImageOfEtcdIsThatOfItsVersion(t *testing.T) {
+	want := regexp.MustCompile("^" + regexp.QuoteMeta("gcr.io/etcd-development/etcd:"+versions.EtcdVersion) + "@sha256:[0-9a-f]{64}$")
+	if !want.MatchString(versions.EtcdImage) {
+		t.Errorf("EtcdImage is %s and EtcdVersion %s: move both, the image with the digest of that version's index", versions.EtcdImage, versions.EtcdVersion)
 	}
 }
 
@@ -221,8 +221,8 @@ func TestLodiaEtcdReadsALogWithThePackagesOfTheEtcdThatItsTestsRun(t *testing.T)
 	}
 	for _, require := range module.Require {
 		if require.Mod.Path == server {
-			if require.Mod.Version != versions.EngineEtcdVersion {
-				t.Errorf("go.mod has %s %s and versions.EngineEtcdVersion is %s: raise both", server, require.Mod.Version, versions.EngineEtcdVersion)
+			if require.Mod.Version != versions.EtcdVersion {
+				t.Errorf("go.mod has %s %s and versions.EtcdVersion is %s: raise both", server, require.Mod.Version, versions.EtcdVersion)
 			}
 			return
 		}

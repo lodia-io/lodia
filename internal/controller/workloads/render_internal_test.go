@@ -30,10 +30,12 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 var updateGolden = flag.Bool("update-golden", false, "write testdata/render from the render instead of comparing with it")
@@ -260,7 +262,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
-	seen, asking := map[string]bool{}, map[string]string{}
+	seen := map[string]bool{}
 	for _, d := range r.deployments() {
 		pod := d.Spec.Template.Spec
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
@@ -275,12 +277,6 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 				if p := c.StartupProbe; p != nil && p.FailureThreshold*p.PeriodSeconds < 3600 {
 					t.Errorf("%s's %s, which waits for the kubelet's copy of its Secrets, is ended after %d seconds", d.Name, c.Name, p.FailureThreshold*p.PeriodSeconds)
 				}
-				for asked := range strings.SplitSeq(d.Spec.Template.Annotations["lodia.io/secret-times"], ",") {
-					flag, _, _ := strings.Cut(asked, "=")
-					if slices.ContainsFunc(slices.Concat(c.Command, c.Args), func(arg string) bool { return strings.HasPrefix(arg, "--"+flag+"=") }) {
-						asking[flag] = c.Name
-					}
-				}
 			}
 			if !equality.Semantic.DeepEqual(c.Env, want) {
 				t.Errorf("%s's %s runs with %v, want %v", d.Name, c.Name, c.Env, want)
@@ -289,9 +285,6 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 	}
 	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "tunnel", "wait-secrets"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
-	}
-	if want := map[string]string{"client-ca-file": apiServer, "etcd-cafile": apiServer, "keys-dir": "lodia-signer", "requestheader-client-ca-file": apiServer, "root-ca-file": "wait-secrets"}; !maps.Equal(asking, want) {
-		t.Errorf("a pod asks for its Secrets by the flags %v, want %v", asking, want)
 	}
 }
 
@@ -459,6 +452,51 @@ func TestKonnectivityServerEitherReloadsItsCertificateOrRestartsForIt(t *testing
 			}
 		}
 	}
+}
+
+func TestAPodWaitsForEverySecretThatItRestartsForAsOfItsTime(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
+	for _, minor := range versions.Minors() {
+		latest, _ := versions.Latest(minor)
+		table, _ := versions.For(latest)
+		for _, pin := range []string{"", "v0.37.2", "v0.37.3"} {
+			images := versions.PinKonnectivity(table, pin)
+			times := map[lodiav1alpha1.Secret]time.Time{}
+			for _, s := range slices.Concat(slices.Collect(maps.Values(restartsFor(images)))...) {
+				times[s] = time.Date(2026, 11, 26, 1+len(times), 0, 0, 0, time.UTC)
+			}
+			deployments := (rendering{cp: cp, images: images, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{defaultURL}, secretTimes: times}).deployments()
+			for component, secrets := range restartsFor(images) {
+				template := deployments[slices.IndexFunc(deployments, func(d *appsv1.Deployment) bool { return d.Labels[lodiav1alpha1.ComponentLabel] == component })].Spec.Template
+				asked := strings.Split(template.Annotations[secretTimesAnnotation], ",")
+				if len(asked) != len(secrets) {
+					t.Errorf("%s of %s with %s restarts for %v and asks for %q", component, minor, images.KonnectivityServer, secrets, asked)
+				}
+				for _, s := range secrets {
+					at := times[s].Format(time.RFC3339)
+					if first, waits := firstWith(template.Spec, s.Name(cp.Name), at, asked); !waits {
+						t.Errorf("%s of %s with %s restarts for %s of %s, and its %s starts on whatever copy the kubelet has: the pod asks for %q", component, minor, images.KonnectivityServer, s, at, first, asked)
+					}
+				}
+			}
+		}
+	}
+}
+
+func firstWith(pod corev1.PodSpec, secret, at string, asked []string) (container string, waits bool) {
+	volume := pod.Volumes[slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Secret != nil && v.Secret.SecretName == secret })].Name
+	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
+		i := slices.IndexFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == volume })
+		if i < 0 {
+			continue
+		}
+		told := slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == volumewatch.TimesEnv })
+		return c.Name, told && slices.ContainsFunc(slices.Concat(c.Command, c.Args), func(arg string) bool {
+			flag, file, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+			return slices.Contains([]string{file, filepath.Dir(file)}, c.VolumeMounts[i].MountPath) && slices.Contains(asked, flag+"="+at)
+		})
+	}
+	return "no container", false
 }
 
 func TestACertificateOfAClusterCAWithoutALinkRestartsTheAPIServerAlone(t *testing.T) {
@@ -872,10 +910,10 @@ func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 		}
 		beyond := append(network.Public(), network.APIServerEgress...)
 		want := map[string][]networkingv1.NetworkPolicyEgressRule{
-			deploymentName(cp.Name, apiServer):         append(append(network.DNS(), apiServers, etcddruid.ClientEgress(cp)), beyond...),
+			deploymentName(cp.Name, apiServer):         append(append(network.DNS(), apiServers, etcd.ClientEgress(cp)), beyond...),
 			deploymentName(cp.Name, controllerManager): append(network.DNS(), apiServers),
 			deploymentName(cp.Name, scheduler):         append(network.DNS(), apiServers),
-			copyName(cp.Name):                          append(network.DNSOverUDP(), etcddruid.ClientEgress(cp)),
+			copyName(cp.Name):                          append(network.DNSOverUDP(), etcd.ClientEgress(cp)),
 		}
 		policies := append(networkPolicies(cp, network), copyPolicy(cp, "lodia-system", network))
 		if len(policies) != len(want) {
@@ -907,7 +945,7 @@ func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 
 func TestNoTwoClustersGiveAPolicyOneName(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	names := etcddruid.PolicyNames(cp.Name)
+	names := []string{contract.EtcdName(cp.Name)}
 	for _, p := range append(networkPolicies(cp, platformNetwork()), copyPolicy(cp, "lodia-system", platformNetwork())) {
 		names = append(names, p.Name)
 	}

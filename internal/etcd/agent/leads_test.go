@@ -198,7 +198,7 @@ func TestEachRefusalOfTheStoreIsOnThePageAndNoNewestSave(t *testing.T) {
 		{"no answer", "dial tcp: connect: connection refused", func(w *world) { w.store.Close() }},
 		{"no credentials", "the Secret with the store's credentials is not in the pod", func(w *world) { mount(w.t, w.cfg.Store.Credentials, nil) }},
 		{"credentials without a key", "", func(w *world) { mount(w.t, w.cfg.Store.Credentials, map[string]string{"accessKeyID": accessKey}) }},
-		{"another provider", "ProviderUnsupported: Lodia saves on S3 and S3-compatible stores, not on GCS", func(w *world) { w.cfg.Store.Class.Provider = "GCS" }},
+		{"another provider", `ProviderUnsupported: Lodia saves on S3, on stores that speak its API and on Google Cloud Storage, not on "Tape"`, func(w *world) { w.cfg.Store.Class.Provider = "Tape" }},
 		{"a prefix in another spelling", "", func(w *world) { w.cfg.Store.Class.Prefix = "class/" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -374,6 +374,7 @@ func TestAClusterAtRestIsSavedOnceAfterItsClockWasPutElsewhere(t *testing.T) {
 			}
 			before := made()
 			w.clock.put(c.after)
+			w.await("one more is done", func(p etcdpage.Saves) bool { return made() > before && p.Saving == nil })
 			time.Sleep(500 * time.Millisecond)
 			if n := made() - before; n != 1 {
 				t.Errorf("%d saves of one revision were made in 25 passes, want one, and the store has %q", n, w.objects())
@@ -410,6 +411,7 @@ func TestAMemberThatLeadsNoLongerWaitsForNoStorageVersion(t *testing.T) {
 func TestBeforeEtcdsSnapshotNamesAStorageVersionNothingIsSaved(t *testing.T) {
 	w, etcd := beside(t, nil)
 	etcd.version = ""
+	w.put(key(fakeCluster, 5, time.Now().Add(-time.Hour), objectstore.CauseScheduled))
 	w.start()
 	w.await("the directory is read", func(p etcdpage.Saves) bool { return p.Read })
 	w.ask("one")
