@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,8 +206,9 @@ func TestAGenerationThatIsRefusedHalfwayIsTakenBackAndOneThatMayBeWholeIsNot(t *
 
 func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt(t *testing.T) {
 	t.Parallel()
-	for i, lost := range []string{"dev-etcd-client-3", "dev-etcd-ca-3"} {
-		t.Run(lost, func(t *testing.T) {
+	for i, role := range contract.EtcdCertificateRoles() {
+		t.Run(string(role), func(t *testing.T) {
+			lost := contract.EtcdCertificateSecretName("dev", role, 3)
 			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-named-lost-%d", i))
 			rotatedRecord(t, cp, "etcd", true, clock.Now())
 			reconcileOnce(t, r, cp)
@@ -222,6 +224,20 @@ func TestAGenerationThatTheEtcdNamesIsReplacedOnceItIsLostWhateverStandsBeforeIt
 				t.Errorf("the etcd names generation 3, which no member can start with without %s, and no other comes", lost)
 			}
 		})
+	}
+}
+
+func TestCertificatesReadySendsNobodyToTheMembersWhileTheAPIServersHaveYetToTrustANewCA(t *testing.T) {
+	t.Parallel()
+	cp, r, clock := etcdTenant(t, "etcd-servers-wait")
+	rotatedRecord(t, cp, "etcd", false, clock.Now().Add(time.Second))
+	clock.SetTime(clock.Now().Add(2 * time.Second))
+	reconcileOnce(t, r, cp)
+	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
+	reconcileOnce(t, r, cp)
+	expectGenerations(t, cp, 2)
+	if got := certificatesReady(t, cp); got.Status != metav1.ConditionTrue || !strings.HasPrefix(got.Message, "every certificate verifies; ") {
+		t.Errorf("every member is ready and goes on with its certificates, and CertificatesReady is %s: %q, want True: every certificate verifies", got.Status, got.Message)
 	}
 }
 

@@ -2605,9 +2605,13 @@ func TestDatastoreClassDefaults(t *testing.T) {
 	needsEnvtest(t)
 	obj := example(t, "datastoreclass.yaml", "defaults")
 	unstructured.RemoveNestedField(obj.Object, "spec", "backup", "deltaSnapshotPeriodSeconds")
+	unstructured.RemoveNestedField(obj.Object, "spec", "storage", "reclaimPolicy")
 	expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
 	if seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "backup", "deltaSnapshotPeriodSeconds"); seconds != 300 {
-		t.Fatalf("deltaSnapshotPeriodSeconds = %d, want 300", seconds)
+		t.Errorf("deltaSnapshotPeriodSeconds = %d, want 300", seconds)
+	}
+	if policy, _, _ := unstructured.NestedString(obj.Object, "spec", "storage", "reclaimPolicy"); policy != "Retain" {
+		t.Errorf("reclaimPolicy = %q, want Retain: a class that names none keeps the data of a deleted tenant", policy)
 	}
 }
 
