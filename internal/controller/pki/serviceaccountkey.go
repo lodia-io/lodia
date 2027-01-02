@@ -259,7 +259,7 @@ func (r *Part) keyWaits(t *tenant) (reason, message string) {
 			message += ", and pods are refused until their kubelets renew their tokens or are restarted"
 		}
 		if *left.grace == 0 && len(serving) > 0 {
-			message += "; add the new one, key id " + left.signing.ID + ", which signs since " + rfc3339(left.since) + ", to the documents of " + listed(serving)
+			message += "; the documents of " + listed(serving) + " need the new one, key id " + left.signing.ID + ", which signs since " + rfc3339(left.since)
 		}
 		if !restarted {
 			return lodiav1alpha1.ReasonCompleting, message + "; the rotation ends once every API server has restarted" + t.says()

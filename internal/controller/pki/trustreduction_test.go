@@ -20,6 +20,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/volumewatch"
 )
 
 func reductionOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
@@ -263,7 +264,7 @@ func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
 	}
 }
 
-func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
+func TestAStampMovesPastEachThatASecretOrATemplateHas(t *testing.T) {
 	t.Parallel()
 	none := func(time.Time) time.Time { return time.Time{} }
 	ahead := func(start time.Time) time.Time { return start.Add(time.Hour) }
@@ -276,13 +277,20 @@ func TestAStampMovesPastEachThatAComponentMayHaveRestartedFor(t *testing.T) {
 	}{
 		{"a stored stamp ahead of the clock", "dev-client-ca", func(start time.Time) string { return stampOf(ahead(start)) }, none, time.Hour + time.Second},
 		{"another Secret's stamp ahead of the clock", "dev-ca-bundle", func(start time.Time) string { return stampOf(ahead(start)) }, none, time.Hour + time.Second},
+		{"the time beside a certificate ahead of the clock", "dev-apiserver-serving", func(start time.Time) string { return stampOf(ahead(start)) }, none, time.Hour + time.Second},
 		{"a template's stamp ahead of the clock", "dev-client-ca", stampOf, ahead, time.Hour + time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, now, start := stampedTenant(t, "trust-"+strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(c.name, "'", ""), " ", "-")))
 			stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 			storeBundle(t, cp, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)
-			updateSecret(t, cp, c.secret, func(s *corev1.Secret) { s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = c.stored(start) })
+			updateSecret(t, cp, c.secret, func(s *corev1.Secret) {
+				if _, restarts := s.Annotations[lodiav1alpha1.RestartTimeAnnotation]; restarts {
+					s.Annotations[lodiav1alpha1.RestartTimeAnnotation] = c.stored(start)
+				} else {
+					s.Data[volumewatch.TimeFile] = []byte(c.stored(start))
+				}
+			})
 			now.SetTime(start.Add(time.Minute))
 			if answered := answer(t, r, freshControlPlane(t, cp), pki.Seen{Secrets: labelledSecrets(t, cp), TemplateTime: c.template(start)}, &pki.Memory{}); answered.Err != nil {
 				t.Fatal(answered.Err)

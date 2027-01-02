@@ -20,7 +20,6 @@ Decided 2026-12-26.
   A query takes [about 2 KB](https://github.com/coredns/coredns/blob/v1.15.0/plugin/forward/README.md#syntax), so 32 full zones hold about 64 MB of the 170 MiB.
 - Only the schema can tell the owner of a mistake.
   With a Corefile that it cannot load, a running CoreDNS [logs an error and keeps the old one](https://github.com/coredns/coredns/blob/v1.15.0/plugin/reload/reload.go#L131-L137), and a new one [exits](https://github.com/coredns/coredns/blob/v1.15.0/coremain/run.go#L84-L88).
-- An address has one spelling, so the schema takes an IPv6 address in brackets only beside a port.
 
 ## Rejected
 

@@ -44,6 +44,7 @@ KO = go run github.com/google/ko@v0.19.1
 YQ = go run github.com/mikefarah/yq/v4@v4.54.1
 CRANE = go run github.com/google/go-containerregistry/cmd/crane@v0.22.1
 CRD_REF_DOCS = go run github.com/elastic/crd-ref-docs@v0.3.0
+STORAGE_TESTBENCH = github.com/googleapis/storage-testbench@v0.67.0
 KUBE_API_LINTER = go run sigs.k8s.io/kube-api-linter/cmd/golangci-lint-kube-api-linter@v0.0.0-20261030144752-d90122c89087
 IMAGE_REGISTRY = ghcr.io/lodia-io
 CHART_REGISTRY = ghcr.io/lodia-io/charts
@@ -137,6 +138,17 @@ test-rest: etcd kube-scheduler ## the tests of RACE_PACKAGES with the race detec
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) go test -count=1 -run '^(TestAStatefulSetCreatedBetweenTheTwoReadsOfAPassKeepsItsBirth|TestARenderForNoneStoredConflictsWithAStatefulSetThatStands)$$' ./internal/etcd
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(ETCD_BINARIES) go test -count=1 -run '^TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer$$' ./internal/controller/datastore
 	cd api && go test ./...
+
+.PHONY: store-servers
+store-servers: ## what internal/objectstore promises of every store, against Google's storage-testbench, built from its own Dockerfile and run in a container that is deleted afterwards
+	docker build --tag lodia.local/storage-testbench "https://$(subst @,.git#,$(STORAGE_TESTBENCH))"
+	@container="$$(docker run --detach --rm --publish 127.0.0.1::9000 lodia.local/storage-testbench)" || exit 1; \
+	trap 'docker rm --force "$$container" > /dev/null' EXIT; \
+	server="http://$$(docker port "$$container" 9000)"; \
+	curl --silent --show-error --fail --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors "$$server" || { docker logs "$$container"; exit 1; }; \
+	out="$$(LODIA_STORE_SERVER_GCS="$$server" go test -count=1 -v -run '^TestAServerOfOthersKeepsThePromises$$' ./internal/objectstore 2>&1)"; status=$$?; echo "$$out"; \
+	[ $$status = 0 ] || { docker logs "$$container"; exit 1; }; \
+	echo "$$out" | grep -q '^--- PASS: TestAServerOfOthersKeepsThePromises ' && ! echo "$$out" | grep -e '--- SKIP' || { echo "the server was not asked for every promise"; exit 1; }
 
 .PHONY: fleet
 fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; with FLEET_DELAY each request of the operator to the API server but a watch waits about that long, and the fleet is only created; the report and the logs go to FLEET_DIR
@@ -460,7 +472,7 @@ e2e-last-release: ## an upgrade of Lodia from the newest chart on ghcr.io to the
 e2e-rotation: E2E_TAGS = e2e,rotation
 e2e-rotation: E2E_TIMEOUT = 110m
 e2e-rotation: E2E_RUN = $(E2E_ROTATION_TEST)
-e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation with one of the ServiceAccount key and one of the encryption key beside it, then one of etcd's CA and one of the front proxy's, and beside the last three CAs' a kubelet signer rotation with a grace in which one of the nodes joins again, and a kubelet signer rotation with no grace, on a kind cluster of its own that it deletes afterwards; E2E_ROTATION_TEST=TestKeysLostUnderTwoNodes or TestTheManagementClusterFromYesterday runs the commands of the pages for a lost key or a restored management cluster instead
+e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of Lodia's own kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig and with the one that the commands of docs/runbooks/ca-key.md make, then a cluster CA rotation with one of the ServiceAccount key, whose grace ends after a restart of the kubelets, and one of the encryption key beside it, then one of etcd's CA and one of the front proxy's, and beside the last three CAs' a kubelet signer rotation with a grace in which one of the nodes joins again, and a kubelet signer rotation with no grace, on a kind cluster of its own that it deletes afterwards; E2E_ROTATION_TEST=TestKeysLostUnderTwoNodes or TestTheManagementClusterFromYesterday runs the commands of the pages for a lost key or a restored management cluster instead
 	$(e2e-on-kind)
 
 .PHONY: e2e-every-rotation

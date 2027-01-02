@@ -14,6 +14,7 @@ import (
 )
 
 func TestAWorkloadIsRolledOutOnlyOnceItsControllerHasSeenItsGeneration(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		kind string
@@ -32,6 +33,7 @@ func TestAWorkloadIsRolledOutOnlyOnceItsControllerHasSeenItsGeneration(t *testin
 }
 
 func TestAWorkloadWhoseReadIsRefusedIsNotReportedMissing(t *testing.T) {
+	t.Parallel()
 	inventory := inventoryListing(t, []entry{configMap, dns})
 	api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

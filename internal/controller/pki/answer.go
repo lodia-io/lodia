@@ -37,7 +37,6 @@ type Answered struct {
 // Answer is what a run has found of a ControlPlane's certificates and keys once it has written them.
 // It stays in memory, so it holds no private key and no Secret.
 type Answer struct {
-	Generation   int64
 	Certificates metav1.Condition
 	// EtcdGeneration is the newest complete one of the etcd certificates, and 0 while there is none.
 	EtcdGeneration int
@@ -188,7 +187,7 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 		t.wakeAt(t.now.Add(time.Minute))
 	}
 	out := &Answer{
-		Generation: t.cp.Generation, Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
+		Certificates: certificates, RestartTimes: map[lodiav1alpha1.Secret]time.Time{},
 		EtcdGeneration: t.completeEtcdGeneration(), notAfter: t.notAfter(),
 	}
 	if ca := readRecord(t.existing[t.name("cakey-"+clusterCA)]).own; ca != nil && len(t.pending) == 0 {

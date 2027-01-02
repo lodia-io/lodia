@@ -96,6 +96,7 @@ func expectClusterCATime(t *testing.T, cp *lodiav1alpha1.ControlPlane, when stri
 }
 
 func TestTheClusterCAsTimeFollowsTheTenantsOwnCopies(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-cluster-ca")
 	pass := func(when string, bundle []byte, want time.Time) {
 		t.Helper()
@@ -131,6 +132,7 @@ func TestTheClusterCAsTimeFollowsTheTenantsOwnCopies(t *testing.T) {
 }
 
 func TestAClusterInfoThatMovesOrIsLostHasTheNewClusterCAAtOnce(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-cluster-ca-moves")
 	_, stamp := clusterBundle(t, cp)
 	reportControllerManagerRolledFor(t, cp, stamp)
@@ -156,6 +158,7 @@ func TestAClusterInfoThatMovesOrIsLostHasTheNewClusterCAAtOnce(t *testing.T) {
 }
 
 func TestAClusterInfoKeepsItsBundleAlsoWhileTheTenantRefusesAnotherAddon(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-cluster-ca-refusing")
 	first, stamp := clusterBundle(t, cp)
 	publishRootCA(t, admin, first)
@@ -177,6 +180,7 @@ func TestAClusterInfoKeepsItsBundleAlsoWhileTheTenantRefusesAnotherAddon(t *test
 }
 
 func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca")
 	_, stamp := clusterBundle(t, cp)
 	moveEndpoint(t, cp)
@@ -214,6 +218,7 @@ func TestAHeldTenantIsToldANewClusterCAAndNothingElse(t *testing.T) {
 }
 
 func TestAHeldPassLeavesClusterInfoLeadingWhereItDoes(t *testing.T) {
+	t.Parallel()
 	const moved = "[https://203.0.113.77:31443]"
 	cp, admin, r := boundTenant(t, "tenant-held-moved")
 	first, stamp := clusterBundle(t, cp)
@@ -245,6 +250,7 @@ func TestAHeldPassLeavesClusterInfoLeadingWhereItDoes(t *testing.T) {
 }
 
 func TestAHeldPassWritesNoServerThatItReadInClusterInfo(t *testing.T) {
+	t.Parallel()
 	cp, admin, r := boundTenant(t, "tenant-held-edited")
 	stored := func() *corev1.ConfigMap {
 		return get(t, admin, &corev1.ConfigMap{}, metav1.NamespacePublic, "cluster-info")
@@ -280,6 +286,7 @@ func TestAHeldPassWritesNoServerThatItReadInClusterInfo(t *testing.T) {
 }
 
 func TestAHeldTenantThatRefusesTheNewClusterCASaysSo(t *testing.T) {
+	t.Parallel()
 	cp, admin := heldTenant(t, "tenant-held-cluster-ca-refused")
 	refuseConfigMapIn(t, admin, metav1.NamespacePublic, "cluster-info")
 	bundle, next := addAClusterCA(t, cp, "cluster-ca@1")

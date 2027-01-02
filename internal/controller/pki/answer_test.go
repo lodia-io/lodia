@@ -773,8 +773,8 @@ func TestTheAnswerIsOfTheSecretsThatTheRunLeaves(t *testing.T) {
 		return answered.Answer
 	}
 	first, _, third := answers(), answers(), answers()
-	if third.Generation != cp.Generation || third.EtcdGeneration != first.EtcdGeneration {
-		t.Errorf("the answer is of generation %d and names etcd's %d, want %d and %d", third.Generation, third.EtcdGeneration, cp.Generation, first.EtcdGeneration)
+	if third.Certificates.ObservedGeneration != cp.Generation || third.EtcdGeneration != first.EtcdGeneration {
+		t.Errorf("the answer is of generation %d and names etcd's %d, want %d and %d", third.Certificates.ObservedGeneration, third.EtcdGeneration, cp.Generation, first.EtcdGeneration)
 	}
 	stamps := func(a *pki.Answer) map[string]string {
 		out := map[string]string{}

@@ -33,11 +33,8 @@ func (s Store) own() objectstore.Location {
 	return location
 }
 
-// bucket is a handle with the credentials of one generation, and what of them no word may hold.
-type bucket struct {
-	*objectstore.Handle
-	secrets []string
-}
+// bucket is a handle with the credentials of one generation.
+type bucket struct{ *objectstore.Handle }
 
 type worded struct {
 	words string
@@ -56,39 +53,29 @@ func (s Store) open() (*bucket, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &bucket{}
-	// What cannot be read is refused below.
-	if read, err := objectstore.ParseS3(files); err == nil {
-		b.secrets = []string{read.SecretAccessKey, read.AccessKeyID}
+	h, err := objectstore.Open(s.own(), files)
+	if err != nil {
+		return nil, storeSays(err)
 	}
-	if b.Handle, err = objectstore.Open(s.own(), files); err != nil {
-		return nil, b.says(err)
-	}
-	return b, nil
+	return &bucket{h}, nil
 }
 
-// says puts a failure of the store into words, unless it has its own.
-func (b *bucket) says(err error) error {
+// storeSays puts a failure of the store into one line of words, unless it has its own.
+func storeSays(err error) error {
 	if err == nil {
 		return nil
 	}
 	if own, ok := errors.AsType[*worded](err); ok {
 		return own
 	}
-	words := strings.Join(strings.Fields(objectstore.Quote(err)), " ")
-	for _, secret := range b.secrets {
-		if secret != "" {
-			words = strings.ReplaceAll(words, secret, "…")
-		}
-	}
-	return &worded{words: words, cause: err}
+	return &worded{words: strings.Join(strings.Fields(objectstore.Quote(err)), " "), cause: err}
 }
 
 // saves lists the saves of one cluster, with their sizes by their keys.
 func (b *bucket) saves(ctx context.Context, cluster etcdpage.ID) ([]objectstore.Save, map[string]int64, error) {
 	objects, err := b.List(ctx, saveDirectory(cluster))
 	if err != nil {
-		return nil, nil, b.says(err)
+		return nil, nil, storeSays(err)
 	}
 	saves, sizes := make([]objectstore.Save, 0, len(objects)), make(map[string]int64, len(objects))
 	for _, object := range objects {

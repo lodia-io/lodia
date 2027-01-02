@@ -271,8 +271,8 @@ func TestARotationOfTheClusterCARunsToCompleted(t *testing.T) {
 	reportClusterCATaken(t, cp)
 	clock.SetTime(clock.Now().Add(time.Minute))
 	reconcileOnce(t, r, cp)
-	want = "every node that joined before " + stampOf(clock.Now().Add(15*time.Minute)) +
-		" and every kubeconfig from before it still trust the old cluster CA: if its key leaked, replace them; join commands and MachinePools that pin it no longer work, see https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
+	want = "every node and kubeconfig from before " + stampOf(clock.Now().Add(15*time.Minute)) +
+		" still trusts the old cluster CA: if its key or a certificate of it leaked, replace them; join commands and MachinePools that pin it fail, see https://docs.lodia.io/guides/rotate-cluster-ca/#after-the-rotation"
 	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); message != want {
 		t.Errorf("Completed says %q, want %q", message, want)
 	}
@@ -358,9 +358,9 @@ func TestTheFifthRotationCutsOffWhoeverFollowedNoneOfTheFourBefore(t *testing.T)
 		o := newRotation(t, cp, "rotate-"+strconv.Itoa(n), 0, ofClusterCA)
 		s := clusterEnded(t, r, clock, cp, o)
 		cas = append(cas, s.ca)
-		next := "no longer work, see "
+		next := "that pin it fail, see "
 		if n >= 4 {
-			next = "no longer work; the next rotation cuts off those from before " + stampOf(cas[n-3].NotBefore.Add(5*time.Minute+15*time.Minute)) + ", see "
+			next = "that pin it fail; the next rotation cuts off those from before " + stampOf(cas[n-3].NotBefore.Add(5*time.Minute+15*time.Minute)) + ", see "
 		}
 		if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, next) {
 			t.Errorf("the object of rotation %d says %q, want %q in it", n, message, next)

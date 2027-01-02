@@ -68,6 +68,7 @@ func configHash(t *testing.T, admin *tenantClient) string {
 }
 
 func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) {
+	t.Parallel()
 	const at, moved = "cluster-info [https://203.0.113.10:443], kube-proxy [https://203.0.113.10:443], EndpointSlice default/kubernetes [203.0.113.10] [443]",
 		"cluster-info [https://203.0.113.77:31443], kube-proxy [https://203.0.113.77:31443], EndpointSlice default/kubernetes [203.0.113.77] [31443]"
 	cp, admin := heldTenant(t, "tenant-endpoint-moved")
@@ -134,6 +135,7 @@ func decide(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *testing.T) {
+	t.Parallel()
 	const at, moved = "cluster-info [https://203.0.113.10:443], kube-proxy [https://203.0.113.10:443], EndpointSlice default/kubernetes [203.0.113.10] [443]",
 		"cluster-info [https://203.0.113.77:31443], kube-proxy [https://203.0.113.77:31443], EndpointSlice default/kubernetes [203.0.113.77] [31443]"
 	for _, c := range []struct {
@@ -154,6 +156,7 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			cp, admin := heldTenant(t, c.namespace)
 			update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 				now := time.Now().UTC()
@@ -306,6 +309,7 @@ func answeredTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane
 const coreDNSDeployment = "/apis/apps/v1/namespaces/kube-system/deployments/coredns"
 
 func TestTenantReportsNoEndpointBeforeItAppliesTheAddonsInFull(t *testing.T) {
+	t.Parallel()
 	cp, a, r := answeredTenant(t, "tenant-report-first")
 	_, stamp, _ := bundleOf(t, cp)
 	reportRolledFor(t, cp, stamp)
@@ -320,6 +324,7 @@ func TestTenantReportsNoEndpointBeforeItAppliesTheAddonsInFull(t *testing.T) {
 }
 
 func TestTenantReportsTheEndpointItsWritesOfTheObjectsThatNameItRendered(t *testing.T) {
+	t.Parallel()
 	const slice = "/apis/discovery.k8s.io/v1/namespaces/default/endpointslices/kubernetes"
 	left := map[string]string{"group": "", "version": "v1", "kind": "ConfigMap", "namespace": "kube-system", "name": "left"}
 	moved := lodiav1alpha1.EndpointStatus{

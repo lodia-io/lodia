@@ -73,10 +73,10 @@ func (f Fetch) run(ctx context.Context) (object string, size int64, err error) {
 	}
 	body, _, err := b.Get(ctx, object)
 	if err != nil {
-		return "", 0, fmt.Errorf("get %s: %w", object, b.says(err))
+		return "", 0, fmt.Errorf("get %s: %w", object, storeSays(err))
 	}
 	defer func() { _ = body.Close() }()
-	if size, err = f.unpack(&line{from: body, says: b.says}); err != nil {
+	if size, err = f.unpack(&line{from: body}); err != nil {
 		_ = os.Remove(filepath.Join(f.Directory, partial))
 		return "", 0, fmt.Errorf("%s: %w", object, err)
 	}
@@ -104,14 +104,13 @@ func (f Fetch) newest(ctx context.Context, b *bucket) (string, error) {
 // line is an object's body, and keeps the failure that is the connection's and not the object's.
 type line struct {
 	from   io.Reader
-	says   func(error) error
 	failed error
 }
 
 func (l *line) Read(p []byte) (int, error) {
 	n, err := l.from.Read(p)
 	if err != nil && err != io.EOF {
-		l.failed = l.says(err)
+		l.failed = storeSays(err)
 	}
 	return n, err
 }

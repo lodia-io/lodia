@@ -126,15 +126,18 @@ func (a *Agent) send(ctx context.Context, giveUp context.CancelCauseFunc, v view
 	err = b.Put(ctx, key, body)
 	if err != nil {
 		a.left = append(a.left, leftover{key: key, seen: a.now(), stands: true})
+		a.unmade[key] = nowhere
 		if !errors.Is(err, objectstore.ErrOutcomeUnknown) {
-			return steady(b.says(err), key)
+			return steady(storeSays(err), key)
 		}
+		// The doubt is of the last request alone, so that everything was sent.
+		a.unmade[key] = body.sent
 	}
-	saves, sizes, unlisted := b.saves(ctx, v.cluster)
+	saves, sizes, unlisted := a.saves(ctx, b, v.cluster)
 	switch held, listed := sizes[key]; {
 	case unlisted == nil && listed && held == body.sent:
 	case err != nil:
-		return steady(b.says(err), key)
+		return steady(storeSays(err), key)
 	case unlisted != nil:
 		return says("the store does not show what it took: " + unlisted.Error())
 	default:
@@ -153,7 +156,8 @@ func steady(err error, key string) error {
 }
 
 // newest is the revision of the cluster's newest save, and whether etcd's differs from it.
-// Where etcd is behind it the directory is read again, since a person may have taken the newer saves away.
+// The directory is read again where etcd is behind it, since a person may have taken the newer saves away, and after a save whose Put failed.
+// Until a store then lists, it gets no other save: none would count, uploads that nobody sees would fill it, and their names pile up in unmade.
 func (a *Agent) newest(ctx context.Context, b *bucket, v view, at stand) (revision int64, moved bool, err error) {
 	known := func() (int64, bool) {
 		a.mu.Lock()
@@ -165,8 +169,8 @@ func (a *Agent) newest(ctx context.Context, b *bucket, v view, at stand) (revisi
 		return save.Revision, ok
 	}
 	revision, ok := known()
-	if ok && at.revision < revision {
-		saves, _, err := b.saves(ctx, v.cluster)
+	if ok && at.revision < revision || len(a.unmade) > 0 {
+		saves, _, err := a.saves(ctx, b, v.cluster)
 		if err != nil {
 			return 0, false, err
 		}
@@ -184,10 +188,13 @@ func (a *Agent) stays(v view, moment time.Time) {
 	}
 }
 
+// begins puts off a save whose name the agent knows, made or failed, until a pass in another second.
+// A Put of that name would take the place of the save that was made, and its failure would hide or delete it.
 func (a *Agent) begins(v view, save objectstore.Save, r *request) bool {
+	_, failed := a.unmade[save.Key()]
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.state.view != v {
+	if a.state.view != v || failed || slices.Contains(a.state.known.saves, save) {
 		return false
 	}
 	a.state.saving = &etcdpage.Saving{Revision: save.Revision, Cause: string(save.Cause), Since: a.wall().Truncate(time.Second)}
