@@ -143,7 +143,7 @@ func TestAGenerationOfEtcdsCertificatesIsOneLineOnceItIsWhole(t *testing.T) {
 	ca := testCA(t)
 	for fails, want := range map[int][]string{
 		0: {fmt.Sprintf(`"level"=0 "msg"="wrote a new generation of etcd's certificates" "generation"=2 "expires"=%q`, issuedAt.Add(24*time.Hour).Format(time.RFC3339))},
-		5: nil,
+		4: nil,
 	} {
 		applies := 0
 		r := &Part{LeafLifetime: 24 * time.Hour, Client: applying(nil, func() error {
@@ -166,8 +166,8 @@ func TestAGenerationOfEtcdsCertificatesIsOneLineOnceItIsWhole(t *testing.T) {
 		if err := r.writeEtcd(ctx, tn, g); err != nil {
 			t.Fatal(err)
 		}
-		if applies != 5 || !slices.Equal(lines, want) {
-			t.Errorf("a generation whose write %d fails took %d writes and logged %q, want 5 and %q", fails, applies, lines, want)
+		if applies != 4 || !slices.Equal(lines, want) {
+			t.Errorf("a generation whose write %d fails took %d writes and logged %q, want 4 and %q", fails, applies, lines, want)
 		}
 	}
 }

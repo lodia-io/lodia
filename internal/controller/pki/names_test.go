@@ -75,7 +75,7 @@ func TestReservedNames(t *testing.T) {
 		{"dev-encryption-config", true, 0},
 		{"dev-etcd-ca", true, 0},
 		{"dev-etcd-ca-1", true, 1},
-		{"dev-etcd-backup-restore-12", true, 12},
+		{"dev-etcd-client-12", true, 12},
 		{"dev-etcd-ca-01", false, 0},
 		{"dev-etcd-ca-0", false, 0},
 		{"dev-etcd-ca-x", false, 0},

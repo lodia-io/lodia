@@ -99,7 +99,7 @@ func (w *internalWorld) follow() {
 	w.t.Helper()
 	secrets := secretsOf(w.t, w.cp)
 	for name := range secrets {
-		if g := etcdGeneration(name); g > w.named && len(generationOf(secrets, g)) == 5 {
+		if g := etcdGeneration(name); g > w.named && len(generationOf(secrets, g)) == 4 {
 			w.named = g
 		}
 	}
@@ -208,7 +208,7 @@ func (w *internalWorld) look(when string) {
 				w.accepts(apiServersApart, when, m.server, m.ca, a.etcdClient, a.etcdCA, service)
 			}
 		}
-		if of := generationOf(secretsOf(w.t, w.cp), w.named); len(of) == 5 {
+		if of := generationOf(secretsOf(w.t, w.cp), w.named); len(of) == 4 {
 			w.accepts(lodiaApart, when, m.server, m.ca, of["client"], of["ca"], service)
 		}
 	}
@@ -623,7 +623,7 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 		}, []string{"dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"}, "dev-etcd-client-2"},
 		{"the key and every generation are lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *pki.Part, _ *clocktesting.FakePassiveClock) {
 			newRotation(t, cp, "rotate", 0, etcdPair.of, replacing)
-		}, []string{"dev-cakey-etcd", "dev-etcd-ca-1", "dev-etcd-server-1", "dev-etcd-client-1", "dev-etcd-peer-1", "dev-etcd-backup-restore-1"}, "dev-etcd-client-2"},
+		}, []string{"dev-cakey-etcd", "dev-etcd-ca-1", "dev-etcd-server-1", "dev-etcd-client-1", "dev-etcd-peer-1"}, "dev-etcd-client-2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-pair-stays-%d", i))

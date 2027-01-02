@@ -739,7 +739,7 @@ func TestTheAnswerNamesTheNewestWholeGenerationOfItsOwn(t *testing.T) {
 
 	third := func(change func(*corev1.Secret)) {
 		t.Helper()
-		for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
+		for _, role := range []string{"ca", "server", "client", "peer"} {
 			updateSecret(t, cp, "dev-etcd-"+role+"-3", change)
 		}
 	}

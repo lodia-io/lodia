@@ -19,11 +19,10 @@ import (
 type EtcdCertificateRole string
 
 const (
-	EtcdCARole            EtcdCertificateRole = "ca"
-	EtcdServerRole        EtcdCertificateRole = "server"
-	EtcdClientRole        EtcdCertificateRole = "client"
-	EtcdPeerRole          EtcdCertificateRole = "peer"
-	EtcdBackupRestoreRole EtcdCertificateRole = "backup-restore"
+	EtcdCARole     EtcdCertificateRole = "ca"
+	EtcdServerRole EtcdCertificateRole = "server"
+	EtcdClientRole EtcdCertificateRole = "client"
+	EtcdPeerRole   EtcdCertificateRole = "peer"
 )
 
 // ClientCAKeySecret is the client CA with its key, a kubernetes.io/tls Secret that the builder writes.
@@ -41,7 +40,7 @@ const (
 )
 
 func EtcdCertificateRoles() []EtcdCertificateRole {
-	return []EtcdCertificateRole{EtcdCARole, EtcdServerRole, EtcdClientRole, EtcdPeerRole, EtcdBackupRestoreRole}
+	return []EtcdCertificateRole{EtcdCARole, EtcdServerRole, EtcdClientRole, EtcdPeerRole}
 }
 
 func EtcdCertificateSecretName(controlPlane string, role EtcdCertificateRole, generation int) string {
@@ -103,7 +102,7 @@ func EtcdCertificateNames(namespace, controlPlane string, role EtcdCertificateRo
 	}
 	members := forms(EtcdMemberHost(namespace, controlPlane, "*"))
 	switch role {
-	case EtcdServerRole, EtcdBackupRestoreRole:
+	case EtcdServerRole:
 		client, headless := forms(ServiceHost(namespace, EtcdClientServiceName(controlPlane))), forms(ServiceHost(namespace, EtcdName(controlPlane)))
 		return slices.Concat(client, headless, members, []string{"localhost"}), []net.IP{net.IPv4(127, 0, 0, 1)}
 	case EtcdPeerRole:
@@ -192,7 +191,7 @@ const (
 	ControllerManagerRetryPeriod   = 2 * time.Second
 )
 
-// These keys of the operator's defaults.resources name no container of a Deployment, but etcd and its backup-restore sidecar.
+// These keys of the operator's defaults.resources name no container of a Deployment, but etcd and what saves it.
 const (
 	EtcdResources          = "etcd"
 	BackupRestoreResources = "etcd-backup-restore"

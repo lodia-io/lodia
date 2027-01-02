@@ -166,7 +166,7 @@ func TestAGenerationThatNoMemberCanStartWithIsReplacedAtOnce(t *testing.T) {
 	if secrets["dev-etcd-client-1"] != nil || secrets["dev-etcd-client-2"] == nil {
 		t.Error("a Secret of generation 1 that is gone was written again in its place, and not a second generation")
 	}
-	for _, role := range []string{"ca", "server", "peer", "backup-restore"} {
+	for _, role := range []string{"ca", "server", "peer"} {
 		if secrets["dev-etcd-"+role+"-1"] == nil {
 			t.Errorf("%s of generation 1 has left before every member runs the second", role)
 		}

@@ -317,8 +317,8 @@ func (r *Part) issue(ctx context.Context, t *tenant) error {
 		return err
 	}
 	if t.internal[etcdCA].own != nil {
-		// Last of all. A quota's last place goes to a single create before, and not to one of these five.
-		// And with a generation the first Etcd can come, after which no CA or key is made any more (docs/decisions/lost-keys-are-put-back.md).
+		// Last of all. A quota's last place goes to a single create before, and not to one of these four.
+		// And with a generation the first etcd can come, after which no CA or key is made any more (docs/decisions/lost-keys-are-put-back.md).
 		if err := r.etcd(ctx, t); err != nil {
 			return err
 		}

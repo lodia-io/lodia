@@ -233,7 +233,7 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 
 // writeEtcd writes a generation whole and immutable: etcd-druid restarts no member for new content under an old name.
 // One that is refused halfway it takes back: the next try has another number, so each would leave a half.
-// After a write without an answer all five may be there, and another operator may have the Etcd name them.
+// After a write without an answer all four may be there, and another operator may have the StatefulSet name them.
 func (r *Part) writeEtcd(ctx context.Context, t *tenant, g etcdGeneration) error {
 	pem, err := certs.Bundle(g.roots...)
 	if err != nil {
@@ -291,7 +291,6 @@ func (t *tenant) etcdProfiles() []etcdProfile {
 	return []etcdProfile{
 		profile(contract.EtcdServerRole, n, serverClientAuth),
 		profile(contract.EtcdPeerRole, n+"-peer", serverClientAuth),
-		profile(contract.EtcdBackupRestoreRole, n+"-backup-restore", serverAuth),
 		profile(contract.EtcdClientRole, n+"-client", clientAuth),
 	}
 }
