@@ -63,6 +63,7 @@ func TestATenantThatNeverCompletesTLSEndsTheBindWithinTenSecondsAndKeepsTheStatu
 	start := time.Now()
 	_, err = r.Reconcile(t.Context(), request)
 	elapsed := time.Since(start)
+	lab(t.Name(), elapsed)
 	if err == nil {
 		t.Fatal("a pass whose tenant answered nothing succeeded")
 	}
@@ -186,6 +187,7 @@ func TestAHandshakeHeldPastItsTimeoutGivesItsPlaceBackAndTheNextPassDialsAfterwa
 	if _, err := r.Reconcile(t.Context(), request); err == nil {
 		t.Fatal("a pass whose tenant held its handshake succeeded")
 	}
+	lab(t.Name(), time.Since(start))
 	if elapsed := time.Since(start); elapsed < 9*time.Second || elapsed > 12*time.Second {
 		t.Errorf("the pass took %s, want the 10 s of a handshake", elapsed)
 	}
@@ -226,6 +228,7 @@ func TestTheBindThroughTheBootstrapEndsWithinTwentySeconds(t *testing.T) {
 	start := time.Now()
 	_, err := r.Reconcile(ctx, request)
 	elapsed := time.Since(start)
+	lab(t.Name(), elapsed)
 	if err == nil {
 		t.Fatal("a pass whose tenant forbids lodia:operator and then answers nothing succeeded")
 	}

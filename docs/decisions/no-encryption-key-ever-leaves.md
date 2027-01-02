@@ -58,8 +58,8 @@ A `Backup` takes its keys only from a file that a look has found complete.
 - With a grace of 0, a management cluster back from a copy of before loses what the new key wrote, unless a pod or the owner still has the file.
 - One Secret that a webhook refuses holds a rotation open.
   The next one starts once the first object is deleted and its key writes.
-- Each Secret written again takes room in etcd until the next compaction, so Lodia stops at nine tenths of the quota.
-  Large Secrets can still fill an etcd whose free pages are scattered, and [that is mended](free-a-full-etcd.md).
+- A Secret written again takes up to [twice its size](https://github.com/etcd-io/bbolt/blob/v1.3.12/node.go#L273-L337) until etcd compacts.
+  A pass asks for etcd's size on its way and stops at nine tenths of the quota, or before [the file](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/quota.go#L127-L135) reaches it.
 - Without that metric, which is alpha, rotations would wait.
 - A pod that comes with the older file between two questions, or after the last, writes with the key before.
   The next daily look has those Secrets written again.

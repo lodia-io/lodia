@@ -5,6 +5,7 @@ package datastore_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -99,6 +100,11 @@ type encryptedTenant struct {
 
 func encrypted(t *testing.T, name string, cfg testetcd.Config, file []byte) *encryptedTenant {
 	t.Helper()
+	return encryptedIn(t, name, testetcd.Start(t, cfg).ClientURL, cfg.QuotaBackendBytes, file)
+}
+
+func encryptedIn(t *testing.T, name, endpoint string, quota int64, file []byte) *encryptedTenant {
+	t.Helper()
 	e := &encryptedTenant{shows: map[string][]byte{}, silent: map[string]bool{}, refuses: map[string]metav1.Status{}, size: 100}
 	server := httptest.NewTLSServer(http.HandlerFunc(e.serve))
 	t.Cleanup(server.Close)
@@ -111,7 +117,7 @@ func encrypted(t *testing.T, name string, cfg testetcd.Config, file []byte) *enc
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.begins(t, name, testetcd.Start(t, cfg).ClientURL, cfg.QuotaBackendBytes, file, kubeconfig, server.Listener.Addr().String())
+	e.begins(t, name, endpoint, quota, file, kubeconfig, server.Listener.Addr().String())
 	return e
 }
 
@@ -121,7 +127,7 @@ func (e *encryptedTenant) begins(t *testing.T, name, endpoint string, quota int6
 	for _, ready := range []string{lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAccessReady} {
 		cp.Status.Conditions = append(cp.Status.Conditions, metav1.Condition{Type: ready, Status: metav1.ConditionTrue, Reason: "Example", LastTransitionTime: metav1.NewTime(sampledAt)})
 	}
-	etcd.Spec.Etcd.Quota = resource.NewQuantity(max(quota, spaceQuota), resource.BinarySI)
+	etcd.Spec.Etcd.Quota = resource.NewQuantity(cmp.Or(quota, spaceQuota), resource.BinarySI)
 	owned := func(suffix, dataKey string, data []byte) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Namespace: cp.Namespace, Name: cp.Name + "-" + suffix, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}, OwnerReferences: etcd.OwnerReferences,
@@ -634,23 +640,21 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20
 	e := encrypted(t, "bounded", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
-	cp, etcd := sampledControlPlane(e.key.Name, e.controlPlane(t).UID)
-	e.edit(t, etcd, func() { etcd.Spec.Etcd.Quota = resource.NewQuantity(quota, resource.BinarySI) })
 	e.size = 4 << 10
+	asked := 0
+	e.dials(func(c *clientv3.Client) {
+		c.Maintenance = askedMaintenance{c.Maintenance, func() error { asked++; return nil }}
+	})
 	names := numbered("web", 2_000)
 	e.put(t, "key-1", names...)
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	used := func() int64 {
-		status, err := e.etcd.Status(t.Context(), e.endpoint)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return status.DbSizeInUse
-	}
-	before := used()
 	status, _ := e.pass(t)
-	if written := e.on(t)["key-2"]; status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) || written == 0 || before+int64(written*e.size) > quota/10*9 {
-		t.Fatalf("with %d bytes in use of %d a pass wrote %d values of %d bytes again and reports %+v, want some, none past nine tenths, and the wait", before, quota, written, e.size, status)
+	after := e.committed(t)
+	if written := e.on(t)["key-2"]; status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) || written == 0 || after.DbSizeInUse > quota/100*91 {
+		t.Fatalf("a pass wrote %d values of %d bytes again, reports %+v and leaves %d bytes of %d in use, want some, the wait, and nine tenths", written, e.size, status, after.DbSizeInUse, quota)
+	}
+	if asked > 40 {
+		t.Errorf("the pass asked etcd %d times for its size, want some tens at most", asked)
 	}
 	for range 100 {
 		response, err := e.etcd.Get(t.Context(), "/")
@@ -664,7 +668,7 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if status != e.at(version) || e.on(t)["key-2"] != len(names) {
-		t.Errorf("once etcd has room again %s reports %+v and the values are on %v, want all on key-2", cp.Name, status, e.on(t))
+		t.Errorf("once etcd has room again the status is %+v and the values are on %v, want all on key-2", status, e.on(t))
 	}
 }
 
@@ -672,10 +676,8 @@ func TestARefusedSecretTakesNoRoomFromTheOthers(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20
 	e := encrypted(t, "roomy", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
-	_, etcd := sampledControlPlane(e.key.Name, e.controlPlane(t).UID)
-	e.edit(t, etcd, func() { etcd.Spec.Etcd.Quota = resource.NewQuantity(quota, resource.BinarySI) })
-	e.size = 1 << 20
-	for _, name := range numbered("held", 8) {
+	e.size = 128 << 10
+	for _, name := range numbered("held", 64) {
 		e.put(t, "key-1", name)
 		e.refuses[name] = tenantAnswer(http.StatusForbidden, "no")
 	}
@@ -683,7 +685,7 @@ func TestARefusedSecretTakesNoRoomFromTheOthers(t *testing.T) {
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	want := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "Secret held/00000, which is refused by the tenant's API server: no"}
 	if status, _ := e.pass(t); status != want || e.on(t)["key-2"] != 1 {
-		t.Errorf("behind eight refused Secrets of 1 MiB in an etcd of 16 the status is %+v and the values are on %v, want %+v and one on key-2", status, e.on(t), want)
+		t.Errorf("behind refused Secrets of 8 MiB in an etcd of 16 the status is %+v and the values are on %v, want %+v and one on key-2", status, e.on(t), want)
 	}
 }
 
