@@ -302,7 +302,11 @@ func (h *Helper) listed(list *clientv3.MemberListResponse, v volume, page etcdpa
 	}
 	switch {
 	case named && neverRan:
-		if err := errors.Join(h.remove(asideGoes, h.data+aside), h.remove("data is deleted", h.data)); err != nil {
+		err := h.begun()
+		if err == nil {
+			err = errors.Join(h.remove(asideGoes, h.data+aside), h.remove("data is deleted", h.data))
+		}
+		if err != nil {
 			page.State, page.Failed, page.Waits = etcdpage.StateFailed, err.Error(), writable
 			break
 		}

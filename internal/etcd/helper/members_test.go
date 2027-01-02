@@ -718,6 +718,26 @@ func TestAJoinerKeepsTheWordsThatWereObeyedBefore(t *testing.T) {
 	}
 }
 
+func TestALearnersStartThatBrokeOffIsNoClusterThatHasLivedHere(t *testing.T) {
+	t.Parallel()
+	all := newTenant(t, "127.0.0.1")
+	m := all.member(t, 0, sleeps, "")
+	m.holds("etcd", wordA)
+	m.notes(m.claim, wordA)
+	living := all.answer(t, 1, lists(inLog, all.listed(0, another, "", true)))
+	m.say(join("0000000000000008"))
+	if h := m.helper(); h.look(soon(t)) == nil {
+		t.Fatalf("the learner does not start, and the page says %+v", h.current())
+	}
+	m.write("etcd/member/snap/db", "begun")
+	living.Stop()
+	m.say(empty(wordB, true))
+	h := m.helper()
+	if l := h.look(soon(t)); l == nil {
+		t.Errorf("after the cluster is gone the page says %+v, want the word for a new one carried out", h.current())
+	}
+}
+
 func TestAJoinerThatGotAnotherIDIsEnded(t *testing.T) {
 	t.Parallel()
 	all := newTenant(t, "127.0.0.1")
