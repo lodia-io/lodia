@@ -934,33 +934,19 @@ func TestGenerationsMoveForward(t *testing.T) {
 	create(t, controlPlane(ns, "dev", "forward"))
 	waitEtcd(t, ns, "dev", namesGeneration(1))
 	readyOn(t, ns, "dev")
-	newest := renewCertificates(t, ns, "dev")
-	waitEtcd(t, ns, "dev", namesGeneration(newest))
+	putBackFirst := takeSecret(t, ns, contract.EtcdCertificateSecretName("dev", contract.EtcdClientRole, 1))
+	waitEtcd(t, ns, "dev", namesGeneration(2))
+	putBackFirst()
 
 	putBack := takeSecret(t, ns, "dev-cakey-etcd")
-	held := &corev1.Secret{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: contract.EtcdCertificateSecretName("dev", contract.EtcdClientRole, newest)}, held); err != nil {
-		t.Fatal(err)
-	}
-	patch := client.MergeFrom(held.DeepCopy())
-	held.Finalizers = []string{"lodia.io/test"}
-	if err := k8s.Patch(t.Context(), held, patch); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), held); err != nil {
-		t.Fatal(err)
-	}
+	buildertest.DeleteSecret(t, k8s, getControlPlane(t, ns, "dev"), contract.EtcdCertificateSecretName("dev", contract.EtcdClientRole, 2))
 	settle(t, ns, "dev")
-	if err := namesGeneration(newest)(getEtcd(t, ns, "dev")); err != nil {
-		t.Fatalf("a Secret of generation %d being deleted, generation 1 the newest complete: %v", newest, err)
+	if err := namesGeneration(2)(getEtcd(t, ns, "dev")); err != nil {
+		t.Fatalf("generation 2 lacks a Secret, and generation 1 is the newest whole one: %v", err)
 	}
 
 	putBack()
-	readyOn(t, ns, "dev")
-	waitEtcd(t, ns, "dev", namesGeneration(newest+1))
-	if err := k8s.Patch(t.Context(), held, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
-		t.Fatal(err)
-	}
+	waitEtcd(t, ns, "dev", namesGeneration(3))
 }
 
 func TestMountedSecretsMustExist(t *testing.T) {
@@ -987,25 +973,6 @@ func TestMountedSecretsMustExist(t *testing.T) {
 
 	putBack()
 	waitEtcd(t, ns, cp, namesGeneration(newest+1))
-	readyOn(t, ns, cp)
-	takeSecret(t, ns, cp+"-cakey-etcd")
-	terminating := &corev1.Secret{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: contract.EtcdCertificateSecretName(cp, contract.EtcdCARole, newest+1)}, terminating); err != nil {
-		t.Fatal(err)
-	}
-	held := client.MergeFrom(terminating.DeepCopy())
-	terminating.Finalizers = []string{"lodia.io/test"}
-	if err := k8s.Patch(t.Context(), terminating, held); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), terminating); err != nil {
-		t.Fatal(err)
-	}
-	settle(t, ns, cp)
-	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members serving")
-	if err := k8s.Patch(t.Context(), terminating, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestThePassThatWritesAGenerationCountsItsSecretsAsThere(t *testing.T) {

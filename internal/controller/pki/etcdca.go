@@ -29,8 +29,6 @@ type etcdGeneration struct {
 	leaves []*certs.Certificate
 	// full says that its roots and each leaf can be read.
 	full bool
-	// whole says that no Secret of it is lost or on its way out.
-	whole bool
 }
 
 func (g etcdGeneration) of(ca *x509.Certificate) bool {
@@ -52,7 +50,7 @@ func (g etcdGeneration) ends() time.Time {
 type etcdFacts struct {
 	members contract.EtcdMembers
 	// newest is the newest generation that is full, and roots are those of the newest that has any, each empty where there is none.
-	// Only a generation that a member can have started with counts, also one that is being deleted.
+	// Only a generation that a member can have started with counts.
 	newest etcdGeneration
 	roots  set
 	// bundle is what an API server that starts trusts, and restarted says that every one has started since it was written.
@@ -94,31 +92,26 @@ func (rec record) etcdPairWaits(f etcdFacts, now time.Time) bool {
 }
 
 // etcdRolls says whether another generation comes now.
-// keeps says that the certificates of the newest one go on, and startable that a member can start with the one that the Etcd names.
-// It can, too, once the Etcd names the newest one.
+// keeps says that the certificates of the newest one go on, and startable that a member can start with the one that the StatefulSet names.
+// It can, too, once that names the newest one.
 func (rec record) etcdRolls(f etcdFacts, keeps, startable bool, now time.Time) bool {
-	fits := keeps && f.newest.whole && f.newest.number >= f.members.Generation && f.newest.roots.same(rec.trusted())
-	startable = startable || f.newest.whole && f.newest.number > f.members.Generation
+	fits := keeps && f.newest.number >= f.members.Generation && f.newest.roots.same(rec.trusted())
+	startable = startable || f.newest.number > f.members.Generation
 	return !fits && (!startable || f.members.MayRoll(f.newest.number, f.newest.ends(), now))
 }
 
 // awaits says what the next certificates wait for where MayRoll lets none come.
 func (f etcdFacts) awaits() string {
-	until := "a snapshot reaches the bucket, see BackupReady"
-	if !f.run() {
-		until = "every member is ready, see DatastoreReady"
-	}
-	return "etcd's next certificates wait until " + until + "; the present ones end " + rfc3339(f.newest.ends())
+	return "etcd's next certificates wait until every member is ready, see DatastoreReady; the present ones end " + rfc3339(f.newest.ends())
 }
 
 // etcdLeaves says whether an old CA leaves once every API server shows pair: the members show certificates of the new one, too.
-// The members trust the old one until the generation without it, so it stays as long as that may not come.
-func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate, now time.Time) bool {
-	return pair != nil && signedBy(pair, rec.own.Cert) && f.shown(rec.own.Cert) && f.members.MayRoll(f.newest.number, f.newest.ends(), now)
+func (rec record) etcdLeaves(f etcdFacts, pair *x509.Certificate) bool {
+	return pair != nil && signedBy(pair, rec.own.Cert) && f.shown(rec.own.Cert)
 }
 
 func (t *tenant) readEtcd(g int) etcdGeneration {
-	out := etcdGeneration{number: g, roots: roots(t.existing[t.etcdName(contract.EtcdCARole, g)]), whole: t.etcdComplete(g)}
+	out := etcdGeneration{number: g, roots: roots(t.existing[t.etcdName(contract.EtcdCARole, g)])}
 	for _, p := range t.etcdProfiles() {
 		s := t.existing[t.etcdName(p.role, g)]
 		if leaf, err := certs.Parse(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey)); err == nil {
@@ -140,7 +133,7 @@ func (t *tenant) etcdFacts() etcdFacts {
 
 // know takes a generation that is there, each after the newer ones.
 func (f *etcdFacts) know(g etcdGeneration) {
-	// The Etcd takes none that lacks a Secret, so above the one that it names nobody has started with such a one.
+	// The StatefulSet names none that lacks a Secret, so above the one that it names nobody has started with such a one.
 	if len(g.roots) == 0 || !g.full && g.number > f.members.Generation {
 		return
 	}
@@ -160,7 +153,7 @@ func (r *Part) etcdTaken(t *tenant) bool { return t.etcdFacts().run() }
 
 func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 	const pair = lodiav1alpha1.APIServerEtcdClientSecret
-	if !rec.etcdLeaves(t.etcdFacts(), t.ownCertificate(pair), t.now) {
+	if !rec.etcdLeaves(t.etcdFacts(), t.ownCertificate(pair)) {
 		return time.Time{}
 	}
 	return settled(t.existing[t.secret(pair)], r.SignerPropagation)
@@ -168,12 +161,8 @@ func (r *Part) etcdGone(t *tenant, rec record) time.Time {
 
 func (t *tenant) etcdLag(rec record) string {
 	f := t.etcdFacts()
-	alone := len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted())
-	switch {
-	case alone && f.restarted:
+	if len(rec.replaced) == 0 && f.run() && f.newest.roots.same(rec.trusted()) && f.restarted {
 		return ""
-	case !alone && f.run() && f.members.Stranded:
-		return f.awaits()
 	}
 	return "etcd's members and the API servers restart until they use the new etcd CA alone" + t.says()
 }
@@ -187,11 +176,7 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	}
 	keeps := current || rec.etcdStays(f, t.now)
 	next := etcdGeneration{number: f.newest.number, leaves: f.newest.leaves}
-	// A Secret that is being deleted still counts, since the etcd's engine holds it while the etcd names it (docs/decisions/etcd-druid-assumptions.md).
-	startable := !slices.ContainsFunc(contract.EtcdCertificateRoles(), func(role contract.EtcdCertificateRole) bool {
-		return t.existing[t.etcdName(role, f.members.Generation)] == nil
-	})
-	rolls := rec.etcdRolls(f, keeps, startable, t.now)
+	rolls := rec.etcdRolls(f, keeps, t.etcdComplete(f.members.Generation), t.now)
 	if !rolls && !keeps {
 		t.etcdAwaits = f.awaits()
 	}
@@ -231,9 +216,9 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// writeEtcd writes a generation whole and immutable: etcd-druid restarts no member for new content under an old name.
+// writeEtcd writes a generation whole and immutable: new content under an old name would restart no member.
 // One that is refused halfway it takes back: the next try has another number, so each would leave a half.
-// After a write without an answer all five may be there, and another operator may have the Etcd name them.
+// After a write without an answer all four may be there, and another operator may have the StatefulSet name them.
 func (r *Part) writeEtcd(ctx context.Context, t *tenant, g etcdGeneration) error {
 	pem, err := certs.Bundle(g.roots...)
 	if err != nil {
@@ -266,7 +251,7 @@ func (r *Part) writeEtcd(ctx context.Context, t *tenant, g etcdGeneration) error
 
 func (t *tenant) etcdComplete(g int) bool {
 	for _, role := range contract.EtcdCertificateRoles() {
-		if s := t.existing[t.etcdName(role, g)]; s == nil || s.DeletionTimestamp != nil {
+		if t.existing[t.etcdName(role, g)] == nil {
 			return false
 		}
 	}
@@ -291,7 +276,6 @@ func (t *tenant) etcdProfiles() []etcdProfile {
 	return []etcdProfile{
 		profile(contract.EtcdServerRole, n, serverClientAuth),
 		profile(contract.EtcdPeerRole, n+"-peer", serverClientAuth),
-		profile(contract.EtcdBackupRestoreRole, n+"-backup-restore", serverAuth),
 		profile(contract.EtcdClientRole, n+"-client", clientAuth),
 	}
 }

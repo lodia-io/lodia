@@ -379,7 +379,8 @@ type APIServer struct {
 	// (https://github.com/spf13/pflag/blob/v1.0.10/string_slice.go#L22-L29, https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/component-base/cli/flag/configuration_map.go#L36-L48,
 	// https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/resourceconfig/helpers.go#L207-L220).
 	// The rules that look for a name there would miss one written so.
-	// @todo: lower the floor of event-ttl with todo.md's item on etcd-backup-restore#1045: until then an Event's lease that expires while a restore replays deltas drops a write or aborts it.
+	// kube-apiserver counts event-ttl in whole seconds, and an Event with none of them never expires
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/registry/core/rest/storage_core_generic.go#L88).
 
 	// extraArgs are flags passed to kube-apiserver as written.
 	// The schema refuses those Lodia sets or relies on and those that name a file; one kube-apiserver refuses makes its new pods exit, which APIServerReady names.
@@ -404,7 +405,7 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'service-account-max-token-expiration' || size(a.value) > 0 && a.value.matches('^([1-9][0-9]*h)?([1-9]m|[1-5][0-9]m)?([1-9]s|[1-5][0-9]s)?$'))",message="service-account-max-token-expiration must be written as 720h or 1h30m: hours, then minutes and seconds below 60, without a part that is zero"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'service-account-max-token-expiration' || duration(a.value) >= duration('1h') && duration(a.value) <= duration('8760h'))",message="service-account-max-token-expiration must be from 1h to 8760h; without the flag it is 8760h"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'event-ttl' || a.value.matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$'))",message="event-ttl must be a duration such as 2h or 90m"
-	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'event-ttl' || duration(a.value) >= duration('1h'))",message="event-ttl must be at least 1h: Events that expire sooner can break a restore, and with 0 they never expire and fill etcd"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'event-ttl' || duration(a.value) >= duration('1s'))",message="event-ttl must be at least 1s: with less, Events never expire and fill etcd"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'runtime-config' || a.value.matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false)(,[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false))*$'))",message="runtime-config must be pairs of an API and true or false, joined by commas without spaces, such as coordination.k8s.io/v1beta1=true,api/alpha=false"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'runtime-config' || !a.value.matches('(^|,)(api/(all|ga)|((api/)?v1|(apps|rbac[.]authorization[.]k8s[.]io|discovery[.]k8s[.]io|coordination[.]k8s[.]io|certificates[.]k8s[.]io|authentication[.]k8s[.]io|authorization[.]k8s[.]io|apiregistration[.]k8s[.]io)/v1)(/[^,=]+)?)=false(,|$)'))",message="runtime-config cannot turn off api/all, api/ga, or a group version Lodia's controllers use or a resource of one: v1, apps/v1, rbac.authorization.k8s.io/v1, discovery.k8s.io/v1, coordination.k8s.io/v1, certificates.k8s.io/v1, authentication.k8s.io/v1, authorization.k8s.io/v1 and apiregistration.k8s.io/v1"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'runtime-config' || !a.value.matches('(^|,)(admissionregistration[.]k8s[.]io|apiextensions[.]k8s[.]io|networking[.]k8s[.]io|node[.]k8s[.]io|resource[.]k8s[.]io|scheduling[.]k8s[.]io|storage[.]k8s[.]io)/v1(/[^,=]+)?=false(,|$)'))",message="runtime-config cannot turn off a group version kube-apiserver needs to become ready, or a resource of one: admissionregistration.k8s.io/v1, apiextensions.k8s.io/v1, networking.k8s.io/v1, node.k8s.io/v1, resource.k8s.io/v1, scheduling.k8s.io/v1 and storage.k8s.io/v1"
@@ -419,7 +420,7 @@ type APIServer struct {
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="!('ExternalServiceAccountTokenSigner' in self) || self['ExternalServiceAccountTokenSigner']",message="ExternalServiceAccountTokenSigner must stay on: Lodia's service-account-signing-endpoint needs it"
 	// +kubebuilder:validation:XValidation:rule="!('StructuredAuthenticationConfigurationEgressSelector' in self) || self['StructuredAuthenticationConfigurationEgressSelector']",message="StructuredAuthenticationConfigurationEgressSelector must stay on: the egressSelectorType that Lodia sets needs it"
-	// +kubebuilder:validation:XValidation:rule="!('UnknownVersionInteroperabilityProxy' in self) || !self['UnknownVersionInteroperabilityProxy']",message="UnknownVersionInteroperabilityProxy must stay off: it reaches no other replica here, and its etcd lease can break a restore"
+	// +kubebuilder:validation:XValidation:rule="!('UnknownVersionInteroperabilityProxy' in self) || !self['UnknownVersionInteroperabilityProxy']",message="UnknownVersionInteroperabilityProxy must stay off: it reaches no other replica here"
 	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))",message="a key must be a gate's bare name, such as CoordinatedLeaderElection, without spaces or a prefix such as kube:"
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, since the gates they set change with each minor version: name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
@@ -881,7 +882,7 @@ type ControlPlaneStatus struct {
 	Datastore DatastoreStatus `json:"datastore,omitzero"`
 
 	// snapshots is where this ControlPlane's continuous snapshots are.
-	// Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
+	// Lodia writes it from the etcd's StatefulSet while one exists, keeps it while there is none, and removes it during the deletion once the prefix is found empty or kept.
 	// +optional
 	Snapshots SnapshotLocation `json:"snapshots,omitzero"`
 
@@ -926,7 +927,7 @@ type Target struct {
 	// +kubebuilder:validation:MaxLength=128
 	OperatorRevision string `json:"operatorRevision,omitempty"`
 
-	// datastoreClass is the UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once it is granted, in the window.
+	// datastoreClass is the UID and generation of the DatastoreClass that status.datastore.classRef names which the etcd may run: an edit of the class, or a class created again under its name, reaches the etcd once it is granted, in the window.
 	// +optional
 	DatastoreClass DatastoreClassGeneration `json:"datastoreClass,omitzero"`
 
@@ -1114,7 +1115,7 @@ type HostPort struct {
 
 // DatastoreStatus is the store the API server uses. Lodia writes it whole once the store exists.
 type DatastoreStatus struct {
-	// classRef is the DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the Etcd names it.
+	// classRef is the DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the etcd's StatefulSet records it.
 	// +optional
 	ClassRef DatastoreClassStatus `json:"classRef,omitzero"`
 
@@ -1145,7 +1146,7 @@ type SnapshotLocation struct {
 	// +kubebuilder:validation:MaxLength=512
 	Prefix string `json:"prefix,omitempty"`
 
-	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it.
+	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the etcd's StatefulSet records it.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -1167,7 +1168,7 @@ type RestoreStatus struct {
 	CompletionTime metav1.Time `json:"completionTime,omitzero"`
 }
 
-// MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last snapshot, or started empty.
+// MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored from the store's snapshots, at the revision of the last one, or started empty.
 type MemberRestoreStatus struct {
 	// member is the member's name.
 	// +required
@@ -1233,9 +1234,9 @@ type EncryptionStatus struct {
 	WaitsFor string `json:"waitsFor,omitempty"`
 }
 
-// RolloutCount counts a component's replicas or an etcd's members: how many its Deployment or its Etcd asks for, how many of them are ready, and how many run the current spec.
+// RolloutCount counts a component's replicas or an etcd's members: how many its Deployment or the etcd's StatefulSet asks for, how many of them are ready, and how many run the current spec.
 type RolloutCount struct {
-	// desiredReplicas is how many the Deployment or the Etcd asks for.
+	// desiredReplicas is how many the Deployment or the etcd's StatefulSet asks for.
 	// +required
 	// +kubebuilder:validation:Minimum=0
 	DesiredReplicas *int32 `json:"desiredReplicas,omitempty"`

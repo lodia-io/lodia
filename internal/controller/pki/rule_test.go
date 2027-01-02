@@ -388,7 +388,7 @@ func TestTheKubeletSignerWithTime(t *testing.T) {
 		{"with 0, and an API server still trusts the old one", waiting(waits, old, 0), roots(waits), nil, behind, waiting(waits, old, 0)},
 		{"with 0, and no API server trusts the old one", waiting(waits, old, 0), roots(waits), nil, taken, holds(waits, waits, 0, signs)},
 		{"an object waits, and one of the rotation before is open", holds(fresh, fresh, hour, ago), roots(fresh), asks(hour), open, holds(fresh, fresh, hour, ago)},
-		{"before the first Etcd", signer{}, nil, nil, signerFacts{lentFacts: lentFacts{lives: signerGrace}, first: true, within: within}, holds(next, next, month, signs)},
+		{"before the first etcd", signer{}, nil, nil, signerFacts{lentFacts: lentFacts{lives: signerGrace}, first: true, within: within}, holds(next, next, month, signs)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			held := signer{record: c.held.beside(c.told), pair: c.held.pair}

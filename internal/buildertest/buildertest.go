@@ -229,7 +229,7 @@ func EtcdGeneration(ctx context.Context, c client.Client, cp *lodiav1alpha1.Cont
 	newest, roles := 0, map[int]int{}
 	for i := range secrets.Items {
 		g, ok := contract.ParseEtcdCertificateSecretName(cp.Name, secrets.Items[i].Name)
-		if !ok || !secrets.Items[i].DeletionTimestamp.IsZero() {
+		if !ok {
 			continue
 		}
 		if roles[g]++; roles[g] == len(contract.EtcdCertificateRoles()) {

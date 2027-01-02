@@ -144,7 +144,7 @@ getting-started: ## run docs/getting-started.md as its reader does, the page of 
 	LODIA_GETTING_STARTED_PAGE=$(GETTING_STARTED_PAGE) go test -count=1 -v -timeout 20m -run '^TestGetStartedRunsAsWritten$$' ./test/gettingstarted
 
 .PHONY: restore-keys
-restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes, and that only an Event is under an etcd lease
+restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes
 	@minors="$$(go run ./test/restorekeys/minors)" && [ -n "$$minors" ] || { echo "no minors to run"; exit 1; }; \
 	for minor in $$minors; do \
 		$(call envtest,$$minor) RESTORE_KEYS_MINOR="$$minor" go test -count=1 -v ./test/restorekeys || exit 1; \

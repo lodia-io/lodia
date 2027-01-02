@@ -36,7 +36,7 @@ func TestTheRecordOfAnInternalCAGoesAStepOnly(t *testing.T) {
 		{"an object asks for a lost CA without the word", authority{}, atRest.trusted(), asked, false, nil, nil, false},
 		{"an object asks for a lost CA with the word", authority{}, atRest.trusted(), word, false, next, atRest.trusted(), true},
 		{"a CA is lost, and nobody asked", authority{}, atRest.trusted(), nil, false, nil, nil, false},
-		{"an object asks before the first Etcd", atRest, nil, asked, false, cas[1], nil, false},
+		{"an object asks before the first etcd", atRest, nil, asked, false, cas[1], nil, false},
 		{"another waits for the one under way", under, under.trusted(), asked, false, cas[1], old, false},
 		{"somebody shows the old CA's", under, under.trusted(), nil, false, cas[1], old, false},
 		{"nobody shows the old CA's", under, under.trusted(), nil, true, cas[1], nil, false},

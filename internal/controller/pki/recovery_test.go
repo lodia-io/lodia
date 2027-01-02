@@ -167,7 +167,7 @@ func TestASecretQuotaRefusingAnEtcdGenerationLetsTheRequestCARenew(t *testing.T)
 	if secrets["dev-etcd-ca-2"] != nil || secrets["dev-etcd-server-1"] == nil {
 		t.Error("under the quota generation 2 was written or generation 1 deleted")
 	}
-	const pending = "not written yet: dev-etcd-backup-restore-2, dev-etcd-ca-2, dev-etcd-client-2, dev-etcd-peer-2, dev-etcd-server-2; apply Secret dev-etcd-"
+	const pending = "not written yet: dev-etcd-ca-2, dev-etcd-client-2, dev-etcd-peer-2, dev-etcd-server-2; apply Secret dev-etcd-"
 	if c := certificatesReady(t, cp); c.Reason != lodiav1alpha1.ReasonIssuing || !strings.HasPrefix(c.Message, pending) || !strings.Contains(c.Message, " is forbidden: exceeded quota: secrets, ") {
 		t.Errorf("CertificatesReady is %s: %s", c.Reason, c.Message)
 	}
@@ -207,7 +207,7 @@ func TestALostCAOrKeyOfATenantWithAnEtcdIsReportedAndTakenOnceItIsPutBack(t *tes
 	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	var generations []string
 	for _, g := range []string{"1", "2"} {
-		for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
+		for _, role := range []string{"ca", "server", "client", "peer"} {
 			generations = append(generations, "dev-etcd-"+role+"-"+g)
 		}
 	}

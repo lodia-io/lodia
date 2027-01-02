@@ -55,7 +55,6 @@ func TestANewGenerationOfEtcdsCertificatesWaitsForTheMembersButNotForever(t *tes
 	}{
 		{"every member runs the last one", contract.EtcdMembers{Generation: 2, Ready: true}, false},
 		{"one of three is away", contract.EtcdMembers{Generation: 2}, true},
-		{"one alone would not start again", contract.EtcdMembers{Generation: 2, Ready: true, Stranded: true}, true},
 		{"there is no etcd", contract.EtcdMembers{}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -86,16 +85,13 @@ func TestCertificatesReadySaysWhatARenewalOfEtcdsCertificatesWaitsFor(t *testing
 	cp, r, clock := etcdTenant(t, "etcd-renewal-waits")
 	last := youngerGeneration(t, cp, r, clock)
 	clock.SetTime(certs.RenewalTime(last))
-	const wait = "etcd's next certificates wait until "
-	ends := "; the present ones end " + stampOf(last.NotAfter)
+	waits := "etcd's next certificates wait until every member is ready, see DatastoreReady; the present ones end " + stampOf(last.NotAfter)
 	for _, c := range []struct {
 		name    string
 		members contract.EtcdMembers
 		says    string
 	}{
-		{"one of three is away", contract.EtcdMembers{Generation: 2}, wait + "every member is ready, see DatastoreReady" + ends},
-		{"one alone would not start again", contract.EtcdMembers{Generation: 2, Ready: true, Stranded: true}, wait + "a snapshot reaches the bucket, see BackupReady" + ends},
-		{"one alone is away, and would not start again", contract.EtcdMembers{Generation: 2, Stranded: true}, wait + "every member is ready, see DatastoreReady" + ends},
+		{"one of three is away", contract.EtcdMembers{Generation: 2}, waits},
 		{"every member runs the last ones", contract.EtcdMembers{Generation: 2, Ready: true}, "every certificate verifies"},
 		{"they restart for the next ones", contract.EtcdMembers{Generation: 3}, "every certificate verifies"},
 	} {
@@ -128,34 +124,6 @@ func TestAGenerationOfEtcdsCertificatesStaysAsLongAsAMemberMayRunIt(t *testing.T
 	}
 }
 
-func TestAGenerationWithASecretThatIsBeingDeletedGoesOnUntilTheNextOneMayCome(t *testing.T) {
-	t.Parallel()
-	cp, r, _ := etcdTenant(t, "etcd-generation-deleted")
-	server := secretOf(t, cp, "dev-etcd-server-1")
-	updateSecret(t, cp, "dev-etcd-server-1", func(s *corev1.Secret) { s.Finalizers = []string{"druid.gardener.cloud/etcd-druid"} })
-	deleteSecrets(t, cp, "dev-etcd-server-1")
-	held := secretOf(t, cp, "dev-etcd-server-1")
-	for _, members := range []contract.EtcdMembers{{Generation: 1}, {Generation: 1, Ready: true, Stranded: true}} {
-		etcdRuns(t, cp, members)
-		reconcileOnce(t, r, cp)
-		expectGenerations(t, cp, 1)
-	}
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 1, Ready: true})
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 1, 2)
-	secrets := secretsOf(t, cp)
-	if secrets["dev-etcd-server-1"].ResourceVersion != held.ResourceVersion {
-		t.Error("the Secret that is being deleted was written")
-	}
-	if !parseTLS(t, secrets["dev-etcd-server-2"]).Cert.Equal(parseTLS(t, server).Cert) {
-		t.Error("the certificate of a Secret that is being deleted did not go on into the next generation")
-	}
-	etcdRuns(t, cp, contract.EtcdMembers{Generation: 2, Ready: true})
-	updateSecret(t, cp, "dev-etcd-server-1", func(s *corev1.Secret) { s.Finalizers = nil })
-	reconcileOnce(t, r, cp)
-	expectGenerations(t, cp, 2)
-}
-
 func TestAGenerationThatNoMemberCanStartWithIsReplacedAtOnce(t *testing.T) {
 	t.Parallel()
 	cp, r, _ := etcdTenant(t, "etcd-generation-lost")
@@ -166,7 +134,7 @@ func TestAGenerationThatNoMemberCanStartWithIsReplacedAtOnce(t *testing.T) {
 	if secrets["dev-etcd-client-1"] != nil || secrets["dev-etcd-client-2"] == nil {
 		t.Error("a Secret of generation 1 that is gone was written again in its place, and not a second generation")
 	}
-	for _, role := range []string{"ca", "server", "peer", "backup-restore"} {
+	for _, role := range []string{"ca", "server", "peer"} {
 		if secrets["dev-etcd-"+role+"-1"] == nil {
 			t.Errorf("%s of generation 1 has left before every member runs the second", role)
 		}

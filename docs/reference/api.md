@@ -664,7 +664,7 @@ ControlPlaneStatus is what Lodia observed and did.
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
 | `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates that Lodia keeps in Secrets for this ControlPlane, its CAs among them. It counts each Secret's own certificate, an older one of etcd's until every member runs the newest, and leaves out the replaced certificates in the CA bundles, the link behind a certificate, and a kubelet signer that does not sign yet. |
 | `datastore` | [DatastoreStatus](#datastorestatus) | The store in use. |
-| `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
+| `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. Lodia writes it from the etcd's StatefulSet while one exists, keeps it while there is none, and removes it during the deletion once the prefix is found empty or kept. |
 | `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. Lodia writes it and keeps it for the ControlPlane's life, with or without a store. |
 | `memberRestore` | [MemberRestoreStatus](#memberrestorestatus) | The last etcd member that came back from the store's snapshots or empty; Lodia restarts the API server, then the controller manager and the scheduler, once for each. The next one replaces it. |
 | `encryption` | [EncryptionStatus](#encryptionstatus) | How far the API servers and the Secrets in etcd are with the file of encryption keys, Secret &lt;ControlPlane&gt;-encryption-config. |
@@ -680,7 +680,7 @@ Target is the state Lodia rolls towards now.
 | --- | --- | --- |
 | `version` | string | The Kubernetes version the API server rolls to now: one minor at a time towards spec.version, and with maintenance.autoUpdate.kubernetesVersion the newest patch of that minor, moved in the window. |
 | `operatorRevision` | string | The operator revision this tenant may be rendered with: the operator's build version and a digest of its rendering configuration, compared for equality only. |
-| `datastoreClass` | [DatastoreClassGeneration](#datastoreclassgeneration) | The UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once it is granted, in the window. |
+| `datastoreClass` | [DatastoreClassGeneration](#datastoreclassgeneration) | The UID and generation of the DatastoreClass that status.datastore.classRef names which the etcd may run: an edit of the class, or a class created again under its name, reaches the etcd once it is granted, in the window. |
 | `scheduleTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, the time from which it has waited for nothing else, which orders the queue. |
 
 ### DatastoreClassGeneration
@@ -747,7 +747,7 @@ ComponentStatus counts one component's replicas, those its Deployment asks for, 
 
 | Field | Type | |
 | --- | --- | --- |
-| `desiredReplicas` **required** | integer | How many the Deployment or the Etcd asks for. At least 0. |
+| `desiredReplicas` **required** | integer | How many the Deployment or the etcd's StatefulSet asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version that every replica of the component last ran. |
@@ -810,8 +810,8 @@ DatastoreStatus is the store the API server uses. Lodia writes it whole once the
 
 | Field | Type | |
 | --- | --- | --- |
-| `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the Etcd names it. |
-| `desiredReplicas` **required** | integer | How many the Deployment or the Etcd asks for. At least 0. |
+| `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the etcd's StatefulSet records it. |
+| `desiredReplicas` **required** | integer | How many the Deployment or the etcd's StatefulSet asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 
@@ -831,15 +831,15 @@ SnapshotLocation is where snapshots are: a store, a bucket in it and a prefix in
 
 | Field | Type | |
 | --- | --- | --- |
-| `provider` **required** | [StoreProvider](#storeprovider) | The object store's kind. One of S3, GCS, ABS, Swift. |
+| `provider` **required** | [StoreProvider](#storeprovider) | The object store's kind. One of S3, GCS. |
 | `endpoint` | string | endpoint of an S3-compatible store; absent for the provider's own. |
 | `bucket` **required** | string | The bucket in the store. |
 | `prefix` **required** | string | The prefix in the bucket. |
-| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it. |
+| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the etcd's StatefulSet records it. |
 
 ### StoreProvider
 
-StoreProvider is the kind of an object store: S3, GCS, ABS or Swift.
+StoreProvider is the kind of an object store: S3 or GCS.
 
 ### RestoreStatus
 
@@ -863,7 +863,7 @@ A field that holds one is named fooRef, as the API conventions name a reference 
 
 ### MemberRestoreStatus
 
-MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last snapshot, or started empty.
+MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored from the store's snapshots, at the revision of the last one, or started empty.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -937,9 +937,7 @@ MaintenanceStatus is the maintenance Lodia was asked for and did.
 
 DatastoreClass is how a dedicated etcd is built.
 The class annotated lodia.io/is-default-class: "true" serves ControlPlanes that name none.
-An edit of etcd, backup or placement restarts the etcd of every ControlPlane on the class, each in its maintenance window.
-A new secretRef and a new region reach them at once and restart nothing.
-An edit of the Secret itself can go unnoticed for an hour.
+An edit of etcd or placement restarts the etcd of every ControlPlane on the class, each in its maintenance window.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -962,16 +960,9 @@ EtcdSettings configure etcd members.
 
 | Field | Type | |
 | --- | --- | --- |
-| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | The database size past which etcd takes no writes but deletes until space is freed. An existing etcd takes a larger one only up to half of its volume, which never grows. Default: `4Gi`. |
-| `autoCompactionMode` | string | Etcd's own compaction's mode, periodic or revision. Default: `periodic`. One of periodic, revision. |
-| `autoCompactionRetention` | string | A number of hours or a duration in periodic mode, a revision count in revision mode; etcd refuses to start with anything else. Default: `15m`. |
-| `defragmentationSchedule` | [CronSchedule](#cronschedule) | A cron expression of five fields separated by single spaces, without lists, whose ranges ascend and whose days of the week run from 1 to 6, since etcd-druid refuses 0 and the backup sidecar 7; */7 selects Sunday. Defragmentation runs followers first, the leader last. Without a schedule it runs at midnight UTC every third day. |
+| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-core) | The database size past which etcd takes no writes but deletes until space is freed. Default: `4Gi`. |
 | `resources` | [Resources](#resources) | resources of each member's etcd, merged by name over the operator's defaults.resources.etcd. |
-| `sidecarResources` | [Resources](#resources) | sidecarResources of each member's backup-restore sidecar, which runs in every member, a class without a store included, merged by name over the operator's defaults.resources.etcd-backup-restore. |
-
-### CronSchedule
-
-CronSchedule is a cron expression both etcd-druid and the backup sidecar accept.
+| `sidecarResources` | [Resources](#resources) | sidecarResources of the container that saves each member's etcd to the store of backup, merged by name over the operator's defaults.resources.etcd-backup-restore. |
 
 ### EtcdStorage
 
@@ -990,9 +981,9 @@ EtcdBackup is continuous snapshots to object storage.
 | Field | Type | |
 | --- | --- | --- |
 | `store` **required** | [BackupStore](#backupstore) | The bucket. |
-| `fullSnapshotSchedule` | [CronSchedule](#cronschedule) | A cron expression as etcd.defragmentationSchedule takes it, of a day that comes. Default: `0 0 * * *`. |
+| `fullSnapshotSchedule` | [CronSchedule](#cronschedule) | A cron expression of five fields separated by single spaces, without lists, whose ranges ascend. A day of the week is 1, a Monday, to 6, and */7 is Sunday; a day that never comes, such as 31 February, is refused. Default: `0 0 * * *`. |
 | `deltaSnapshotPeriodSeconds` | integer | How often a delta snapshot is taken: a member restored from the store loses the writes after the last one. 0 takes none, so it loses all since the last full snapshot. Default: `300`. At least 0. |
-| `retention` | [BackupRetention](#backupretention) | How many full snapshots are kept; without it the newest 7, etcd-druid's default. |
+| `retention` | [BackupRetention](#backupretention) | How many full snapshots are kept; without it the newest 7. |
 
 ### BackupStore
 
@@ -1000,12 +991,12 @@ BackupStore is an object storage bucket.
 
 | Field | Type | |
 | --- | --- | --- |
-| `provider` **required** | [StoreProvider](#storeprovider) | The object store's kind. One of S3, GCS, ABS, Swift. |
+| `provider` **required** | [StoreProvider](#storeprovider) | The object store's kind. One of S3, GCS. |
 | `bucket` **required** | string | bucket name. |
 | `prefix` | string | prefix inside the bucket; each ControlPlane's snapshots go under &lt;prefix&gt;/&lt;namespace UID&gt;/controlplanes/&lt;ControlPlane UID&gt;. |
-| `region` | string | region of the bucket. An S3 store needs one, here or under the key region of the credentials Secret: the backup sidecar does not start without it. |
+| `region` | string | region of the bucket. An S3 store needs one, here or under the key region of the credentials Secret. |
 | `endpoint` | string | endpoint for S3-compatible stores. |
-| `secretRef` **required** | [SecretReference](#secretreference) | Names the Secret with the credentials, under etcd-backup-restore's keys: for S3 accessKeyID and secretAccessKey, and for most other S3-compatible stores s3ForcePathStyle: "true". Lodia copies it into each tenant's namespace. |
+| `secretRef` **required** | [SecretReference](#secretreference) | Names the Secret with the credentials: for S3 accessKeyID and secretAccessKey, and for most other S3-compatible stores s3ForcePathStyle: "true". Lodia copies it into each tenant's namespace. |
 
 ### SecretReference
 
@@ -1016,13 +1007,18 @@ SecretReference names a Secret in a namespace.
 | `name` **required** | string | name of the Secret. |
 | `namespace` **required** | string | namespace of the Secret. |
 
+### CronSchedule
+
+CronSchedule is a cron expression of five fields separated by single spaces, without lists, whose ranges ascend.
+A day of the week is 1, a Monday, to 6, and */7 is Sunday.
+
 ### BackupRetention
 
 BackupRetention is how many snapshots are kept.
 
 | Field | Type | |
 | --- | --- | --- |
-| `fullSnapshots` | integer | How many full snapshots a running ControlPlane keeps, the newest. Each Backup takes one too, and so do the recovery of a full etcd and a roll that changes an image or the number of members. So they span fewer days than the schedule. Only the newest keeps the delta snapshots after it: an older one restores to its own revision. Default: `30`. At least 1. At most 3650. |
+| `fullSnapshots` | integer | How many full snapshots a running ControlPlane keeps, the newest. Default: `30`. At least 1. At most 3650. |
 
 ## KubeconfigRequest
 
@@ -1144,16 +1140,16 @@ BackupSnapshotLocation is where a Backup's copy is.
 
 | Field | Type | |
 | --- | --- | --- |
-| `provider` **required** | [StoreProvider](#storeprovider) | The object store's kind. One of S3, GCS, ABS, Swift. |
+| `provider` **required** | [StoreProvider](#storeprovider) | The object store's kind. One of S3, GCS. |
 | `endpoint` | string | endpoint of an S3-compatible store; absent for the provider's own. |
 | `bucket` **required** | string | The bucket in the store. |
 | `prefix` **required** | string | The prefix in the bucket. |
-| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it. |
+| `datastoreClassName` | string | The DatastoreClass whose store and credentials the snapshots were written with, as the etcd's StatefulSet records it. |
 | `fromSecret` | [StoreSecretFields](#storesecretfields) | The part of the store that the provider reads from the credentials Secret. |
 
 ### StoreSecretFields
 
-StoreSecretFields are the keys of a store's credentials Secret that name the store rather than authenticate to it, as etcd-backup-restore reads them; an absent key stays unset.
+StoreSecretFields are the keys of a store's credentials Secret that name the store rather than authenticate to it; an absent key stays unset.
 Each is one provider's.
 
 | Field | Type | |
@@ -1161,11 +1157,6 @@ Each is one provider's.
 | `endpoint` | string | S3's deprecated endpoint key. |
 | `region` | string | S3's, which picks the partition, and with it the bucket of that name. |
 | `storageAPIEndpoint` | string | GCS's deprecated endpoint key. |
-| `storageAccount` | string | The ABS account. |
-| `domain` | string | ABS's deprecated domain key. |
-| `authURL` | string | Swift's Keystone, whose catalog names the store. |
-| `tenantName` | string | The Swift project, whose account holds the containers. |
-| `domainName` | string | The Keystone domain of the Swift project. |
 
 ## CredentialRotation
 

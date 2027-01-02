@@ -22,17 +22,17 @@ const (
 	// DefaultClassAnnotation "true", set by the platform, makes a DatastoreClass the default.
 	DefaultClassAnnotation = "lodia.io/is-default-class"
 
-	// DatastoreClassAnnotation, written by the builder on an Etcd and its claims, records the class the Etcd was rendered from.
+	// DatastoreClassAnnotation, written by the builder on the StatefulSet of a tenant's etcd and in its claim template, records the class that the StatefulSet, or the claim, was made from.
 	DatastoreClassAnnotation = "lodia.io/datastore-class"
 
-	// DatastoreClassGenerationAnnotation, written by the builder on an Etcd, records the generation of the class it was rendered from.
+	// DatastoreClassGenerationAnnotation, written by the builder on the StatefulSet of a tenant's etcd, records the generation of the class it was rendered from.
 	DatastoreClassGenerationAnnotation = "lodia.io/datastore-class-generation"
 
-	// DatastoreClassUIDAnnotation, written by the builder on an Etcd, records the UID of the class it was rendered from.
+	// DatastoreClassUIDAnnotation, written by the builder on the StatefulSet of a tenant's etcd, records the UID of the class it was rendered from.
 	DatastoreClassUIDAnnotation = "lodia.io/datastore-class-uid"
 
-	// EtcdFormedAnnotation, written by the builder on an Etcd once DatastoreReady has seen a ready member of it, and kept from then on, tells an etcd that lost its quorum from one that never had it, for which the first Deployments wait.
-	// Its value is the Etcd's UID, so a mark copied onto another Etcd counts for nothing.
+	// EtcdFormedAnnotation, written by the members' controller on the StatefulSet of a tenant's etcd, holds the cluster on record as a JSON object: its ID, what it began from, etcd's minor version and its voters.
+	// The first Deployments wait for it, and it tells an etcd that lost its quorum from one that never had it.
 	EtcdFormedAnnotation = "lodia.io/etcd-formed"
 
 	// EtcdBirthAnnotation, written by the builder on the StatefulSet of a tenant's etcd, holds a JSON object whose from says what the first cluster begins from.
@@ -56,9 +56,6 @@ const (
 	// EtcdStartAnnotation, written by the members' controller on a pod of a tenant's etcd, holds the permission for that member to begin without data, as a JSON object that the pod reads from a file.
 	EtcdStartAnnotation = "lodia.io/etcd-start"
 
-	// EtcdReconcileRequestedAnnotation, written by the builder on an Etcd together with etcd-druid's druid.gardener.cloud/operation: reconcile, records the request as "<generation>/<operator revision>/<run ID>", the run ID being that of etcd-druid's status.lastOperation when the request landed, empty when it had written none; the request is served once etcd-druid's annotation is gone and a reconcile succeeded under another run ID.
-	EtcdReconcileRequestedAnnotation = "lodia.io/etcd-reconcile-requested"
-
 	// RestartTimeAnnotation, written by the builder, is a time, RFC 3339 in UTC.
 	// On a Secret it is that of the last write for which a component that does not follow it while it runs has to restart.
 	// In a component's pod template it is the newest of its Secrets' times, and status.components.<component>.restartTime has it once every pod does.
@@ -71,7 +68,7 @@ const (
 	// Lodia's Cluster API provider sets it when its Cluster is deleted.
 	DeletionConfirmedAnnotation = "lodia.io/deletion-confirmed"
 
-	// OperatorRevisionAnnotation, written by the builder on its Deployments and on the Etcd, records the operator revision they were rendered with.
+	// OperatorRevisionAnnotation, written by the builder on its Deployments and on etcd's StatefulSet, records the operator revision they were rendered with.
 	OperatorRevisionAnnotation = "lodia.io/operator-revision"
 
 	// MemberRestoreDetectionTimeAnnotation, written by the builder in the pod templates of the API server, the controller manager and the scheduler, is the status.memberRestore.detectionTime each restarts for; status.memberRestore.completionTime comes once every replica of the three runs it.

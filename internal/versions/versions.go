@@ -55,8 +55,6 @@ const EtcdImage = "gcr.io/etcd-development/etcd:v3.7.5@sha256:330f243d2836a7d6af
 
 // APIServerGates turn off the mixed-version proxy, which reaches no peer here and still keeps a key of each API server's under an etcd lease of 15 s
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/apiserver/server.go#L191-L206).
-// A lease that expires while a restore replays delta snapshots drops a write or aborts it
-// (https://github.com/gardener/etcd-backup-restore/issues/1045, https://github.com/gardener/etcd-backup-restore/issues/1046).
 var APIServerGates = map[string]bool{"UnknownVersionInteroperabilityProxy": false}
 
 func For(version string) (Images, bool) {
