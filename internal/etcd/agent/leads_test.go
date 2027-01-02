@@ -374,6 +374,7 @@ func TestAClusterAtRestIsSavedOnceAfterItsClockWasPutElsewhere(t *testing.T) {
 			}
 			before := made()
 			w.clock.put(c.after)
+			w.await("one more is done", func(p etcdpage.Saves) bool { return made() > before && p.Saving == nil })
 			time.Sleep(500 * time.Millisecond)
 			if n := made() - before; n != 1 {
 				t.Errorf("%d saves of one revision were made in 25 passes, want one, and the store has %q", n, w.objects())
