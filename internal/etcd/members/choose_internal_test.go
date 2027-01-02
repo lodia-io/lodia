@@ -549,6 +549,7 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"one of three cannot write its volume, which is the last", three(claimIs(2, time.Hour), stopped(2, etcdpage.StateUnwritable), volumeIsGone(0), volumeIsGone(1)), time.Hour},
 		{"two are not wanted, and the older pod of member 0 is not Ready beside one that has served for less than 45 seconds", three(wantsOne, unready(0), older(0)), 45*time.Second - 1},
 		{"one of two is not wanted, and the older pod of member 0 is not Ready", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), unready(0), older(0)), time.Hour},
+		{"one of two is not wanted and does not serve, and the pod of member 0 is not Ready", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), silent(1), unready(0)), time.Hour},
 		{"two are not wanted, and the one that does not serve has the last volume", three(wantsOne, silent(2), volumeIsGone(0), volumeIsGone(1)), time.Hour},
 		{"two are not wanted, and no volume can be read", three(wantsOne, volumeIsUnread(0), volumeIsUnread(1), volumeIsUnread(2)), time.Hour},
 		{"a member is not wanted, and no leader is known", three(wantsOne, leads(9)), 0},
