@@ -330,6 +330,32 @@ func TestASwapWhoseSecondRenameFailedGoesThroughWithoutItsWord(t *testing.T) {
 	m.noted(m.claim, wordB)
 }
 
+func TestASwapThatIsTakenUpLaterStartsEtcdWhateverTheClusterSaidBefore(t *testing.T) {
+	t.Parallel()
+	all := newTenant(t, "127.0.0.1")
+	m := all.member(t, 0, sleeps, "")
+	h := m.helper()
+	lost := all.answer(t, 1, lists(inLog, all.listed(0, another, "cp-etcd-0", false)))
+	if h.look(soon(t)); h.current().State != etcdpage.StateDataLost {
+		t.Fatalf("the page says %+v, want DataLost", h.current())
+	}
+	lost.Stop()
+	m.holds("etcd.trial-"+wordB+"/restored", wordB)
+	m.foundB(false)
+	m.say(written(etcdpage.Word{ID: wordB, From: etcdpage.FromSnapshot, Source: "a/key", Go: true}))
+	inTheWay := filepath.Join(m.claim, noteFile+".new")
+	if err := os.Mkdir(inTheWay, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if l, page := h.look(soon(t)), h.current(); l != nil || page.State != etcdpage.StateFailed || page.Waits != writable || page.Cluster == nil || *page.Cluster != m.cluster(wordB) {
+		t.Fatalf("etcd is to start with %+v, and the page says %+v, want what could not be written beside the data of %s", l, page, m.cluster(wordB))
+	}
+	m.remove(inTheWay)
+	if l := h.look(soon(t)); l == nil || l.data == nil || l.data.cluster != m.cluster(wordB) {
+		t.Errorf("once the volume can be written etcd is to start with %+v, and the page says %+v, want it on what was tried", l, h.current())
+	}
+}
+
 func copied(t *testing.T, from, to string) {
 	t.Helper()
 	err := filepath.WalkDir(from, func(file string, d fs.DirEntry, err error) error {

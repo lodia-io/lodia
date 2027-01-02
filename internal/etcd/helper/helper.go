@@ -93,7 +93,7 @@ type Helper struct {
 	// last is the ID of the last word, also once it is taken off.
 	last string
 	// silent counts the looks since the last answer, and said is what that answer makes of the volume, whatever word lies there.
-	// It is empty before the first answer, beside the listed member's own data, beside a broken log, and once etcd has run.
+	// It is empty before the first answer, beside the listed member's own data, beside a broken log, and once etcd has run or a swap has brought other data.
 	silent int
 	said   etcdpage.Page
 	failed failure

@@ -106,6 +106,7 @@ func (h *Helper) placed(v *volume, id string) error {
 	if err := errors.Join(flush(h.claim()), flush(h.trial(id))); err != nil {
 		return err
 	}
+	h.silent, h.said = 0, etcdpage.Page{}
 	if !slices.Contains(v.words, id) {
 		v.words = append(v.words, id)
 	}
