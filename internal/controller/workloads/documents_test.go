@@ -557,7 +557,7 @@ func TestAHeldPassWritesTheDocumentsAndAPausedTenantNone(t *testing.T) {
 		if err := k8s.Patch(t.Context(), binding, client.RawPatch(types.MergePatchType, raw)); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(3 * time.Second)
+		time.Sleep(10 * time.Second)
 		if doc := documentIn(t, cp, discoveryNamespace); doc != nil {
 			t.Fatalf("a paused tenant's document was written: %+v", doc.ObjectMeta)
 		}

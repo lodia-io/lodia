@@ -254,7 +254,7 @@ func (s *stage) openProxies(t *testing.T) {
 
 func (s *stage) newRehearsal() *workloads.RehearsalReconciler {
 	return &workloads.RehearsalReconciler{
-		Client: s.mgr.GetClient(), Reader: s.mgr.GetAPIReader(), Secrets: s.secrets, Clock: &s.clock, SignerImage: signerImage,
+		Client: s.mgr.GetClient(), Reader: ownPods{s.mgr.GetAPIReader(), s.namespaces}, Secrets: s.secrets, Clock: &s.clock, SignerImage: signerImage,
 		Network: network, Resources: resources, Druid: &etcddruid.Engine{}, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: s.dial,
 	}
 }
@@ -262,17 +262,27 @@ func (s *stage) newRehearsal() *workloads.RehearsalReconciler {
 func (s *stage) startedRehearsal() *workloads.RehearsalReconciler {
 	r := s.newRehearsal()
 	r.Record, r.Client, r.Reader = s.recorded()
+	r.Reader = ownPods{r.Reader, s.namespaces}
 	return r
+}
+
+type ownPods struct {
+	client.Reader
+	namespaces []string
+}
+
+func (r ownPods) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := r.Reader.List(ctx, list, opts...)
+	if pods, ok := list.(*corev1.PodList); ok {
+		pods.Items = slices.DeleteFunc(pods.Items, func(pod corev1.Pod) bool { return !slices.Contains(r.namespaces, pod.Namespace) })
+	}
+	return err
 }
 
 func (s *stage) unpaused() client.WithWatch {
 	return interceptor.NewClient(unpaused(), interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			err := c.List(ctx, list, opts...)
-			if pods, ok := list.(*corev1.PodList); ok {
-				pods.Items = slices.DeleteFunc(pods.Items, func(pod corev1.Pod) bool { return !slices.Contains(s.namespaces, pod.Namespace) })
-			}
-			return err
+			return ownPods{c, s.namespaces}.List(ctx, list, opts...)
 		},
 	})
 }

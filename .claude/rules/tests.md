@@ -30,7 +30,7 @@ paths:
 - No test rests on a pass being quick: beside other tests and packages one takes ten seconds and more.
   So a window of time that a pass has to fall into is an hour wide.
   A test's own clock goes on from the real time where that is later than its own, since the API server stamps what a pass writes with the real one.
-- A test of the rehearsal has a fleet of its own (`onStage`), since the rehearsal counts the copies in every namespace that its client shows.
+- A test of the rehearsal has a fleet of its own (`onStage`), since the rehearsal counts the copies in every namespace that it reads.
 - An API server that a test starts beside other tests comes from `testenv.APIServer`, with ports of its own (`testetcd.Port`).
   Envtest picks a free one a second before its server takes it, and the server of another test may have it by then and answer envtest's `/healthz`.
 - Whoever waits for silence waits longer than the period of what could break it.
