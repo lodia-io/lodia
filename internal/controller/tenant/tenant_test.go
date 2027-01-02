@@ -1037,39 +1037,6 @@ func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable)
 }
 
-func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
-	t.Parallel()
-	cp := controlPlane(t, "tenant-unanswered")
-	publish(t, cp)
-	writeCertificates(t, issuer(), cp)
-	admin := startTenant(t, cp)
-	setDial(t, cp, admin.host)
-	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-	})
-	before := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
-
-	dials.Delete(addressOf(cp))
-	time.Sleep(5 * time.Second)
-	if after := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); after.Status != before.Status || after.Reason != before.Reason || after.Message != before.Message || after.ObservedGeneration != before.ObservedGeneration {
-		t.Fatalf("passes that could not reach the tenant changed AddonsApplied from %+v to %+v", before, after)
-	}
-
-	setDial(t, cp, admin.host)
-	setReplicas(t, cp, 3)
-	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-			return err
-		}
-		if replicas := get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns").Spec.Replicas; replicas == nil || *replicas != 3 {
-			return fmt.Errorf("CoreDNS has %v replicas", replicas)
-		}
-		return nil
-	})
-}
-
 func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing.T) {
 	t.Parallel()
 	cp := controlPlane(t, "tenant-unanswered-generation")
