@@ -1,0 +1,114 @@
+name: lab-split-tests-measure
+
+on:
+  push:
+    branches: [lab/split-tests-measure]
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: datastore-4, packages: '/controller/datastore$', flags: ''}
+          - {name: datastore-8, packages: '/controller/datastore$', flags: '-parallel 8'}
+          - {name: datastore-16, packages: '/controller/datastore$', flags: '-parallel 16'}
+          - {name: pki-workloads-tenant, packages: '/controller/(pki|workloads|tenant)$', flags: ''}
+          - {name: others, except: '/controller/(datastore|pki|workloads|tenant)$', packages: '.', flags: ''}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go clean -testcache
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.1
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/kube-scheduler
+          key: kube-scheduler-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/schedulerbinary/main.go', 'test/schedulerconfig/*/go.mod', 'test/schedulerconfig/*/go.sum') }}
+      - run: make etcd kube-scheduler
+      - env:
+          PACKAGES: ${{ matrix.packages }}
+          EXCEPT: ${{ matrix.except || '^$' }}
+          FLAGS: ${{ matrix.flags }}
+        run: |
+          race="$(make --no-print-directory -n test-rest | sed -n 's/.*go test -race \(.*\)/\1/p' | tr '\n' ' ')"
+          list="$(go list ./... | grep -vxF "$(go list $race)" | grep -E "$PACKAGES" | grep -vE "$EXCEPT")"
+          assets="$(go tool setup-envtest use 1.38.0 -p path)"
+          export KUBEBUILDER_ASSETS="$assets" LODIA_ETCD_BINARY="$(go run ./test/etcdbinary "$PWD/work/etcd")" LODIA_KUBE_SCHEDULER_DIR="$(go run ./test/schedulerbinary "$PWD/work/kube-scheduler")"
+          echo "$list" | wc -l
+          (while sleep 5; do free -m | awk 'NR==2{print "LAB mem", $3}'; done) &
+          /usr/bin/time -f 'LAB all wall %e user %U sys %S' go test -timeout 30m $FLAGS -exec '/usr/bin/time -f "LAB %e wall %U user %S sys %C"' $list
+  lint:
+    name: lint-${{ matrix.at-once }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        at-once: [1, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.mod'
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          install-only: true
+          skip-cache: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-${{ runner.os }}-${{ hashFiles('**/go.mod') }}-${{ github.run_id }}-${{ matrix.at-once }}
+          restore-keys: golangci-lint-${{ runner.os }}-${{ hashFiles('**/go.mod') }}-
+      - env:
+          AT_ONCE: ${{ matrix.at-once }}
+        run: |
+          one() { dir="$1"; shift; cd "$dir" && /usr/bin/time -f "LAB %e wall %U user %S sys %M KB in $dir: %C" golangci-lint run --allow-parallel-runners "$@"; }
+          export -f one
+          pass() {
+            one . ./...
+            { for tags in e2e e2e,conformance e2e,ha e2e,ha,lastrelease e2e,restore e2e,gateway e2e,hold e2e,loadbalancer e2e,upgrade e2e,maintenance e2e,rotation; do echo ". --build-tags $tags ./test/e2e/..."; done
+              for dir in api test/monitoring test/admissionconfig/* test/auditpolicy/*; do echo "$dir ./..."; done; } | xargs -P "$AT_ONCE" -L 1 bash -c 'one "$@"' one
+          }
+          for round in first again; do
+            start=$SECONDS; pass; echo "LAB the $round round took $((SECONDS - start))"
+          done
+          echo '// A change.' >> internal/consistency/consistency.go
+          start=$SECONDS; pass || true; echo "LAB the round after a change took $((SECONDS - start))"
+  rest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.mod'
+      - run: go clean -testcache
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/kube-scheduler
+          key: kube-scheduler-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('test/schedulerbinary/main.go', 'test/schedulerconfig/*/go.mod', 'test/schedulerconfig/*/go.sum') }}
+      - run: /usr/bin/time -f 'LAB %C took %e, user %U sys %S' make test-rest
+      - run: /usr/bin/time -f 'LAB %C took %e, user %U sys %S' make restore-keys
+      - run: /usr/bin/time -f 'LAB %C took %e, user %U sys %S' make generate kube-api-linter
+      - run: go clean -testcache
+      - run: /usr/bin/time -f 'LAB %C took %e, user %U sys %S' make test-rest
