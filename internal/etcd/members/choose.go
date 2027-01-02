@@ -12,6 +12,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
+	"go.lodia.io/lodia/internal/podstatus"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -328,13 +329,15 @@ func roll(r *reading, m memory, now time.Time) []step {
 // spared says that the others serve without the voter: each has done so for a while, and is connected to each other.
 // Where nobody answers, the while has to do.
 // A listed member that is not wanted goes first, since the quorum may need it while the pod is away.
+// Of three voters a pod that is not Ready goes before it: the other two serve, and the member may wait for just this pod.
 // A voter whose claim is gone has to be mended first, since its next pod would bring no data.
 func (r *reading) spared(i int, m memory, now time.Time) bool {
 	if r.quorum != nil && r.leader() < 0 || r.quorum == nil && !lasts(m.unanswered, silence, now) {
 		return false
 	}
 	others := r.which(func(j int) bool { return r.counts(j) && j != i })
-	return !r.ending() && r.up(i) && r.every(r.counts, func(j int) bool { return r.unclaimed(j) == "" }) && r.every(r.isWanted, r.up) && r.every(func(j int) bool { return r.listed(j) != nil }, r.isWanted) && !slices.ContainsFunc(others, func(a int) bool {
+	goesFirst := len(others) > 1 && !podstatus.Ready(r.members[i].pod)
+	return !r.ending() && r.up(i) && r.every(r.counts, func(j int) bool { return r.unclaimed(j) == "" }) && r.every(r.isWanted, r.up) && (goesFirst || r.every(func(j int) bool { return r.listed(j) != nil }, r.isWanted)) && !slices.ContainsFunc(others, func(a int) bool {
 		return !lasts(m.members[a].served, settled, now) ||
 			r.quorum != nil && slices.ContainsFunc(others, func(b int) bool { return a != b && !r.connected(a, b) })
 	})

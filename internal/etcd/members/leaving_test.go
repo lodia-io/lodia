@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -210,6 +212,39 @@ func TestAShrinkWaitsUntilMemberZeroIsSound(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+func TestAShrinkBesideAMemberZeroWhoseNoteCannotBeWrittenGoesOnWithItsNextPod(t *testing.T) {
+	t.Parallel()
+	n := newTenantOfThree(t)
+	w := n.writes()
+	n.leads(0)
+	dir := n.kubelet.Volume(n.claim())
+	if err := os.Remove(filepath.Join(dir, "member.json")); err != nil {
+		t.Fatal(err)
+	}
+	letsIt := n.holdsBackTheNoteIn(dir)
+	n.kubelet.Crash(n.pod().UID)
+	n.until("the note is waited for", func() bool { return strings.HasPrefix(n.waits(), unwritten) })
+
+	n.buildsANewerTemplate()
+	n.wants(1)
+	const waits = "Pod dev-etcd-2 is not wanted, and leaves the etcd cluster once Pod dev-etcd-0 is healthy again: its helper cannot write its note: open "
+	if sent := n.passes(5); !n.vote(3) || !strings.HasPrefix(n.waits(), waits) {
+		t.Errorf("it sends %q, and waits for %q", sent, n.waits())
+	}
+
+	n.after(45 * time.Second)
+	n.run()
+	if _, sent := n.pass(); !slices.Equal(sent, []string{"create eviction of Pod dev-etcd-0"}) {
+		t.Errorf("after 45 seconds it sends %q", sent)
+	}
+	letsIt()
+	n.until("one votes", func() bool { return n.vote(1) })
+	w.ends()
+	if err := w.lostBy(0); err != nil {
+		t.Error(err)
 	}
 }
 

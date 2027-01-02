@@ -18,6 +18,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcdpage"
@@ -373,6 +374,9 @@ func (r *reading) missing(i int) string {
 func (r *reading) unsound(i int) string {
 	if why := r.missing(i); why != "" || podstatus.Ready(r.members[i].pod) {
 		return why
+	}
+	if r.unnoted(i) {
+		return "its helper cannot write its note: " + apistatus.Line(r.members[i].page.Failed)
 	}
 	return "it is not Ready"
 }

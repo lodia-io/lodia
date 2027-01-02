@@ -287,6 +287,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 			r.records.Formed.Ends = &etcd.Ending{Name: "dev-etcd-1", Pod: "pod-9"}
 		})},
 		{"the pod that is to end serves again", three(older(1), toEnd(1)), memory{}, records(3), none},
+		{"two are not wanted, every pod is of an older template, and the one of member 0 is not Ready", three(wantsOne, unready(0), older(0), older(1), older(2)), since(45 * time.Second), evict0, none},
 		{"the database is full, and an older pod gets a larger quota", three(older(1), spaceExceeded, quotas("2000", "1000")), since(time.Minute), step{do: evictPod, of: 1}, none},
 
 		{"nobody has answered for a minute, and three older pods are up", three(shutOut, older(0), older(1), older(2)), since(time.Minute), step{do: evictPod, of: 2}, none},
@@ -546,6 +547,8 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"one of three does not serve, and no volume can be read", three(silent(2), on(2, nodeUnready), spare(2), volumeIsUnread(0), volumeIsUnread(1), volumeIsUnread(2)), time.Hour},
 		{"one of three has lost its data, and its volume is the last", three(stopped(2, etcdpage.StateDataLost), volumeIsGone(0), volumeIsGone(1)), time.Hour},
 		{"one of three cannot write its volume, which is the last", three(claimIs(2, time.Hour), stopped(2, etcdpage.StateUnwritable), volumeIsGone(0), volumeIsGone(1)), time.Hour},
+		{"two are not wanted, and the older pod of member 0 is not Ready beside one that has served for less than 45 seconds", three(wantsOne, unready(0), older(0)), 45*time.Second - 1},
+		{"one of two is not wanted, and the older pod of member 0 is not Ready", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), unready(0), older(0)), time.Hour},
 		{"two are not wanted, and the one that does not serve has the last volume", three(wantsOne, silent(2), volumeIsGone(0), volumeIsGone(1)), time.Hour},
 		{"two are not wanted, and no volume can be read", three(wantsOne, volumeIsUnread(0), volumeIsUnread(1), volumeIsUnread(2)), time.Hour},
 		{"a member is not wanted, and no leader is known", three(wantsOne, leads(9)), 0},
