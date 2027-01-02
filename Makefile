@@ -35,6 +35,16 @@ CHART = charts/lodia
 LOADER_MODULES = $(wildcard test/admissionconfig/* test/auditpolicy/*)
 CONTROLLER_PACKAGES = $(notdir $(patsubst %/.,%,$(wildcard internal/controller/*/.)))
 RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/discoveryserver ./internal/konnectivitygate ./internal/metrics ./internal/secretcache ./internal/signer ./internal/tenantclient ./internal/tunnel ./internal/volumewatch
+all-but = $$(go list ./... | grep -vxF "$$(go list $(1))")
+SUITES ?= all
+SUITES_TIMEOUT ?= 30m
+SUITES_all = $(call all-but,./test/api $(RACE_PACKAGES))
+# CI runs each of these three on a machine of its own; the last one takes every package that no other names.
+SUITES_pki-workloads = ./internal/controller/pki ./internal/controller/workloads
+SUITES_datastore-tenant = ./internal/controller/datastore ./internal/controller/tenant
+SUITES_others = $(call all-but,./test/api $(RACE_PACKAGES) $(SUITES_pki-workloads) $(SUITES_datastore-tenant))
+# The tests of datastore wait more than they compute, so a machine of four cores runs eight of them at once.
+SUITES_FLAGS_datastore-tenant = -parallel 8
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go internal/envoygateway/zz_generated.deepcopy.go api/crds/*.yaml $(CHART)/files/crds/*.yaml $(CHART)/files/policies/*.yaml $(CHART)/files/rbac/*.yaml docs/reference/api.md
@@ -117,18 +127,22 @@ kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig
 	go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR)
 
 .PHONY: test
-test: test-suites test-rest ## every test that needs no kind cluster
+test: test-suites test-race test-rest ## every test that needs no kind cluster
 
 .PHONY: test-suites
-test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RACE_PACKAGES; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
-	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 30m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
+test-suites: etcd ## unit and envtest tests, without those of RACE_PACKAGES and of test/api; envtest runs a real API server and etcd, and the tests of Lodia's calls to etcd run the binary that make etcd fetches; SUITES=<name> runs the packages of SUITES_<name> alone
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) go test -timeout $(SUITES_TIMEOUT) $(SUITES_FLAGS_$(SUITES)) $(SUITES_$(SUITES))
 
 # The tests of health hold a pass to its Timeout and at most 150 ms more, so no other suite runs beside them.
-.PHONY: test-rest
-test-rest: etcd kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API and that of the start's dry run on the oldest Kubernetes of a management cluster, that of a rotation of the encryption key on the oldest of a tenant, and those of api/
+.PHONY: test-race
+test-race: ## the tests of RACE_PACKAGES with the race detector, and the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race $(filter-out ./internal/controller/health,$(RACE_PACKAGES))
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race ./internal/controller/health
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
+
+.PHONY: test-rest
+test-rest: etcd kube-scheduler ## the tests of test/api on the newest and the oldest Kubernetes of a management cluster, of which those of the scheduler's file run the binaries that make kube-scheduler builds, that of the start's dry run on the oldest, that of a rotation of the encryption key on the oldest of a tenant, and those of api/
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test ./test/api
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) go test -count=1 -run '^TestTheStartTriesTheNetworkSectionByDryRun$$' ./internal/operator
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(ETCD_BINARY) go test -count=1 -run '^TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer$$' ./internal/controller/datastore
@@ -341,7 +355,7 @@ verify: ## the check that says a change is done
 	cd test/monitoring && go mod tidy -diff
 	for module in $(LOADER_MODULES); do (cd $$module && go mod tidy -diff) || exit 1; done
 	$(MAKE) --no-print-directory kube-api-linter
-	$(MAKE) --no-print-directory $(filter-out $(VERIFY_SKIP),chart verify-release lint monitoring test-suites test-rest restore-keys)
+	$(MAKE) --no-print-directory $(filter-out $(VERIFY_SKIP),chart verify-release lint monitoring test-suites test-race test-rest restore-keys)
 
 define e2e-needs
 @docker info > /dev/null 2>&1 || { echo "Docker is not installed or its daemon is not running: the suite starts containers and ko builds into the kind cluster through it"; exit 1; }

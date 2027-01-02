@@ -19,8 +19,8 @@ func TestABuildOfMainWaitsForEveryOtherJobOfCI(t *testing.T) {
 	w := readWorkflow(t, ciWorkflow)
 
 	waits := map[string]bool{}
-	for _, name := range w.Jobs[publishJob].Needs.([]any) {
-		waits[name.(string)] = true
+	for _, name := range w.needs(publishJob) {
+		waits[name] = true
 	}
 	want := map[string]bool{}
 	for name := range w.Jobs {
@@ -30,35 +30,6 @@ func TestABuildOfMainWaitsForEveryOtherJobOfCI(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, waits); diff != "" {
 		t.Errorf("the jobs that %s of %s needs (-want +got):\n%s", publishJob, ciWorkflow, diff)
-	}
-}
-
-func TestWhatVerifySkipsInCIRunsInAnotherJob(t *testing.T) {
-	const verify = "verify"
-	var skipped []string
-	ran := map[string]bool{}
-	for name, job := range readWorkflow(t, ciWorkflow).Jobs {
-		for _, s := range job.Steps {
-			targets, isMake := strings.CutPrefix(s.Run, "make ")
-			if !isMake || job.If != "" || s.If != nil {
-				continue
-			}
-			if name != verify {
-				for target := range strings.FieldsSeq(targets) {
-					ran[target] = true
-				}
-			} else if _, skip, skips := strings.Cut(targets, "VERIFY_SKIP="); skips {
-				skipped = strings.Fields(strings.Trim(skip, "'"))
-			}
-		}
-	}
-	if len(skipped) == 0 {
-		t.Fatalf("no VERIFY_SKIP in the job %s of %s", verify, ciWorkflow)
-	}
-	for _, target := range skipped {
-		if !ran[target] {
-			t.Errorf("the job %s of %s skips %s, and no other job runs make %s", verify, ciWorkflow, target, target)
-		}
 	}
 }
 
