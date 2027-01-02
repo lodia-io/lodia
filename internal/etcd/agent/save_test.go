@@ -52,7 +52,7 @@ func TestASaveIsEtcdsDatabaseWithItsSHA256AndThePageSaysWhatItIs(t *testing.T) {
 }
 
 func TestAStreamThatIsNotWholeLeavesNothingInTheStore(t *testing.T) {
-	const large = 40 << 20
+	const large, cut = 24 << 20, 20 << 20
 	for _, c := range []struct {
 		name  string
 		words string
@@ -65,13 +65,13 @@ func TestAStreamThatIsNotWholeLeavesNothingInTheStore(t *testing.T) {
 			return stream.Send(&etcdserverpb.SnapshotResponse{Blob: make([]byte, sha256.Size)})
 		}},
 		{"an end within the database", "etcd ended its snapshot before the snapshot was whole", func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error {
-			return sendDatabase(stream, database, large/2)
+			return sendDatabase(stream, database, cut)
 		}},
 		{"an end before the SHA-256", "etcd ended its snapshot before the snapshot was whole", func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error {
 			return sendDatabase(stream, database, large)
 		}},
 		{"an error", "etcd broke its snapshot off: etcdserver: no space", func(stream etcdserverpb.Maintenance_SnapshotServer, database []byte) error {
-			if err := sendDatabase(stream, database, large/2); err != nil {
+			if err := sendDatabase(stream, database, cut); err != nil {
 				return err
 			}
 			return status.Error(codes.Internal, "etcdserver: no space")
@@ -88,6 +88,8 @@ func TestAStreamThatIsNotWholeLeavesNothingInTheStore(t *testing.T) {
 			w, etcd := beside(t, nil)
 			etcd.database, etcd.send = random(large), c.send
 			w.start()
+			w.await("the save failed", func(p etcdpage.Saves) bool { return p.Failed.Save != nil })
+			w.skipPause(&w.state.failed.save)
 			page := w.await("the save failed twice", func(p etcdpage.Saves) bool { return p.Failed.Save != nil && p.Failed.Save.Count >= 2 })
 			if page.Failed.Save.Words != c.words || page.Newest != nil {
 				t.Errorf("the page says %q with the newest save %v, want %q and none", page.Failed.Save.Words, page.Newest, c.words)
@@ -306,6 +308,9 @@ func TestAnUploadThatFailsAtAnyCallIsTriedAgainAndLeavesNothing(t *testing.T) {
 			if !strings.Contains(page.Failed.Save.Words, "AccessDenied") || page.Newest != nil {
 				t.Errorf("the page is %s, want the store's refusal and no newest save", text(page))
 			}
+			w.skipPause(&w.state.failed.save)
+			w.await("the save failed twice", func(p etcdpage.Saves) bool { return p.Failed.Save != nil && p.Failed.Save.Count == 2 })
+			w.skipPause(&w.state.failed.save)
 			page = w.await("the next save is done", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Saving == nil })
 			if page.Failed.Save != nil || page.Newest.Bytes != 20<<20+sha256.Size {
 				t.Errorf("the page is %s, want no failure and a whole save", text(page))
