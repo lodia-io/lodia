@@ -692,7 +692,7 @@ func TestAnEntryOfGooglesWithoutATimeOrAGenerationFailsItsListing(t *testing.T) 
 	for field, l := range map[string]listed{"timeCreated": ofGoogle.listings()[0], "generation": ofGoogle.listings()[1]} {
 		t.Run(field, func(t *testing.T) {
 			p := gcsInMemory(t)
-			p.Put(ownPrefix + "/" + directory + "/" + p.secrets[2])
+			p.Put(ownPrefix + "/" + directory + "/" + p.secrets[0])
 			l.plant(p)
 			before := p.left()
 			named := regexp.MustCompile(`,"` + field + `":"[^"]*"`)

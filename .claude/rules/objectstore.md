@@ -16,7 +16,7 @@ paths:
   A `Put` that tried to take its object back fails without that doubt, since its own deletion may come behind the listing.
 - A save whose `Put` failed is none to the agent that made it, unless the doubt was told and a listing shows all that was sent: whatever of the agent reads the directory goes through `Agent.saves`.
   The agent uses a name once: a save whose name it knows, made or failed, waits for the next second (`begins`).
-- No failure that leaves the package holds a value of the credentials, in whatever white space: `hide.go` takes them out of every store's words, and a store names them as it is opened.
+- No failure that leaves the package holds a value of the credentials, in whatever white space, also as `strconv.Quote` writes it: `hide.go` takes them out of every store's words, and a store names them as it is opened.
   A `Code` stays as the store gave it, since decisions are made by it, and words of a `Handle`'s own that quote a listed key go through `without`, too.
 - A call of a `Handle` has no bound on its length but its context, and is given up once its connection moves no byte for 30 s, without another try; its listings are read to the last page, or fail.
 - A test of this client, or of a program that holds a `Handle`, runs against `internal/objectstore/storetest`, an S3 and a Google server in memory that import no SDK and hold, cut, delay or refuse the next calls of an operation (`Next`).

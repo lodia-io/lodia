@@ -367,7 +367,7 @@ func TestAnEntryWithoutATimeOrASizeFailsItsListing(t *testing.T) {
 	} {
 		t.Run(c.element, func(t *testing.T) {
 			p := s3InMemory(t)
-			telling := ownPrefix + "/" + directory + "/" + p.secrets[0]
+			telling := ownPrefix + "/" + directory + "/" + p.secrets[1]
 			p.Put(telling)
 			p.startUpload(telling)
 			named := regexp.MustCompile(`<` + c.element + `>[^<]*</` + c.element + `>`)

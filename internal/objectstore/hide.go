@@ -9,6 +9,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -21,8 +22,8 @@ type hiding struct {
 // pattern finds the values, and is empty where there is none.
 type pattern string
 
-// space is what strings.Fields parts by.
-const space = `[\s\v\x{85}\p{Z}]+`
+// space is what strings.Fields parts by, as it stands or as strconv.Quote writes it.
+const space = `(?:[\s\v\x{85}\p{Z}]|\\[tnvfr]|\\u[0-9a-f]{4})+`
 
 func hide(store backend, secrets []string) *hiding {
 	var values []string
@@ -30,7 +31,8 @@ func hide(store backend, secrets []string) *hiding {
 		// A store may quote a value with other white space: on one line, or with an LF for a CRLF, as XML has it.
 		if fields := strings.Fields(secret); len(fields) > 0 {
 			for i, field := range fields {
-				fields[i] = literal(field)
+				quoted := strconv.Quote(string([]rune(field)))
+				fields[i] = "(?:" + literal(quoted[1:len(quoted)-1]) + "|" + literal(field) + ")"
 			}
 			values = append(values, strings.Join(fields, space))
 		}

@@ -111,7 +111,7 @@ func s3InMemory(t *testing.T) *promising {
 		fake: f, location: location(f, ownPrefix), credentials: credentials, secrets: []string{"the-tenants-key", lines},
 		valued: func(value string) objectstore.Credentials {
 			credentials := secret("")
-			credentials["accessKeyID"] = []byte(value)
+			credentials["secretAccessKey"] = []byte(value)
 			return credentials
 		},
 		page:    func(entries int) { f.Page = entries },
@@ -341,6 +341,30 @@ var promises = []struct {
 					}
 				}
 			})
+		}
+	}},
+	{"a listed key that holds a value of the credentials is told without it", func(t *testing.T, k kind) {
+		for name, between := range map[string]string{"a tab": "\t", "a line feed": "\n", "a no-break space": "\u00a0", "a quote": `"`, "a backslash": `\`} {
+			for _, l := range k.listings() {
+				t.Run(l.name+", "+name, func(t *testing.T) {
+					t.Parallel()
+					p := k.start(t)
+					value := "a-secret" + between + "of-two"
+					p.keepHistory(stored + value)
+					if p.startUpload != nil {
+						p.startUpload(stored + value)
+					}
+					p.replace(l.operation, func(body string) string { return strings.ReplaceAll(body, ownPrefix, "elsewhere") })
+					_, err := l.list(t.Context(), opened(t, p.location, p.valued(value)))
+					refused(t, err, "KeyOutsideThePrefix")
+					want := strings.Replace(stored, ownPrefix, "elsewhere", 1) + `…"`
+					for _, words := range []string{err.Error(), objectstore.Quote(err)} {
+						if !strings.HasSuffix(words, want) {
+							t.Errorf("the words are %s, want them to end with %s", words, want)
+						}
+					}
+				})
+			}
 		}
 	}},
 	{"a code is told as the store gave it, whatever the credentials hold", func(t *testing.T, k kind) {
