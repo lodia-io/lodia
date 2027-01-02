@@ -10,6 +10,7 @@ rules:
   - pods
   verbs:
   - list
+  - watch
 - apiGroups:
   - ""
   resources:
@@ -19,9 +20,9 @@ rules:
   - list
   - watch
 - apiGroups:
-  - druid.gardener.cloud
+  - apps
   resources:
-  - etcds
+  - statefulsets
   verbs:
   - get
   - list

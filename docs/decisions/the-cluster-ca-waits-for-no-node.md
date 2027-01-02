@@ -20,7 +20,7 @@ So Lodia never asks a node which CA it trusts.
 - **A certificate that cannot wait** is signed by the new CA alone.
   It is lost, ends in a quarter of an hour, or lacks an address of the endpoint.
 - **The old key put back meanwhile** heals it: the old CA signs again at once, and an object that is still there gets a plain rotation.
-- **Before the first `Etcd`** nobody trusts a CA yet, so a new one stands alone.
+- **Before the first etcd** nobody trusts a CA yet, so a new one stands alone.
 
 The tenant has a CA once it is in the `kube-root-ca.crt` of `kube-system`, as pods read it, and then in `cluster-info`, which `kubeadm join` reads.
 Tenant then puts the bundle's time into `status.addons.clusterCATime`.

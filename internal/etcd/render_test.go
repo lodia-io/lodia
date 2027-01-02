@@ -155,8 +155,8 @@ func TestWithoutAClassTheStatefulSetKeepsAllThatTheClassAndTheDefaultsGave(t *te
 	}
 	in.Stored = rendered(t, in)
 	in.Stored.UID, in.Stored.ResourceVersion = "stored", "41"
-	if again := rendered(t, in); again.UID != "stored" || again.ResourceVersion != "" {
-		t.Errorf("with a class the render names the UID %q and the version %q, want the stored UID alone", again.UID, again.ResourceVersion)
+	if again := rendered(t, in); again.UID != "stored" || again.ResourceVersion != "41" {
+		t.Errorf("with a class the render names the UID %q and the version %q, want the stored ones", again.UID, again.ResourceVersion)
 	}
 
 	in.Class, in.Defaults = nil, figures("70m", "9Gi")
@@ -165,10 +165,10 @@ func TestWithoutAClassTheStatefulSetKeepsAllThatTheClassAndTheDefaultsGave(t *te
 	}
 }
 
-func TestOfAStoredStatefulSetTheRenderKeepsTheUIDTheBirthAndTheClaimTemplateAlone(t *testing.T) {
+func TestOfAStoredStatefulSetTheRenderKeepsTheUIDTheVersionTheBirthAndTheClaimTemplateAlone(t *testing.T) {
 	in := inputs(1)
 	in.Stored = rendered(t, in)
-	in.Stored.UID = "stored"
+	in.Stored.UID, in.Stored.ResourceVersion = "stored", "41"
 	in.ControlPlane, in.Members, in.Generation = controlPlane(3), 3, 5
 	in.HelperImage, in.EtcdImage, in.Revision = "registry.example/lodia-etcd:next", "registry.example/etcd:next", "v0.0.1-test"
 	in.Class.Name = "large"
@@ -179,7 +179,7 @@ func TestOfAStoredStatefulSetTheRenderKeepsTheUIDTheBirthAndTheClaimTemplateAlon
 	anew := in
 	anew.Stored = nil
 	want := rendered(t, anew)
-	want.UID, want.ResourceVersion, want.Spec.VolumeClaimTemplates = in.Stored.UID, "", in.Stored.Spec.VolumeClaimTemplates
+	want.UID, want.ResourceVersion, want.Spec.VolumeClaimTemplates = in.Stored.UID, in.Stored.ResourceVersion, in.Stored.Spec.VolumeClaimTemplates
 	if diff := cmp.Diff(want, rendered(t, in)); diff != "" {
 		t.Errorf("a change does not reach a stored StatefulSet (-want +got):\n%s", diff)
 	}
@@ -288,7 +288,7 @@ func TestThreeMembersAreSpreadOverNodesAndOverZonesWhereTheLossOfOneIsToBeSurviv
 }
 
 func TestTheAPIServersDialTheServiceOfTheSingleMember(t *testing.T) {
-	if got, want := etcd.Servers(controlPlane(1)), "https://dev-etcd-client.team-a.svc:2379"; got != want {
+	if got, want := etcd.Servers(controlPlane(1)), "https://dev-etcd-client:2379"; got != want {
 		t.Errorf("--etcd-servers is %s, want %s", got, want)
 	}
 }

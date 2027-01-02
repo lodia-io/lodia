@@ -45,7 +45,7 @@ func MarkerKey(controlPlane types.UID) string {
 func Cleanup(ctx context.Context, kv clientv3.KV, within time.Duration, controlPlane types.UID, value []byte) (deleted, revision int64, err error) {
 	c := cleaner{kv: kv, within: within, marker: MarkerKey(controlPlane)}
 	// At its quota etcd refuses a transaction that holds a Put whichever branch it takes, so only a read finds the marker then
-	// (etcd@v3.5.27 server/etcdserver/quota.go#L160-L173).
+	// (etcd@v3.7.5 server/storage/quota.go#L161-L174).
 	marker, err := c.get(ctx, c.marker)
 	if err != nil {
 		return 0, 0, err

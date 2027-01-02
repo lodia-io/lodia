@@ -99,7 +99,7 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"the cluster of the start answers, and its note cannot be written", member(start("this pod", first), answers(makes(first)), unnoted), "Pod dev-etcd-0 is not ready until its helper has written its note: no space left on device"},
 		{"the cluster of the start answers, and its page does not", member(start("this pod", first), answers(makes(first)), noPage), "Pod dev-etcd-0 begins a new etcd cluster, which goes on record once its page answers: connection refused"},
 		{"it lists no members", member(noBirth, answers(other), unlisted), "the etcd cluster 00000000000000a5 goes on record once Pod dev-etcd-0 lists its members: timed out"},
-		{"no word of the start makes it", member(start("this pod", first), answers(other)), "Pod dev-etcd-0 serves the etcd cluster 00000000000000a5, which the start on record does not make: look where the data on PersistentVolumeClaim data-dev-etcd-0 comes from"},
+		{"no word of the start makes it", member(start("this pod", first), answers(other)), "Pod dev-etcd-0 serves the etcd cluster 00000000000000a5, which the start on record does not make: look where the data on PersistentVolumeClaim data-dev-etcd-0 comes from, and to go on with it delete StatefulSet dev-etcd alone"},
 		{"it answers for itself alone", member(formed, answers(other), forItselfAlone), "the etcd in Pod dev-etcd-0 answers, and reads nothing through its quorum: delete the pod if it stays so"},
 		{"nobody answers", member(formed), "Pod dev-etcd-0 does not answer"},
 		{"etcd starts", member(formed, page(etcdpage.StateRuns, "")), "the etcd in Pod dev-etcd-0 runs, and does not answer yet"},
@@ -110,7 +110,7 @@ func TestWhatIsWaitedForNamesTheObjectAndWhatAPersonDoes(t *testing.T) {
 		{"a state of a newer helper", member(formed, page("Mended", "")), `Pod dev-etcd-0 says "Mended", which this version of the operator does not know: its helper is newer, and a newer operator is awaited`},
 		{"a birth", member(start("", first), page(etcdpage.StateNoData, "")), "Pod dev-etcd-0 begins a new etcd cluster"},
 		{"the data of the cluster on record is gone", member(formed, page(etcdpage.StateNoData, "")), "PersistentVolumeClaim data-dev-etcd-0 holds no data of the etcd cluster 00000000000000a5, and Lodia begins no empty one in its place: a person has to put the data back"},
-		{"the data of a tenant without a birth is gone", member(noBirth, page(etcdpage.StateNoData, "")), "PersistentVolumeClaim data-dev-etcd-0 holds no data, and StatefulSet dev-etcd was created while the claim was there, so no etcd cluster begins: a person has to put the data back"},
+		{"the data of a tenant without a birth is gone", member(noBirth, page(etcdpage.StateNoData, "")), "PersistentVolumeClaim data-dev-etcd-0 holds no data, and StatefulSet dev-etcd was created while the claim was there, so no etcd cluster begins: put the data back, or, to begin empty, pause the ControlPlane, delete the StatefulSet and its claims, and end the pause once the claims are gone"},
 	} {
 		if got := waits(c.read, c.read.records); got != c.want {
 			t.Errorf("%s: it waits for %q, want %q", c.name, got, c.want)

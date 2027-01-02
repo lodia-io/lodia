@@ -5,8 +5,6 @@ package api
 
 import (
 	"context"
-	"maps"
-	"slices"
 	"strings"
 	"testing"
 
@@ -156,6 +154,9 @@ func TestPlacementAndResourcesTakeTheRulesOfPodValidation(t *testing.T) {
 				obj := example(t, p.file, "placement")
 				set(t, obj, c.placement, strings.Split(p.name, ".")...)
 				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+				if c.want == "" && p.file == "datastoreclass.yaml" {
+					expectItsStatefulSet(t, obj)
+				}
 			})
 		}
 	}
@@ -165,6 +166,9 @@ func TestPlacementAndResourcesTakeTheRulesOfPodValidation(t *testing.T) {
 				obj := example(t, p.file, "resources")
 				set(t, obj, c.resources, strings.Split(p.name, ".")...)
 				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+				if c.want == "" && p.file == "datastoreclass.yaml" {
+					expectItsStatefulSet(t, obj)
+				}
 			})
 		}
 	}
@@ -197,8 +201,8 @@ func TestEveryAcceptedPlacementAndResourcesPassPodValidation(t *testing.T) {
 				obj := example(t, p.file, "placement")
 				set(t, obj, c.placement, strings.Split(p.name, ".")...)
 				placement := admitted[lodiav1alpha1.Placement](t, obj, p.name)
-				pod := renderedFor(p.file, corev1.PodSpec{NodeSelector: placement.PodNodeSelector(), Tolerations: placement.PodTolerations(), PriorityClassName: placement.PriorityClassName})
-				if asked := renderedFor(p.file, decoded[corev1.PodSpec](t, c.placement)); !equality.Semantic.DeepEqual(pod, asked) {
+				pod := corev1.PodSpec{NodeSelector: placement.PodNodeSelector(), Tolerations: placement.PodTolerations(), PriorityClassName: placement.PriorityClassName}
+				if asked := decoded[corev1.PodSpec](t, c.placement); !equality.Semantic.DeepEqual(pod, asked) {
 					t.Fatalf("the conversion renders %+v, the row asks %+v", pod, asked)
 				}
 				expect(t, k8s.Create(context.Background(), deploymentOf(pod, corev1.ResourceRequirements{}), client.DryRunAll), "")
@@ -230,14 +234,12 @@ func TestEveryRefusedPlacementAndResourcesFailPodValidation(t *testing.T) {
 		if c.want == "" || refusedOnPurpose[c.name] != "" {
 			continue
 		}
-		for _, p := range placementPaths {
-			t.Run(p.file+"/"+c.name, func(t *testing.T) {
-				err := k8s.Create(context.Background(), deploymentOf(renderedFor(p.file, decoded[corev1.PodSpec](t, c.placement)), corev1.ResourceRequirements{}), client.DryRunAll)
-				if !apierrors.IsInvalid(err) {
-					t.Fatalf("pod validation does not refuse a row the schema refuses: %v", err)
-				}
-			})
-		}
+		t.Run(c.name, func(t *testing.T) {
+			err := k8s.Create(context.Background(), deploymentOf(decoded[corev1.PodSpec](t, c.placement), corev1.ResourceRequirements{}), client.DryRunAll)
+			if !apierrors.IsInvalid(err) {
+				t.Fatalf("pod validation does not refuse a row the schema refuses: %v", err)
+			}
+		})
 	}
 	for _, c := range resourceRows {
 		if c.want == "" || refusedOnPurpose[c.name] != "" {
@@ -250,21 +252,6 @@ func TestEveryRefusedPlacementAndResourcesFailPodValidation(t *testing.T) {
 			}
 		})
 	}
-}
-
-func renderedFor(file string, pod corev1.PodSpec) corev1.PodSpec {
-	if file != "datastoreclass.yaml" || len(pod.NodeSelector) == 0 {
-		return pod
-	}
-	var match []corev1.NodeSelectorRequirement
-	for _, k := range slices.Sorted(maps.Keys(pod.NodeSelector)) {
-		match = append(match, corev1.NodeSelectorRequirement{Key: k, Operator: corev1.NodeSelectorOpIn, Values: []string{pod.NodeSelector[k]}})
-	}
-	pod.NodeSelector = nil
-	pod.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-		NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: match}},
-	}}}
-	return pod
 }
 
 func decoded[T any](t *testing.T, row map[string]any) T {

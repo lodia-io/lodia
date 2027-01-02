@@ -20,7 +20,7 @@ func TestAWordsClusterHasTheIDThatEtcdGivesIt(t *testing.T) {
 				t.Parallel()
 				word := etcdpage.Word{ID: id, From: etcdpage.FromEmpty}
 				const controlPlane = "5b0a7c1e-6a56-4c0e-9d0f-2f1f6ad0a7f4"
-				member := testetcd.StartEngine(t, testetcd.Config{PeerURL: peer, Token: word.Token(controlPlane)})
+				member := testetcd.Start(t, testetcd.Config{PeerURL: peer, Token: word.Token(controlPlane)})
 				client, err := clientv3.New(clientv3.Config{Endpoints: []string{member.ClientURL}, Logger: zap.NewNop()})
 				if err != nil {
 					t.Fatal(err)

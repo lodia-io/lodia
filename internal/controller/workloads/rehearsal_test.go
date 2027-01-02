@@ -23,6 +23,7 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -34,7 +35,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -50,7 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
+	engine "go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -552,7 +552,7 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 	if from := policy.Spec.Ingress[0].From[0]; from.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] != operatorNamespace {
 		t.Errorf("the copy's NetworkPolicy admits %+v", from)
 	}
-	if want := append(network.DNSOverUDP(), etcddruid.ClientEgress(get(t, cp))); !equality.Semantic.DeepEqual(policy.Spec.Egress, want) ||
+	if want := append(network.DNSOverUDP(), engine.ClientEgress(get(t, cp))); !equality.Semantic.DeepEqual(policy.Spec.Egress, want) ||
 		!slices.Equal(policy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
 		t.Errorf("the copy's NetworkPolicy has types %v and egress %+v, want Ingress, Egress and %+v", policy.Spec.PolicyTypes, policy.Spec.Egress, want)
 	}
@@ -591,7 +591,7 @@ func TestWhatThePlatformSetsUnderNetworkReachesTheCopysPolicy(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
 	pause(t, cp)
 	startRehearsal(t, cp)
-	platform := egress.Network{DNSPorts: []int32{5353}, ManagementAPIPorts: []int32{6443}}
+	platform := egress.Network{DNSPorts: []int32{5353}}
 	stopped := errors.New("the pass stops at its first write")
 	var policy *networkingv1.NetworkPolicy
 	r := newRehearsal()
@@ -653,7 +653,7 @@ func copysEtcd(t *testing.T, pod *corev1.Pod) corev1.Container {
 	return pod.Spec.InitContainers[i]
 }
 
-func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *testing.T) {
+func TestACopyWaitsForTheTenantsEtcdAndRunsTheDefaultQuotaWhereItsClassNamesNone(t *testing.T) {
 	cp := apart(t, namespace(t))
 	runsAt(t, cp, rehearsedFrom)
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
@@ -664,28 +664,40 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 	writeKubeconfig(t, cp)
 	startRehearsal(t, cp)
 	r := newRehearsal()
-	testenv.Eventually(t, func() error {
-		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		if err != nil {
-			return err
-		}
-		if result.RequeueAfter != 30*time.Second {
-			return fmt.Errorf("a rehearsal without the tenant's Etcd ends its pass with %+v, want a look again in 30s", result)
-		}
-		return nil
-	})
-	expectNoCopy(t, cp)
-	runEtcd(t, cp)
-	stored := (&etcddruid.Engine{}).StoreObject()
-	stored.SetNamespace(cp.Namespace)
-	stored.SetName(contract.EtcdName(cp.Name))
-	if err := k8s.Patch(t.Context(), stored, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"etcd":{"quota":null}}}`))); err != nil {
+	waits := func() {
+		t.Helper()
+		testenv.Eventually(t, func() error {
+			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+			if err != nil {
+				return err
+			}
+			if result.RequeueAfter != 30*time.Second {
+				return fmt.Errorf("a rehearsal without the tenant's etcd ends its pass with %+v, want a look again in 30s", result)
+			}
+			return nil
+		})
+		expectNoCopy(t, cp)
+	}
+	waits()
+	labels := map[string]string{"app": "another"}
+	foreign := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace},
+		Spec: appsv1.StatefulSetSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "another", Image: "registry.example/another"}}},
+		}},
+	}
+	if err := k8s.Create(t.Context(), foreign); err != nil {
 		t.Fatal(err)
 	}
+	waits()
+	if err := k8s.Delete(t.Context(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	runEtcd(t, cp)
 	wakeRehearsal(t, cp)
 	etcd := copysEtcd(t, eventuallyCopy(t, cp, get(t, cp).Generation))
 	if !slices.Contains(etcd.Command, "--quota-backend-bytes=4294967296") {
-		t.Errorf("the copy of an Etcd without a quota runs etcd with %v, want the default quota", etcd.Command)
+		t.Errorf("the copy of an etcd whose class names no quota runs etcd with %v, want the default quota", etcd.Command)
 	}
 }
 
@@ -708,7 +720,7 @@ func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) 
 	pod := eventuallyCopy(t, cp, get(t, cp).Generation)
 	etcd := copysEtcd(t, pod)
 	if !slices.Contains(etcd.Command, "--quota-backend-bytes=12884901888") {
-		t.Errorf("the copy runs etcd with %v, want the Etcd's quota", etcd.Command)
+		t.Errorf("the copy runs etcd with %v, want the tenant's quota", etcd.Command)
 	}
 	for _, c := range pod.Spec.InitContainers {
 		told, ofEtcd := map[string]string{"snapshot": "5798205846", "restore": "5798205846", "etcd": "4831838208"}[c.Name]
@@ -716,10 +728,10 @@ func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) 
 			continue
 		}
 		if !equality.Semantic.DeepEqual(c.Resources, raised) {
-			t.Errorf("the copy's %s has %+v, want the Etcd's %+v", c.Name, c.Resources, raised)
+			t.Errorf("the copy's %s has %+v, want the tenant's %+v", c.Name, c.Resources, raised)
 		}
 		if c.Env[0] != (corev1.EnvVar{Name: "GOMEMLIMIT", Value: told}) {
-			t.Errorf("the copy's %s runs with %v, want GOMEMLIMIT %s from the Etcd's limit", c.Name, c.Env, told)
+			t.Errorf("the copy's %s runs with %v, want GOMEMLIMIT %s from the tenant's limit", c.Name, c.Env, told)
 		}
 	}
 }

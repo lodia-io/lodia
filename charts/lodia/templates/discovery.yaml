@@ -3,9 +3,6 @@
 {{- if eq $namespace .Release.Namespace }}
 {{- fail "discovery.namespace must be a namespace of its own, not the release's" }}
 {{- end }}
-{{- if eq $namespace (include "lodia.etcdDruidNamespace" .) }}
-{{- fail "discovery.namespace must be a namespace of its own, not etcd-druid's" }}
-{{- end }}
 {{- $name := printf "%s-discovery" .Release.Name }}
 {{- $policy := printf "discovery-documents.lodia.io-%s" $namespace }}
 {{- $operator := printf "system:serviceaccount:%s:%s" .Release.Namespace .Release.Name }}

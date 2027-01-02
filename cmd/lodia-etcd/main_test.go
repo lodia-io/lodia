@@ -194,7 +194,7 @@ func TestAFaultOfItsOwnEndsWith70(t *testing.T) {
 }
 
 func TestTheHelperEndsAsItsEtcdDid(t *testing.T) {
-	binary := testetcd.EngineBinary(t)
+	binary := testetcd.Binary(t)
 	for _, c := range []struct {
 		name string
 		etcd []string

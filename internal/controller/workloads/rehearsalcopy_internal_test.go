@@ -22,7 +22,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -261,7 +261,7 @@ func TestTheCopyDialsTheDNSPortsOverUDPAloneAndTheEtcd(t *testing.T) {
 			}
 			want = append(want, dns)
 		}
-		want = append(want, etcddruid.ClientEgress(cp))
+		want = append(want, etcd.ClientEgress(cp))
 		if got := copyPolicy(cp, "lodia-system", network).Spec.Egress; !equality.Semantic.DeepEqual(got, want) {
 			t.Errorf("with the DNS ports %v the copy's egress is %+v, want %+v", ports, got, want)
 		}

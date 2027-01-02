@@ -25,7 +25,7 @@ Decided 2026-10-25.
 
 ## Why
 
-- With the commit in them, every release would restart each API server, scheduler and node proxy.
+- With the commit in them, every release would restart each API server, scheduler, etcd and node proxy.
 - A signature without a key leaves none to guard or replace.
 - A user checks the tag in a signature, so a tag has to mean one commit for good, and its faults to be found before the push.
 - With the release last, none exists that somebody cannot pull or verify.
@@ -44,15 +44,11 @@ Decided 2026-10-25.
 - **Dockerfiles and buildx:** slower, and the SBOM is extra work.
 - **Chainguard's static image:** without a subscription there is [only `latest`](https://edu.chainguard.dev/chainguard/chainguard-images/about/images-categories/), which cannot be pinned to a release.
 - **A chart of its own for the CRDs:** one more step for everybody, where `crds.enabled` serves those who manage CRDs themselves.
-- **etcd-druid's CRDs applied by the chart:** Helm [refuses](https://github.com/helm/helm/blob/v4.3.1/pkg/action/validate.go#L94-L97) them as templates, since an install applies the dependency's `crds/` first.
-  A Job before the upgrade, [off by default](https://github.com/prometheus-community/helm-charts/blob/79b0dfcf08a99fc24e748ec7c7dc08af1c387aaf/charts/kube-prometheus-stack/values.yaml#L39-L40) in kube-prometheus-stack, needs an image that may change CRDs.
 
 ## Consequences
 
 - A breaking change is a pull request whose title has a `!`.
   Without one the next release takes over the tenants of the last, which [a nightly test](../../test/e2e/README.md#what-each-run-proves) holds.
-- etcd-druid's chart, image and Go module move in one pull request.
-  [People apply its CRDs](../install/upgrade.md) before the upgrade, and the release notes say when.
 - Not built: OpenSSF's Scorecard, published from CI.
 
 ## Code

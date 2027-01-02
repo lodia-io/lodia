@@ -14,7 +14,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -36,7 +35,6 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	"sigs.k8s.io/yaml"
 
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/discovery"
@@ -49,29 +47,7 @@ const discoveryURL = "https://oidc.lodia.test/tenants"
 
 func renderChart(t *testing.T, release, namespace string, set ...string) ([]*unstructured.Unstructured, error) {
 	t.Helper()
-	chart := filepath.Join(t.TempDir(), "lodia")
-	if err := os.CopyFS(chart, os.DirFS(filepath.Join("..", "..", "charts", "lodia"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(filepath.Join(chart, "charts")); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(chart, "Chart.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var meta map[string]any
-	if err := yaml.Unmarshal(raw, &meta); err != nil {
-		t.Fatal(err)
-	}
-	delete(meta, "dependencies")
-	if raw, err = yaml.Marshal(meta); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(chart, "Chart.yaml"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"template", release, chart, "--namespace", namespace}
+	args := []string{"template", release, filepath.Join("..", "..", "charts", "lodia"), "--namespace", namespace}
 	for _, s := range set {
 		args = append(args, "--set", s)
 	}
@@ -314,7 +290,6 @@ func TestTheDiscoveryNamespaceIsOneOfItsOwn(t *testing.T) {
 		want string
 	}{
 		{"the release's", []string{"discovery.namespace=lodia-system"}, "not the release's"},
-		{"etcd-druid's apart", []string{"discovery.namespace=druid", "etcdDruid.enabled=false", "etcdDruidNamespace=druid", "etcdDruidVersion=v0.40.1", "etcdDruidDeployment=etcd-druid"}, "not etcd-druid's"},
 		{"none", []string{"discovery.namespace="}, "discovery.namespace must name"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -324,8 +299,7 @@ func TestTheDiscoveryNamespaceIsOneOfItsOwn(t *testing.T) {
 			}
 		})
 	}
-	if _, err := renderChart(t, "lodia", "lodia-system", "discovery.url="+discoveryURL, "discovery.namespace=lodia-system-discovery", "etcdDruid.enabled=false", "etcdDruidNamespace=druid",
-		"etcdDruidVersion=v0.40.1", "etcdDruidDeployment=etcd-druid"); err != nil {
+	if _, err := renderChart(t, "lodia", "lodia-system", "discovery.url="+discoveryURL, "discovery.namespace=lodia-system-discovery"); err != nil {
 		t.Fatalf("a namespace of its own: %v", err)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,14 +47,14 @@ func (c counting) RoundTrip(request *http.Request) (*http.Response, error) {
 
 func TestAManagerEndsABirthThenSendsTheAPIServerNothingAndWakesForThePodAndTheStatefulSet(t *testing.T) {
 	n := newTenant(t)
-	mgr, err := ctrl.NewManager(env.Admin(), ctrl.Options{
+	mgr, err := ctrl.NewManager(role, ctrl.Options{
 		Scheme: env.Scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: new(true)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var sent atomic.Int32
-	counted := env.Admin()
+	counted := rest.CopyConfig(role)
 	counted.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return counting{next, n.in.ControlPlane.Namespace, &sent}
 	})

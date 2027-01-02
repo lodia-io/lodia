@@ -24,7 +24,7 @@ Decided 2026-11-18.
   The operator's own token reads every Secret of the management cluster.
 - Health looks at every tenant every five seconds.
   For 1,000 tenants the operator read Secrets from the management API 833 times a second.
-  At rest two Secrets are still read: that of each `ComponentCredential`, every ten minutes, and for each tenant the credentials of its class's bucket, every hour.
+  At rest one Secret is still read, that of each `ComponentCredential`, every ten minutes.
 
 ## Rejected
 

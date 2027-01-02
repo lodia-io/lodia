@@ -1,6 +1,7 @@
 ---
 paths:
   - "internal/controller/**"
+  - "internal/etcd/members/**"
 ---
 
 # A controller's watch of its ControlPlane

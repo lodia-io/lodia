@@ -30,7 +30,7 @@ func TryNetwork(ctx context.Context, cfg *rest.Config, namespace string, network
 		ObjectMeta: metav1.ObjectMeta{GenerateName: "lodia-network-", Namespace: namespace},
 		Spec: networkingv1.NetworkPolicySpec{
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
-			Egress:      slices.Concat(network.DNS(), network.ManagementAPI(), network.Public(), network.APIServerEgress, network.StoreEgress),
+			Egress:      slices.Concat(network.DNS(), network.Public(), network.APIServerEgress, network.StoreEgress),
 		},
 	}
 	err = c.Create(ctx, policy, client.DryRunAll)

@@ -19,7 +19,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/goruntime"
 	"go.lodia.io/lodia/internal/versions"
 	"go.lodia.io/lodia/internal/volumewatch"
@@ -59,7 +59,7 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 
 	signer := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "lodia-signer" })]
 	signer.Env = slices.DeleteFunc(signer.Env, asked)
-	pod.InitContainers = []corev1.Container{copySnapshot(cp.Name, etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
+	pod.InitContainers = []corev1.Container{copySnapshot(cp, etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
 	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "audit-log", waitVolume}
 	pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return slices.Contains(dropped, v.Name) })
 	size := quota.DeepCopy()
@@ -113,13 +113,13 @@ func copyCommand(command []string) []string {
 	return out
 }
 
-func copySnapshot(cp string, resources corev1.ResourceRequirements) corev1.Container {
+func copySnapshot(cp *lodiav1alpha1.ControlPlane, resources corev1.ResourceRequirements) corev1.Container {
 	return corev1.Container{
 		Name:  "snapshot",
 		Image: versions.EtcdImage,
 		Command: []string{
 			"etcdctl",
-			"--endpoints=" + etcdURL(cp),
+			"--endpoints=" + etcd.Servers(cp),
 			"--cacert=/etc/lodia/etcd-ca/" + lodiav1alpha1.CACertKey,
 			"--cert=/etc/lodia/etcd-client/" + lodiav1alpha1.TLSCertKey,
 			"--key=/etc/lodia/etcd-client/" + lodiav1alpha1.TLSPrivateKeyKey,
@@ -205,7 +205,7 @@ func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, networ
 			// and the verdict quotes that log.
 			// Go's resolver needs TCP only after a truncated answer or with use-vc
 			// (https://github.com/golang/go/blob/go1.24.13/src/net/dnsclient_unix.go#L175-L215).
-			Egress: append(network.DNSOverUDP(), etcddruid.ClientEgress(cp)),
+			Egress: append(network.DNSOverUDP(), etcd.ClientEgress(cp)),
 		},
 	}
 }

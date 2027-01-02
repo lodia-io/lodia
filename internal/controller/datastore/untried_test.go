@@ -25,7 +25,7 @@ func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	const name = "untried-held"
-	const quorum = "Etcd untried-held-etcd has quorum, 1 of 1 members ready"
+	const quorum = "StatefulSet untried-held-etcd has quorum, 1 of 1 members serving"
 	createClass(t, newClass("untrying-held", "Retain"))
 	heldTenant(t, ns, name, "untrying-held", nil)
 	waitPolicy(t, ns, name, nil)

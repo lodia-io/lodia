@@ -24,7 +24,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -58,7 +58,7 @@ func (a anchored) Since(t time.Time) time.Duration { return a.Now().Sub(t) }
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the tests of the decision")
-	env := buildertest.Start(testenv.Options{})
+	env := testenv.Start(testenv.Options{})
 	k8s = env.Client
 	if err := buildertest.Node(context.Background(), k8s, "node", "192.0.2.10"); err != nil {
 		env.Fatal("node", err)
@@ -74,11 +74,11 @@ func TestMain(m *testing.M) {
 	if err := b.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
-	if err := druidtest.SetupWithManager(mgr, k8s); err != nil {
-		env.Fatal("etcd-druid's stand-in", err)
+	if err := etcdtest.SetupWithManager(mgr, k8s); err != nil {
+		env.Fatal("etcd's stand-in", err)
 	}
 	env.StartManager(mgr)
-	unmanaged := buildertest.Start(testenv.Options{})
+	unmanaged := testenv.Start(testenv.Options{})
 	quiet = unmanaged.Client
 	code := m.Run()
 	unmanaged.Finish(0)

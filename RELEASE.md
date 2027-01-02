@@ -44,7 +44,6 @@ How a release is built, and what to do when a run fails, is in [CONTRIBUTING](ht
 ## After the tag
 
 - [ ] The notes stand above those that `release.yml` wrote: `## What is new`, what a user gains, each with its pull request, then `## Before you upgrade`, what a user has to do or will see.
-  They say whether etcd-druid moved (`git diff v<last> v<version> -- charts/etcd-druid.sha256`), and if so, that [its CRDs are applied first](https://github.com/lodia-io/lodia/blob/main/docs/install/upgrade.md).
   The second command replaces the whole text, so write above what the first one saves:
 
     ```sh

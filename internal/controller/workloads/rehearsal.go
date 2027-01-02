@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/duration"
@@ -32,8 +32,9 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/objectwrite"
 	"go.lodia.io/lodia/internal/ownership"
@@ -71,7 +72,6 @@ type RehearsalReconciler struct {
 	Network           egress.Network
 	Resources         map[string]lodiav1alpha1.Resources
 	DiscoveryURL      string
-	Druid             *etcddruid.Engine
 	// MaxConcurrent is fleet.maxConcurrentRehearsals, and 0 turns rehearsals off.
 	MaxConcurrent int
 	// Timeout bounds a dial and a TLS handshake to a copy or a tenant.
@@ -133,7 +133,7 @@ func rehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
@@ -257,20 +257,17 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp, stored *lodiav1alph
 	if !ok {
 		return ctrl.Result{}, nil
 	}
-	// The copy takes the figures of the Etcd that runs: its class may be gone.
-	etcd, err := r.Druid.Get(ctx, r.Reader, cp)
-	switch {
-	case err != nil:
+	// The copy takes the figures of the etcd that runs: its class may be gone.
+	set := &appsv1.StatefulSet{}
+	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, set)
+	if client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, err
-	case etcd == nil:
+	}
+	if !metav1.IsControlledBy(set, cp) {
 		return ctrl.Result{RequeueAfter: placeAgain}, nil
 	}
-	quota := resource.MustParse(lodiav1alpha1.DefaultQuotaBackendBytes)
-	if q := etcd.Quota(); q != nil {
-		quota = q.DeepCopy()
-	}
 	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, defaults: r.Resources, issuers: listedIssuers(cp, r.DiscoveryURL)}
-	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcd.Resources())
+	pod := rendered.rehearsalCopy(version, cp.Generation, *etcd.Quota(set), etcd.Resources(set))
 	policy := r.pass(cp).Apply(ctx, objectwrite.Object{Render: copyPolicy(cp, r.OperatorNamespace, r.Network)})[0]
 	if policy.Owner != nil {
 		return ctrl.Result{RequeueAfter: time.Minute}, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(policy))

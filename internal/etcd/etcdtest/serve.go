@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -65,7 +66,7 @@ func Apply(ctx context.Context, c client.Client, in etcd.Inputs) (*appsv1.Statef
 		}
 	}
 	in.Generation, in.Revision = cmp.Or(in.Generation, 1), cmp.Or(in.Revision, "test")
-	in.HelperImage, in.EtcdImage = cmp.Or(in.HelperImage, "registry.example/lodia-etcd:test"), cmp.Or(in.EtcdImage, versions.EngineEtcdImage)
+	in.HelperImage, in.EtcdImage = cmp.Or(in.HelperImage, "registry.example/lodia-etcd:test"), cmp.Or(in.EtcdImage, versions.EtcdImage)
 	render, err := etcd.StatefulSet(in)
 	if err != nil {
 		return nil, err
@@ -82,7 +83,7 @@ func Apply(ctx context.Context, c client.Client, in etcd.Inputs) (*appsv1.Statef
 // It leaves one that a test has served since as that test wants it, until the spec changes.
 func SetupWithManager(mgr ctrl.Manager, c client.Client) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("etcd-stand-in").For(&appsv1.StatefulSet{}).Complete(reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-		cp, ok := contract.ControlPlaneOfEtcd(req.Name)
+		cp, ok := strings.CutSuffix(req.Name, contract.EtcdName(""))
 		if !ok {
 			return reconcile.Result{}, nil
 		}
@@ -551,7 +552,7 @@ func (s *situation) records(r etcd.Records, set *appsv1.StatefulSet, owner *meta
 			from = birth.From
 			says.Started = &etcd.Started{Cluster: cluster, From: from, Member: first, Word: word}
 		}
-		minor, _ := versions.Minor(versions.EngineEtcdVersion)
+		minor, _ := versions.Minor(versions.EtcdVersion)
 		r.Formed, r.Seeding = &etcd.Formed{Cluster: cluster, From: from, Minor: minor}, nil
 		r.Born = cmp.Or(r.Born, &cluster)
 	}

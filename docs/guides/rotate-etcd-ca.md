@@ -35,7 +35,6 @@ Then [copy the CA keys](../operate/ca-keys.md) again.
 With three members, nobody: they restart one after another.
 
 A single etcd restarts twice, or three times if its old key was lost, and takes the API with it, each time for about 20 seconds.
-Lodia waits with each restart until the backups of that etcd work.
 
 If certificates of etcd were lost together with the key, three members may [refuse each other](../operate/troubleshooting.md#etcds-members-refuse-each-other) until you delete them.
 

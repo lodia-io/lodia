@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/e2e-framework/pkg/features"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 const (
@@ -77,17 +78,25 @@ func TestAPIServerOnKind(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("every control plane pod but etcd's passes Pod Security restricted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("every control plane pod, etcd's too, passes Pod Security restricted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: apiRestricted, Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}})
 			until(ctx, t, time.Minute, "the ServiceAccount default of "+apiRestricted, func(ctx context.Context) error {
 				return k8s.Get(ctx, client.ObjectKey{Namespace: apiRestricted, Name: "default"}, &corev1.ServiceAccount{})
 			})
+			member := &corev1.Pod{}
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: apiTenant, Name: contract.EtcdPodName(controlPlane, 0)}, member); err != nil {
+				t.Fatal(err)
+			}
+			specs := map[string]corev1.PodSpec{lodiav1alpha1.EtcdComponent: member.Spec}
 			for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 				d := &appsv1.Deployment{}
 				if err := k8s.Get(ctx, client.ObjectKey{Namespace: apiTenant, Name: controlPlane + "-" + component}, d); err != nil {
 					t.Fatal(err)
 				}
-				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: apiRestricted, Name: component}, Spec: d.Spec.Template.Spec}
+				specs[component] = d.Spec.Template.Spec
+			}
+			for component, spec := range specs {
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: apiRestricted, Name: component}, Spec: spec}
 				if err := k8s.Create(ctx, pod, client.DryRunAll); err != nil {
 					t.Errorf("a namespace that enforces Pod Security restricted refuses the pod of %s: %v", component, err)
 				}

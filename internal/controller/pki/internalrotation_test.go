@@ -99,7 +99,7 @@ func (w *internalWorld) follow() {
 	w.t.Helper()
 	secrets := secretsOf(w.t, w.cp)
 	for name := range secrets {
-		if g := etcdGeneration(name); g > w.named && len(generationOf(secrets, g)) == 5 {
+		if g := etcdGeneration(name); g > w.named && len(generationOf(secrets, g)) == 4 {
 			w.named = g
 		}
 	}
@@ -200,7 +200,7 @@ func (w *internalWorld) look(when string) {
 		}
 		for j, o := range w.members {
 			if j != i {
-				w.accepts(membersApart, when, m.peer, m.ca, o.peer, o.ca, "dev-etcd-"+strconv.Itoa(i)+".dev-etcd-peer."+w.cp.Namespace+".svc")
+				w.accepts(membersApart, when, m.peer, m.ca, o.peer, o.ca, contract.EtcdMemberHost(w.cp.Namespace, w.cp.Name, contract.EtcdPodName(w.cp.Name, i)))
 			}
 		}
 		for _, a := range w.api {
@@ -208,7 +208,7 @@ func (w *internalWorld) look(when string) {
 				w.accepts(apiServersApart, when, m.server, m.ca, a.etcdClient, a.etcdCA, service)
 			}
 		}
-		if of := generationOf(secretsOf(w.t, w.cp), w.named); len(of) == 5 {
+		if of := generationOf(secretsOf(w.t, w.cp), w.named); len(of) == 4 {
 			w.accepts(lodiaApart, when, m.server, m.ca, of["client"], of["ca"], service)
 		}
 	}
@@ -428,16 +428,18 @@ func TestAnObjectOfAnInternalCASaysWhatHoldsItsEndUp(t *testing.T) {
 		internalPair
 		lost       bool
 		held, want string
+		from       int
 		still      int
 	}{
-		{etcdPair, false, membersHeld, restart, 2},
-		{etcdPair, false, apiServersHeld, restart, 1},
-		{etcdPair, true, apiServersHeld, restart, 2},
-		{frontProxyPair, false, apiServersHeld, end, 1},
-		{frontProxyPair, false, copyHeld, end, 1},
-		{frontProxyPair, true, copyHeld, end, 2},
+		{etcdPair, false, membersHeld, restart, 0, 2},
+		{etcdPair, false, membersHeld, restart, 1, 1},
+		{etcdPair, false, apiServersHeld, restart, 0, 1},
+		{etcdPair, true, apiServersHeld, restart, 0, 2},
+		{frontProxyPair, false, apiServersHeld, end, 0, 1},
+		{frontProxyPair, false, copyHeld, end, 0, 1},
+		{frontProxyPair, true, copyHeld, end, 0, 2},
 	} {
-		t.Run(fmt.Sprintf("%s, lost %t, %s", c.ca, c.lost, c.held), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s, lost %t, %s from run %d", c.ca, c.lost, c.held, c.from), func(t *testing.T) {
 			t.Parallel()
 			w := newInternalWorld(t, fmt.Sprintf("internal-held-%d", i), 3)
 			before := secretsOf(t, w.cp)
@@ -445,8 +447,10 @@ func TestAnObjectOfAnInternalCASaysWhatHoldsItsEndUp(t *testing.T) {
 				deleteSecrets(t, w.cp, c.key())
 			}
 			o := newRotation(t, w.cp, "rotate", 0, c.of, replacing)
-			w.held = c.held
 			for p := range 8 {
+				if p == c.from {
+					w.held = c.held
+				}
 				w.pass(p)
 			}
 			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != c.want {
@@ -496,37 +500,6 @@ func TestTheOldCAStaysForFiveMinutesAfterTheAPIServersPairIsOfTheNewOne(t *testi
 			}
 		})
 	}
-}
-
-func TestEtcdsOldCAStaysUntilTheGenerationWithoutItMayCome(t *testing.T) {
-	t.Parallel()
-	w := newInternalWorld(t, "internal-bucket-fails", 1)
-	o := newRotation(t, w.cp, "rotate", 0, etcdPair.of)
-	w.pass(0)
-	stamp := restartTimesOf(t, w.cp)["dev-etcd-ca"]
-	for p := 1; p < 7; p++ {
-		etcdRuns(t, w.cp, contract.EtcdMembers{Generation: 2, Ready: p != 4, Stranded: true})
-		w.pass(p)
-		if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != 2 {
-			t.Errorf("run %d while the member may not start again: dev-etcd-ca holds %v, want both CAs", p, subjects(bundle))
-		}
-		if at := restartTimesOf(t, w.cp)["dev-etcd-ca"]; at != stamp {
-			t.Errorf("run %d restarts the API servers for %s, want none", p, at)
-		}
-	}
-	expectGenerations(t, w.cp, 2)
-	if want, message := "etcd's next certificates wait until a snapshot reaches the bucket, see BackupReady; the present ones end "+stampOf(parseTLS(t, secretOf(t, w.cp, "dev-etcd-server-2")).Cert.NotAfter), readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); message != want {
-		t.Errorf("the object says %q, want %q", message, want)
-	}
-	w.pass(7)
-	if bundle := certificatesIn(t, w.cp, "dev-etcd-ca", lodiav1alpha1.CACertKey); len(bundle) != 1 {
-		t.Errorf("once the member starts again dev-etcd-ca holds %v, want the new CA alone", subjects(bundle))
-	}
-	if w.named != 3 {
-		t.Errorf("once the member starts again the Etcd names generation %d, want 3", w.named)
-	}
-	w.completes(o, nil)
-	w.expectRefused()
 }
 
 func TestEtcdsOldCAStaysAwayOnceItHasLeft(t *testing.T) {
@@ -594,7 +567,7 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 		next  string
 	}{
 		{"the generation that names it lacks a certificate", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Part, clock *clocktesting.FakePassiveClock) {
-			rotatedRecord(t, cp, "etcd", false, clock.Now())
+			rotatedRecord(t, cp, false, clock.Now())
 			reconcileOnce(t, r, cp)
 			expectGenerations(t, cp, 1, 2)
 		}, []string{"dev-etcd-client-2"}, "dev-etcd-client-3"},
@@ -603,7 +576,7 @@ func TestTheAPIServersKeepTheirPairWhileTheMembersKnowNothingOfTheNewCA(t *testi
 		}, []string{"dev-cakey-etcd", "dev-etcd-ca", "dev-etcd-client-1"}, "dev-etcd-client-2"},
 		{"the key and every generation are lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *pki.Part, _ *clocktesting.FakePassiveClock) {
 			newRotation(t, cp, "rotate", 0, etcdPair.of, replacing)
-		}, []string{"dev-cakey-etcd", "dev-etcd-ca-1", "dev-etcd-server-1", "dev-etcd-client-1", "dev-etcd-peer-1", "dev-etcd-backup-restore-1"}, "dev-etcd-client-2"},
+		}, []string{"dev-cakey-etcd", "dev-etcd-ca-1", "dev-etcd-server-1", "dev-etcd-client-1", "dev-etcd-peer-1"}, "dev-etcd-client-2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, clock := etcdTenant(t, fmt.Sprintf("etcd-pair-stays-%d", i))
@@ -636,7 +609,7 @@ func TestTheRotationIsNotOverWhileAMemberTrustsEtcdsOldCA(t *testing.T) {
 		w.pass(p)
 	}
 	if w.named != 3 || w.members[0].generation != 2 {
-		t.Fatalf("the Etcd names generation %d and the members run %d, want 3 and 2", w.named, w.members[0].generation)
+		t.Fatalf("the StatefulSet names generation %d and the members run %d, want 3 and 2", w.named, w.members[0].generation)
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	w.held = ""

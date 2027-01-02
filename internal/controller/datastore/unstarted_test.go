@@ -8,13 +8,12 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/controlplane"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -24,11 +23,11 @@ func TestAMemberThatDoesNotStartIsNamedAndLookedAtEverMoreRarely(t *testing.T) {
 	const (
 		cp    = "unstarted"
 		list  = "list PodList"
-		one   = "Etcd unstarted-etcd has quorum, 1 of 3 members ready"
-		two   = "Etcd unstarted-etcd has quorum, 2 of 3 members ready"
-		whole = "Etcd unstarted-etcd has quorum, 3 of 3 members ready"
+		one   = "StatefulSet unstarted-etcd has 0 of 3 members serving; the etcd in Pod unstarted-etcd-0 answers, and reads nothing through its quorum: delete the pod if it stays so; Pod unstarted-etcd-0: its etcd reads nothing through the quorum: timed out"
+		two   = "StatefulSet unstarted-etcd has quorum, 2 of 3 members serving"
+		whole = "StatefulSet unstarted-etcd has quorum, 3 of 3 members serving"
 		full  = "0/3 nodes are available: 3 Insufficient memory."
-		image = `Back-off pulling image "registry.example/etcd-wrapper:v0.7.0"`
+		image = `Back-off pulling image "registry.example/etcd:v1"`
 	)
 	createClass(t, newClass(cp, "Retain"))
 	r := classTenant(t, ns, cp, cp, func(cp *lodiav1alpha1.ControlPlane) {
@@ -59,35 +58,15 @@ func TestAMemberThatDoesNotStartIsNamedAndLookedAtEverMoreRarely(t *testing.T) {
 			t.Errorf("the pass comes back in %s, want within %s", again, most)
 		}
 	}
-	var pods []*corev1.Pod
-	for ordinal := range 3 {
-		pod, err := druidtest.MemberPod(t.Context(), k8s, ns, cp, ordinal)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pods = append(pods, pod)
-	}
-	members := func(ready int32, statuses ...corev1.PodStatus) {
-		t.Helper()
-		setEtcdStatus(t, ns, cp, druidtest.Members(3, ready))
-		for i, status := range statuses {
-			pod, status := pods[int(ready)+i], status.DeepCopy()
-			pod.Status.Conditions, pod.Status.ContainerStatuses = status.Conditions, status.ContainerStatuses
-			if err := k8s.Status().Update(t.Context(), pod); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	unscheduled := corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: full}}}
-	pulls := corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: image}}}}}
-	members(3)
+	full1, full2 := etcdtest.Unscheduled(1, full), etcdtest.Unscheduled(2, full)
+	pulls := func(ordinal int) etcdtest.Option { return etcdtest.Waiting(ordinal, "ImagePullBackOff", image) }
 	pass("while every member is ready", r, 0, 0, whole)
 
-	members(1, unscheduled, unscheduled)
+	serve(t, ns, cp, full1, full2)
 	within(15*time.Second, pass("as soon as two are not", r, 0, 0, one))
 	within(5*time.Minute, pass("16s later", r, 16*time.Second, 1, one+"; pod unstarted-etcd-1 is not scheduled: "+full))
-	members(1, pulls)
-	pass("a second after that", r, 17*time.Second, 0, one+"; pod unstarted-etcd-1 is not scheduled: "+full)
+	serve(t, ns, cp, pulls(1), full2)
+	pass("19s after that", r, 35*time.Second, 0, one+"; pod unstarted-etcd-1 is not scheduled: "+full)
 	waits := one + "; pod unstarted-etcd-1 waits: ImagePullBackOff: " + image
 	pass("90s later", r, 90*time.Second, 1, waits)
 	live.Answer = func(request string) error {
@@ -99,14 +78,12 @@ func TestAMemberThatDoesNotStartIsNamedAndLookedAtEverMoreRarely(t *testing.T) {
 	pass("once the list fails", r, 5*time.Minute, 1, waits)
 	live.Answer = nil
 
-	members(1, corev1.PodStatus{})
-	members(2)
+	serve(t, ns, cp, full2)
 	within(15*time.Second, pass("as soon as the named one is ready", r, 301*time.Second, 0, two))
 	pass("16s after that", r, 317*time.Second, 1, two+"; pod unstarted-etcd-2 is not scheduled: "+full)
-	members(2, corev1.PodStatus{})
-	members(3)
+	serve(t, ns, cp)
 	pass("once every member is ready again", r, 6*time.Minute, 0, whole)
 
-	members(2, pulls)
+	serve(t, ns, cp, pulls(2))
 	pass("of a new process", operatorAt(k8s, revision), 20*time.Second, 1, two+"; pod unstarted-etcd-2 waits: ImagePullBackOff: "+image)
 }

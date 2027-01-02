@@ -7,6 +7,7 @@ package members
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -213,12 +214,10 @@ func (r *Reconciler) make(ctx context.Context, read *reading, c change) error {
 		if err != nil {
 			return fmt.Errorf("write the word for Pod %s: %w", read.podName(), err)
 		}
-		return r.annotate(ctx, read.pod, func(pod *corev1.Pod) {
-			metav1.SetMetaDataAnnotation(&pod.ObjectMeta, lodiav1alpha1.EtcdStartAnnotation, string(text))
-		})
+		return r.annotate(ctx, read.pod, lodiav1alpha1.EtcdStartAnnotation, string(text))
 	case takeWordOff:
 		log.Info("the word goes off the etcd member", "word", read.word.ID)
-		return r.annotate(ctx, read.pod, func(pod *corev1.Pod) { delete(pod.Annotations, lodiav1alpha1.EtcdStartAnnotation) })
+		return r.annotate(ctx, read.pod, lodiav1alpha1.EtcdStartAnnotation, "")
 	case deletePod:
 		if stands, err := r.stillReplaceable(ctx, read); err != nil || !stands {
 			return err
@@ -271,12 +270,19 @@ func (r *Reconciler) record(ctx context.Context, read *reading, records etcd.Rec
 	return gone(r.Patch(ctx, written, client.MergeFromWithOptions(read.set, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager)))
 }
 
-// annotate names the pod's UID and version in its patch.
-func (r *Reconciler) annotate(ctx context.Context, pod *corev1.Pod, change func(*corev1.Pod)) error {
-	before, written := pod.DeepCopy(), pod.DeepCopy()
-	before.UID = ""
-	change(written)
-	return gone(r.Patch(ctx, written, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager)))
+// annotate takes the key off where the value is empty.
+// Its patch names that key alone: computed from the cache's copy of a pod, which has no other annotation, it would take all of them off.
+func (r *Reconciler) annotate(ctx context.Context, obj client.Object, key, value string) error {
+	annotation := map[string]any{key: value}
+	if value == "" {
+		annotation[key] = nil
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"uid": obj.GetUID(), "resourceVersion": obj.GetResourceVersion(), "annotations": annotation}})
+	if err != nil {
+		return err
+	}
+	answer := obj.DeepCopyObject().(client.Object)
+	return gone(r.Patch(ctx, answer, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)))
 }
 
 // gone takes an object that is not there any more, or has changed since, for what the next pass finds.

@@ -38,11 +38,10 @@ A change of mind changes the file, and git keeps the old text.
 
 ## etcd and backups
 
-- [dedicated-etcd-by-default](dedicated-etcd-by-default.md) — an etcd for each tenant, run by etcd-druid.
+- [dedicated-etcd-by-default](dedicated-etcd-by-default.md) — an etcd for each tenant, from a `DatastoreClass`.
+- [lodia-runs-etcd-itself](lodia-runs-etcd-itself.md) — upstream's etcd, a program beside it, and a controller for the members.
 - [free-a-full-etcd](free-a-full-etcd.md) — Lodia mends an etcd at its quota.
 - [etcd-data-belongs-to-a-uid](etcd-data-belongs-to-a-uid.md) — a name that is used again never brings old data back.
-- [etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md) — only `internal/etcddruid` knows etcd-druid.
-- [etcd-druid-assumptions](etcd-druid-assumptions.md) — what to read again before raising etcd-druid's version.
 - [backups-are-sealed](backups-are-sealed.md) — a key in etcd proves whose a copy is.
 - [rehearse-a-restore](rehearse-a-restore.md) — a Job restores every `Backup`, and every cluster's snapshots once a day.
 - [restore-replaces-the-source](restore-replaces-the-source.md) — a restored `ControlPlane` replaces the `Backup`'s source.

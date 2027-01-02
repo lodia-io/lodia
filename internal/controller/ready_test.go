@@ -19,7 +19,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 )
 
 func TestReadyInGatewayModeSaysWhyTheAPIServerIsDownWhileItsRoutesHaveNoEndpoints(t *testing.T) {
@@ -39,7 +39,7 @@ func TestReadyInGatewayModeSaysWhyTheAPIServerIsDownWhileItsRoutesHaveNoEndpoint
 	}
 
 	eventually(t, func() error {
-		return druidtest.SetStatus(t.Context(), k8s, ns.Name, cp.Name)
+		return etcdtest.Serve(t.Context(), k8s, ns.Name, cp.Name)
 	})
 	for _, suffix := range []string{"kube-apiserver", "konnectivity", "tunnel"} {
 		eventually(t, func() error {

@@ -43,6 +43,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
@@ -300,7 +301,7 @@ func waitEtcd(ctx context.Context, command []string, log *slog.Logger) int {
 }
 
 // askEtcd asks what kube-apiserver's own check of its etcd asks: a read through the quorum, which a full etcd answers, too.
-// Its client is kube-apiserver's but for the one address, the dial, the one attempt, and the keepalive, whose first ping would come after the try
+// With Lodia's flags its client is kube-apiserver's but for the one address, the dial and its bounds, the one attempt, and the keepalive, which would first ping after the try
 // (https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L258-L351).
 func askEtcd(ctx context.Context, flags map[string]string, server string) error {
 	credentials, err := transport.TLSInfo{
@@ -321,6 +322,9 @@ func askEtcd(ctx context.Context, flags map[string]string, server string) error 
 			grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) {
 				return dialEtcd(ctx, "tcp", address)
 			}),
+			// gRPC's own bound is as long as the try's, and where it ends a connection first, the cause reads as a failed handshake
+			// (https://github.com/grpc/grpc-go/blob/v1.86.0/clientconn.go#L1366-L1381).
+			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.DefaultConfig, MinConnectTimeout: 2 * waitTimeout}),
 			grpc.WithChainUnaryInterceptor(once(&connected)),
 		},
 	})

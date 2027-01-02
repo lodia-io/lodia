@@ -53,7 +53,7 @@ func TestTheWordEmptyIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		t.Run(host, func(t *testing.T) {
 			t.Parallel()
-			m := memberOn(t, host, runs, testetcd.EngineBinary(t))
+			m := memberOn(t, host, runs, testetcd.Binary(t))
 			if err := os.Mkdir(filepath.Join(m.claim, "lost+found"), 0); err != nil {
 				t.Fatal(err)
 			}

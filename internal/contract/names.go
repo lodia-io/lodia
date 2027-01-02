@@ -6,6 +6,8 @@
 package contract
 
 import (
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,15 +15,14 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// EtcdCertificateRole is a Secret of one generation of etcd certificates, which the builder writes, and names in the Etcd.
+// EtcdCertificateRole is a Secret of one generation of etcd certificates, which the builder writes, and names in the StatefulSet.
 type EtcdCertificateRole string
 
 const (
-	EtcdCARole            EtcdCertificateRole = "ca"
-	EtcdServerRole        EtcdCertificateRole = "server"
-	EtcdClientRole        EtcdCertificateRole = "client"
-	EtcdPeerRole          EtcdCertificateRole = "peer"
-	EtcdBackupRestoreRole EtcdCertificateRole = "backup-restore"
+	EtcdCARole     EtcdCertificateRole = "ca"
+	EtcdServerRole EtcdCertificateRole = "server"
+	EtcdClientRole EtcdCertificateRole = "client"
+	EtcdPeerRole   EtcdCertificateRole = "peer"
 )
 
 // ClientCAKeySecret is the client CA with its key, a kubernetes.io/tls Secret that the builder writes.
@@ -38,10 +39,8 @@ const (
 	BuilderFieldManager = "lodia/" + Builder
 )
 
-const etcdSuffix = "-etcd"
-
 func EtcdCertificateRoles() []EtcdCertificateRole {
-	return []EtcdCertificateRole{EtcdCARole, EtcdServerRole, EtcdClientRole, EtcdPeerRole, EtcdBackupRestoreRole}
+	return []EtcdCertificateRole{EtcdCARole, EtcdServerRole, EtcdClientRole, EtcdPeerRole}
 }
 
 func EtcdCertificateSecretName(controlPlane string, role EtcdCertificateRole, generation int) string {
@@ -64,9 +63,7 @@ func ParseEtcdCertificateSecretName(controlPlane, name string) (generation int, 
 	return 0, false
 }
 
-func EtcdName(controlPlane string) string { return controlPlane + etcdSuffix }
-
-func ControlPlaneOfEtcd(etcd string) (string, bool) { return strings.CutSuffix(etcd, etcdSuffix) }
+func EtcdName(controlPlane string) string { return controlPlane + "-etcd" }
 
 // EtcdClientServiceName is the Service of an etcd of one member.
 func EtcdClientServiceName(controlPlane string) string { return EtcdName(controlPlane) + "-client" }
@@ -97,6 +94,24 @@ func EtcdMemberHost(namespace, controlPlane, pod string) string {
 
 func ServiceHost(namespace, service string) string { return service + "." + namespace + ".svc" }
 
+// EtcdCertificateNames has each name in every form that the DNS of a pod completes, since an API server dials the shortest.
+func EtcdCertificateNames(namespace, controlPlane string, role EtcdCertificateRole) ([]string, []net.IP) {
+	forms := func(host string) []string {
+		name := strings.TrimSuffix(host, ServiceHost(namespace, ""))
+		return []string{name, name + "." + namespace, host, host + ".cluster.local"}
+	}
+	members := forms(EtcdMemberHost(namespace, controlPlane, "*"))
+	switch role {
+	case EtcdServerRole:
+		client, headless := forms(ServiceHost(namespace, EtcdClientServiceName(controlPlane))), forms(ServiceHost(namespace, EtcdName(controlPlane)))
+		return slices.Concat(client, headless, members, []string{"localhost"}), []net.IP{net.IPv4(127, 0, 0, 1)}
+	case EtcdPeerRole:
+		return members, nil
+	default:
+		return nil, nil
+	}
+}
+
 // OperatorPods are the labels that the chart gives the operator's pods.
 func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }
 
@@ -104,7 +119,7 @@ func OperatorPods() map[string]string { return map[string]string{"app.kubernetes
 // (docs/decisions/rehearse-a-restore.md).
 const RehearsalMarkKey = "/lodia.io/rehearsal"
 
-// A rehearsal of a restore labels its Jobs and their pods so: their NetworkPolicy selects them by it, and the places count the Jobs
+// A rehearsal of a restore labels its Jobs and their pods so, and the places count the Jobs by it
 // (docs/decisions/rehearse-a-restore.md).
 const (
 	RehearsalLabel   = "lodia.io/rehearsal"
@@ -176,7 +191,7 @@ const (
 	ControllerManagerRetryPeriod   = 2 * time.Second
 )
 
-// These keys of the operator's defaults.resources name no container of a Deployment, but etcd and its backup-restore sidecar.
+// These keys of the operator's defaults.resources name no container of a Deployment, but etcd and what saves it.
 const (
 	EtcdResources          = "etcd"
 	BackupRestoreResources = "etcd-backup-restore"

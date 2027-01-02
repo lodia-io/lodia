@@ -26,8 +26,7 @@ FLEET_DELAY ?= 0s
 FLEET_DIR ?= $(CURDIR)/work/fleet
 GETTING_STARTED_PAGE ?= released
 ETCD_DIR ?= $(CURDIR)/work/etcd
-ENGINE_ETCD_VERSION = v3.7.5
-ETCD_BINARIES = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))" LODIA_ENGINE_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR) $(ENGINE_ETCD_VERSION))"
+ETCD_BINARY = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))"
 # The suites skip themselves where KUBEBUILDER_ASSETS is empty, so a recipe ends where setup-envtest fails.
 envtest = assets="$$(go tool setup-envtest use $(1) -p path)" && KUBEBUILDER_ASSETS="$$assets"
 KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
@@ -68,25 +67,22 @@ SIGNED = signed() { \
 	digests="$$($(CRANE) manifest $$1 | jq -r '.manifests[].digest')" && [ -n "$$digests" ] && \
 	for digest in $$digests; do cosign verify $(VERIFY_IDENTITY) $${1%@*}@$$digest || return 1; done; }
 VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref $(RELEASE_REF)
-DRUID_SUM = $(CURDIR)/charts/etcd-druid.sha256
 SITE_DIR ?= work/docs
 SITE_COMMIT ?= $(shell git rev-parse HEAD)
 # The major Zensical's theme asks unpkg.com for; the site carries it, so that a page asks no other host.
 MERMAID_VERSION = 12.4.1
 MERMAID_SHA256 = 9b5293fd4b93ee841010d1089147c585d2a29a7f9605070d2a0d8d3c32f90820
 SHA256 = $(shell sha256sum --strict --help > /dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
-define check-druid-sum
-cd $(1)/charts && $(SHA256) --check --strict $(DRUID_SUM) || { echo "the etcd-druid chart that helm dependency build vendored is not the one charts/etcd-druid.sha256 names"; exit 1; }
-endef
 
 .PHONY: generate
-generate: ## regenerate deepcopy functions, CRDs and docs/reference/api.md from api/, the chart's copies of the CRDs and of the admission policies in api/policies, and the ClusterRole of each package under internal/controller from its RBAC markers
+generate: ## regenerate deepcopy functions, CRDs and docs/reference/api.md from api/, the chart's copies of the CRDs and of the admission policies in api/policies, and the ClusterRole of each package under internal/controller, and of the members' controller, from its RBAC markers
 	go tool controller-gen object:headerFile=hack/boilerplate.go.txt paths="./api/...;./internal/envoygateway/..."
 	go tool controller-gen crd paths=./api/... output:crd:artifacts:config=api/crds
 	rm -f $(CHART)/files/crds/*.yaml && cp api/crds/*.yaml $(CHART)/files/crds/
 	rm -f $(CHART)/files/policies/*.yaml && cp api/policies/*.yaml $(CHART)/files/policies/
 	rm -f $(CHART)/files/rbac/*.yaml
 	for c in $(CONTROLLER_PACKAGES); do go tool controller-gen rbac:roleName=lodia-$$c,fileName=$$c.yaml paths=./internal/controller/$$c output:rbac:artifacts:config=$(CHART)/files/rbac || exit 1; done
+	go tool controller-gen rbac:roleName=lodia-datastore-members,fileName=datastore-members.yaml paths=./internal/etcd/members output:rbac:artifacts:config=$(CHART)/files/rbac
 	$(CRD_REF_DOCS) --log-level=ERROR --source-path=api/v1alpha1 --config=hack/apidocs/config.yaml --templates-dir=hack/apidocs/templates --renderer=markdown --output-path=docs/reference/api.md
 
 .PHONY: lint
@@ -112,9 +108,8 @@ kube-api-linter: ## kube-api-linter on api/, with the rules .kube-api-linter.yml
 	cd api && $(KUBE_API_LINTER) run --config ../.kube-api-linter.yml ./...
 
 .PHONY: etcd
-etcd: ## fetch etcd's release binary at the version etcd-wrapper runs and at versions.EngineEtcdVersion into ETCD_DIR, after checking each against the SHA-256 that internal/versions pins, unless it is there, and print their paths
+etcd: ## fetch etcd's release binary at versions.EtcdVersion into ETCD_DIR, after checking it against the SHA-256 that internal/versions pins, unless it is there, and print its path
 	go run ./test/etcdbinary $(ETCD_DIR)
-	go run ./test/etcdbinary $(ETCD_DIR) $(ENGINE_ETCD_VERSION)
 
 .PHONY: kube-scheduler
 kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig into KUBE_SCHEDULER_DIR, unless a binary is there whose build info names every module at the version its module's go.mod gives it, each in caches of its own that it then deletes and only from a module that go mod tidy leaves as it is, and print the directory
@@ -124,19 +119,19 @@ kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig
 test: test-suites test-rest ## every test that needs no kind cluster
 
 .PHONY: test-suites
-test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RACE_PACKAGES; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd and of lodia-etcd run the binaries that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
-	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARIES) $(KUBE_SCHEDULER_BINARIES) go test -timeout 30m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
+test-suites: etcd kube-scheduler ## unit and envtest tests, without those of RACE_PACKAGES; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd and of lodia-etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 30m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
 
 # The tests of health hold a pass to its Timeout and at most 150 ms more, so no other suite runs beside them.
 .PHONY: test-rest
 test-rest: etcd kube-scheduler ## the tests of RACE_PACKAGES with the race detector, the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, those of the API, of the start's dry run and of the create of an etcd's StatefulSet on the oldest Kubernetes of a management cluster, that of a rotation of the encryption key on the oldest of a tenant, and those of api/
-	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARIES) go test -race $(filter-out ./internal/controller/health,$(RACE_PACKAGES))
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) go test -race $(filter-out ./internal/controller/health,$(RACE_PACKAGES))
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -race ./internal/controller/health
 	$(call envtest,$(ENVTEST_K8S_VERSION)) go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) go test -count=1 -run '^TestTheStartTriesTheNetworkSectionByDryRun$$' ./internal/operator
 	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) go test -count=1 -run '^(TestAStatefulSetCreatedBetweenTheTwoReadsOfAPassKeepsItsBirth|TestARenderForNoneStoredConflictsWithAStatefulSetThatStands)$$' ./internal/etcd
-	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(ETCD_BINARIES) go test -count=1 -run '^TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer$$' ./internal/controller/datastore
+	$(call envtest,$(ENVTEST_OLDEST_K8S_VERSION)) $(ETCD_BINARY) go test -count=1 -run '^TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer$$' ./internal/controller/datastore
 	cd api && go test ./...
 
 .PHONY: store-servers
@@ -153,7 +148,7 @@ store-servers: ## what internal/objectstore promises of every store, against Goo
 .PHONY: fleet
 fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; with FLEET_DELAY each request of the operator to the API server but a watch waits about that long, and the fleet is only created; the report and the logs go to FLEET_DIR
 	mkdir -p $(FLEET_DIR)
-	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARIES) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_DELAY=$(FLEET_DELAY) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
+	$(call envtest,$(ENVTEST_K8S_VERSION)) $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_DELAY=$(FLEET_DELAY) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
 
 .PHONY: getting-started
@@ -161,34 +156,23 @@ getting-started: ## run docs/getting-started.md as its reader does, the page of 
 	LODIA_GETTING_STARTED_PAGE=$(GETTING_STARTED_PAGE) go test -count=1 -v -timeout 20m -run '^TestGetStartedRunsAsWritten$$' ./test/gettingstarted
 
 .PHONY: restore-keys
-restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes, and that only an Event is under an etcd lease
+restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes
 	@minors="$$(go run ./test/restorekeys/minors)" && [ -n "$$minors" ] || { echo "no minors to run"; exit 1; }; \
 	for minor in $$minors; do \
 		$(call envtest,$$minor) RESTORE_KEYS_MINOR="$$minor" go test -count=1 -v ./test/restorekeys || exit 1; \
 	done
 
 .PHONY: chart
-chart: ## check the vendored etcd-druid chart against charts/etcd-druid.sha256, lint and render the chart with image tags, then with image digests; every CRD it renders carries helm.sh/resource-policy: keep; with crds.enabled=false it must still render the policies kubeconfigrequests.lodia.io, credentialrotations.lodia.io, controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and backups-crd.lodia.io and their bindings; the operator's pods labelled app.kubernetes.io/name: lodia and etcd-druid's gardener.cloud/role: etcd-druid, which each etcd's NetworkPolicy admits, rendered from a copy of the chart under another name, as a parent chart's alias renames it; the metrics Service and ServiceMonitor only once their values are on, rendered as the release check, and the ServiceMonitor scraping that Service alone over https, with the labels it is given; the PrometheusRule only once its value is on, with the labels it is given, holding the rule file with every runbook at the release's tag unless appVersion starts with 0.0.0-; the dashboards only once their value is on, a ConfigMap each, holding its file as lodia-<file>, with the labels it is given
-	helm dependency build $(CHART)
-	$(call check-druid-sum,$(CHART))
+chart: ## lint and render the chart with image tags, then with image digests; every CRD it renders carries helm.sh/resource-policy: keep; with crds.enabled=false it must still render the policies kubeconfigrequests.lodia.io, credentialrotations.lodia.io, controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and backups-crd.lodia.io and their bindings; the operator's Deployment alone by default, its pods labelled app.kubernetes.io/name: lodia, which each etcd's NetworkPolicy admits, rendered from a copy of the chart under another name, as a parent chart's alias renames it; the metrics Service and ServiceMonitor only once their values are on, rendered as the release check, and the ServiceMonitor scraping that Service alone over https, with the labels it is given; the PrometheusRule only once its value is on, with the labels it is given, holding the rule file with every runbook at the release's tag unless appVersion starts with 0.0.0-; the dashboards only once their value is on, a ConfigMap each, holding its file as lodia-<file>, with the labels it is given
 	helm lint --strict $(CHART)
 	helm template lodia $(CHART) --namespace lodia-system > /dev/null
 	@unkept="$$(helm template lodia $(CHART) --namespace lodia-system | awk '/^---/ {if (kind == "CustomResourceDefinition" && !keep) print name; kind = ""; name = ""; keep = 0} /^kind: / {kind = $$2} /^  name: / && name == "" {name = $$2} /^    helm\.sh\/resource-policy: keep$$/ {keep = 1} END {if (kind == "CustomResourceDefinition" && !keep) print name}' | tr '\n' ' ')"; \
 	[ -z "$$unkept" ] || { echo "the CRDs $$unkept lack helm.sh/resource-policy: keep, so an uninstall deletes every object of theirs"; exit 1; }
 	@policies="$$(helm template lodia $(CHART) --namespace lodia-system --set crds.enabled=false | awk '/^---/ {kind = ""} /^kind: / {kind = $$2} /^  name: (kubeconfigrequests|credentialrotations|controlplanes|controlplanes-crd|backups|backups-crd)\.lodia\.io$$/ {print kind " " $$2}' | LC_ALL=C sort | tr '\n' ',')"; \
 	[ "$$policies" = "ValidatingAdmissionPolicy backups-crd.lodia.io,ValidatingAdmissionPolicy backups.lodia.io,ValidatingAdmissionPolicy controlplanes-crd.lodia.io,ValidatingAdmissionPolicy controlplanes.lodia.io,ValidatingAdmissionPolicy credentialrotations.lodia.io,ValidatingAdmissionPolicy kubeconfigrequests.lodia.io,ValidatingAdmissionPolicyBinding backups-crd.lodia.io,ValidatingAdmissionPolicyBinding backups.lodia.io,ValidatingAdmissionPolicyBinding controlplanes-crd.lodia.io,ValidatingAdmissionPolicyBinding controlplanes.lodia.io,ValidatingAdmissionPolicyBinding credentialrotations.lodia.io,ValidatingAdmissionPolicyBinding kubeconfigrequests.lodia.io," ] || { echo "with crds.enabled=false the chart renders [$$policies] named kubeconfigrequests.lodia.io, credentialrotations.lodia.io, controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and backups-crd.lodia.io, want a ValidatingAdmissionPolicy and its binding of each"; exit 1; }
-	helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.image.tag=v0.0.0-check | grep -q -- '--etcd-druid-version=v0.0.0-check$$' || { echo "--etcd-druid-version does not follow etcdDruid.image.tag"; exit 1; }
-	! helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.enabled=false,etcdDruidNamespace=druid,etcdDruidDeployment=etcd-druid > /dev/null 2>&1 || { echo "with etcdDruid.enabled=false the chart renders without etcdDruidVersion"; exit 1; }
-	! helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.enabled=false,etcdDruidNamespace=druid,etcdDruidVersion=v0.0.0-check > /dev/null 2>&1 || { echo "with etcdDruid.enabled=false the chart renders without etcdDruidDeployment"; exit 1; }
-	helm template lodia $(CHART) --namespace lodia-system | grep -q 'enableEtcdSpecAutoReconcile: false$$' || { echo "etcd-druid runs with its automatic spec reconcile"; exit 1; }
-	helm template lodia $(CHART) --namespace lodia-system | grep -A1 '^    leaderElection:$$' | grep -q '^      enabled: true$$' || { echo "etcd-druid runs without leader election"; exit 1; }
-	helm template lodia $(CHART) --namespace lodia-system | grep -q -- '--etcd-druid-deployment=etcd-druid$$' || { echo "--etcd-druid-deployment does not name the subchart's Deployment etcd-druid"; exit 1; }
 	@rm -rf work/chart-renamed && mkdir -p work/chart-renamed && cp -R $(CHART) work/chart-renamed/renamed && sed 's/^name: lodia$$/name: renamed/' $(CHART)/Chart.yaml > work/chart-renamed/renamed/Chart.yaml && grep -qx 'name: renamed' work/chart-renamed/renamed/Chart.yaml
-	@pods="$$(helm template check work/chart-renamed/renamed --namespace lodia-system | awk '/^---/ {kind = ""; name = ""} /^kind: / {kind = $$2} /^  name: / && name == "" {name = $$2} /^[^ ]/ {top = $$1} /^  [^ ]/ {block = $$1} /^    [^ ]/ {sub4 = $$1} /^      [^ ]/ {sub6 = $$1} kind == "Deployment" && top == "spec:" && block == "template:" && sub4 == "metadata:" && sub6 == "labels:" && /^        [^ ]/ {print name, $$1, $$2}')"; \
-	printf '%s\n' "$$pods" | grep -Fqx 'check app.kubernetes.io/name: lodia' && printf '%s\n' "$$pods" | grep -Fqx 'etcd-druid gardener.cloud/role: etcd-druid' || { echo "the pods of the Deployments check and etcd-druid lack app.kubernetes.io/name: lodia or gardener.cloud/role: etcd-druid, by which each etcd's NetworkPolicy admits the operator and etcd-druid"; exit 1; }
-	helm template lodia $(CHART) --namespace lodia-system | awk '/^---/ {kind = ""; ns = ""} /^kind: / {kind = $$2} /^  namespace: / {ns = $$2} /^    resourceNames: \[etcd-druid\]$$/ && kind == "Role" && ns == "lodia-system" {found = 1} END {exit !found}' || { echo "no Role in the release namespace lets the operator read etcd-druid's Deployment"; exit 1; }
-	helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.enabled=false,etcdDruidNamespace=druid,etcdDruidVersion=v0.0.0-check,etcdDruidDeployment=druid-check | grep -q -- '--etcd-druid-deployment=druid-check$$' || { echo "--etcd-druid-deployment does not follow etcdDruidDeployment"; exit 1; }
-	helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.enabled=false,etcdDruidNamespace=druid,etcdDruidVersion=v0.0.0-check,etcdDruidDeployment=druid-check | awk '/^---/ {kind = ""; ns = ""} /^kind: / {kind = $$2} /^  namespace: / {ns = $$2} /^    resourceNames: \[druid-check\]$$/ && kind == "Role" && ns == "druid" {found = 1} END {exit !found}' || { echo "no Role in etcdDruidNamespace lets the operator read etcdDruidDeployment"; exit 1; }
+	@pods="$$(helm template check work/chart-renamed/renamed --namespace lodia-system | awk '/^---/ {kind = ""; name = ""} /^kind: / {kind = $$2} /^  name: / && name == "" {name = $$2} /^[^ ]/ {top = $$1} /^  [^ ]/ {block = $$1} /^    [^ ]/ {sub4 = $$1} /^      [^ ]/ {sub6 = $$1} kind == "Deployment" && top == "spec:" && block == "template:" && sub4 == "metadata:" && sub6 == "labels:" && /^        [^ ]/ {print name, $$1, $$2}' | LC_ALL=C sort | tr '\n' ',')"; \
+	[ "$$pods" = "check app.kubernetes.io/instance: check,check app.kubernetes.io/name: lodia," ] || { echo "the chart's Deployments label their pods [$$pods], want the Deployment check alone, with app.kubernetes.io/instance: check and app.kubernetes.io/name: lodia, by which each etcd's NetworkPolicy admits the operator"; exit 1; }
 	helm lint --strict $(CHART) --set image.digest=$(DIGEST),signerImage.digest=$(DIGEST),execImage.digest=$(DIGEST),etcdHelperImage.digest=$(DIGEST)
 	helm template lodia $(CHART) --namespace lodia-system --set image.digest=$(DIGEST),signerImage.digest=$(DIGEST),execImage.digest=$(DIGEST),etcdHelperImage.digest=$(DIGEST) > /dev/null
 	helm template lodia $(CHART) --namespace lodia-system | awk '/^---/ {kind = ""} /^kind: / {kind = $$2} kind == "ServiceMonitor" || kind == "PrometheusRule" || kind == "Service" && /^  name: lodia-metrics$$/ {found = 1} END {exit found}' || { echo "the defaults render the Service lodia-metrics, a ServiceMonitor or a PrometheusRule"; exit 1; }
@@ -260,15 +244,12 @@ release-digests-check: ## fail unless every image of $(IMAGES_ENV) but the opera
 	grep -v '^LODIA_IMAGE=' $(IMAGES_ENV) | diff - $(RELEASE_DIR)/again/images.env || { echo "an image changes with the commit or the version that it is built at, so each release would restart the pods that run it"; exit 1; }
 
 .PHONY: release-chart
-release-chart: ## package the chart as version and appVersion CHART_VERSION into $(RELEASE_DIR)/lodia-CHART_VERSION.tgz, with the digests of $(IMAGES_ENV) in its values.yaml, after checking the vendored etcd-druid chart; its values.yaml must differ from the tree's in the digest lines of the images alone; every file in it and the archive itself are dated at the commit, with git, touch and helm push under TZ=UTC0 whatever the host's zone, so that one commit packages to one archive and pushes to one manifest; HELM_PUSH=true pushes it to oci://$(CHART_REGISTRY) and writes $(CHART_ENV) with its reference by the digest helm push prints
+release-chart: ## package the chart as version and appVersion CHART_VERSION into $(RELEASE_DIR)/lodia-CHART_VERSION.tgz, with the digests of $(IMAGES_ENV) in its values.yaml; its values.yaml must differ from the tree's in the digest lines of the images alone; every file in it and the archive itself are dated at the commit, with git, touch and helm push under TZ=UTC0 whatever the host's zone, so that one commit packages to one archive and pushes to one manifest; HELM_PUSH=true pushes it to oci://$(CHART_REGISTRY) and writes $(CHART_ENV) with its reference by the digest helm push prints
 	@[ -n "$(TAG)" ] || { echo "usage: make release-chart TAG=vX.Y.Z [HELM_PUSH=true]"; exit 1; }
 	@[ -f $(IMAGES_ENV) ] || { echo "$(IMAGES_ENV) is missing: run make release-images first"; exit 1; }
 	rm -rf $(RELEASE_DIR)/chart $(CHART_ENV)
 	mkdir -p $(RELEASE_DIR)/chart
 	cp -R $(CHART) $(RELEASE_DIR)/chart/lodia
-	rm -rf $(RELEASE_DIR)/chart/lodia/charts
-	helm dependency build $(RELEASE_DIR)/chart/lodia
-	$(call check-druid-sum,$(RELEASE_DIR)/chart/lodia)
 	. $(IMAGES_ENV) && values=$(RELEASE_DIR)/chart/lodia/values.yaml && \
 	for entry in image:$${LODIA_IMAGE##*@} signerImage:$${SIGNER_IMAGE##*@} execImage:$${EXEC_IMAGE##*@} etcdHelperImage:$${ETCD_HELPER_IMAGE##*@}; do \
 		line="$$($(YQ) ".$${entry%%:*}.digest | line" $$values)" && sed -i.bak "$${line}s|\"\"|\"$${entry#*:}\"|" $$values || exit 1; \

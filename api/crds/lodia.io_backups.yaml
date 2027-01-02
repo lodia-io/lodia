@@ -241,8 +241,8 @@ spec:
                     type: string
                   datastoreClassName:
                     description: datastoreClassName is the DatastoreClass whose store
-                      and credentials the snapshots were written with, as the Etcd
-                      records it.
+                      and credentials the snapshots were written with, as the etcd's
+                      StatefulSet records it.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -256,20 +256,6 @@ spec:
                     description: fromSecret is the part of the store that the provider
                       reads from the credentials Secret.
                     properties:
-                      authURL:
-                        description: authURL is Swift's Keystone, whose catalog names
-                          the store.
-                        maxLength: 2048
-                        type: string
-                      domain:
-                        description: domain is ABS's deprecated domain key.
-                        maxLength: 2048
-                        type: string
-                      domainName:
-                        description: domainName is the Keystone domain of the Swift
-                          project.
-                        maxLength: 2048
-                        type: string
                       endpoint:
                         description: endpoint is S3's deprecated endpoint key.
                         maxLength: 2048
@@ -284,15 +270,6 @@ spec:
                           key.
                         maxLength: 2048
                         type: string
-                      storageAccount:
-                        description: storageAccount is the ABS account.
-                        maxLength: 2048
-                        type: string
-                      tenantName:
-                        description: tenantName is the Swift project, whose account
-                          holds the containers.
-                        maxLength: 2048
-                        type: string
                     type: object
                   prefix:
                     description: prefix is the prefix in the bucket.
@@ -304,8 +281,6 @@ spec:
                     enum:
                     - S3
                     - GCS
-                    - ABS
-                    - Swift
                     type: string
                 required:
                 - bucket

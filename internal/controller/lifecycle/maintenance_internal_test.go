@@ -459,7 +459,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, message: "waits for the maintenance window 13:00-14:00 UTC, which opens at 2026-11-09T13:00:00Z", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"6: a window that opens in more than an hour is looked at again in one", held(inWindow("20:00", "21:00", "Europe/Kyiv")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: new(time.Date(2026, 11, 9, 18, 0, 0, 0, time.UTC)), requeue: time.Hour}},
-		{"6: an Etcd created under the hold carries the running revision, which is not rolling", held(closedWindow, carrying(Etcd, revisionB)),
+		{"6: an etcd created under the hold carries the running revision, which is not rolling", held(closedWindow, carrying(Etcd, revisionB)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"6: what rolls comes before the wait, which keeps its scheduleTime", held(closedWindow, func(f *facts) { *f.cp.Status.Components.APIServer.UpdatedReplicas = 0 }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-apiserver: 0 of 1 replicas updated; operator revision " + revisionB + " waits for the maintenance window", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
@@ -490,7 +490,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "etcd: 1 of 3 members updated; operator revision " + revisionB + " waits until every member of etcd is ready and updated"}},
 		{"7: every member of etcd is ready", held(ofThreeMembers(3, new(int32(3)))),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true}},
-		{"7: every member of etcd is ready, and etcd-druid has a request to serve", held(ofThreeMembers(3, nil)),
+		{"7: every member of etcd is ready, and its StatefulSet has a template that no status is of yet", held(ofThreeMembers(3, nil)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "etcd: its updated members are not reported yet; operator revision " + revisionB + " waits until every member of etcd is ready and updated"}},
 		{"7: the only member of etcd is ready and does not count as updated", held(func(f *facts) { *f.rollouts[Etcd].Count.UpdatedReplicas = 0 }),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: 0 of 1 members updated", takesSlot: true}},
@@ -877,7 +877,7 @@ var untriedUnderTheHold = []refusalOn{
 	{"APIServerReady", refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the next write of ConfigMap dev-egress-selector "+untried), nil},
 	{"LoadBalancerReady", refusedBeforeHold(lodiav1alpha1.ConditionLoadBalancerReady, "the load balancer reports 203.0.113.10; the next write of Service dev-apiserver "+untried), loadBalancerMode},
 	{"RoutesReady", refusedBeforeHold(lodiav1alpha1.ConditionRoutesReady, "every route is Accepted; the next write of TLSRoute dev-apiserver "+untried), gatewayMode},
-	{"DatastoreReady", refusedBeforeHold(lodiav1alpha1.ConditionDatastoreReady, "Etcd dev-etcd has quorum; the next write of NetworkPolicy dev-etcd "+untried), nil},
+	{"DatastoreReady", refusedBeforeHold(lodiav1alpha1.ConditionDatastoreReady, "StatefulSet dev-etcd has quorum; the next write of NetworkPolicy dev-etcd "+untried), nil},
 }
 
 var retriedUnderTheHold = []refusalOn{
@@ -892,7 +892,7 @@ var retriedUnderTheHold = []refusalOn{
 	{"RoutesReady", metav1.Condition{Type: lodiav1alpha1.ConditionRoutesReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every route is Accepted; the API server refuses TLSRoute dev-apiserver"}, gatewayMode},
 	{"AddonsApplied True Refused", metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "ConfigMap kube-system/coredns is refused by the tenant's API server"}, nil},
 	{"AddonsApplied True ObjectsControlledElsewhere", metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonObjectsControlledElsewhere, Message: "ConfigMap kube-system/x exists and is not Lodia's"}, nil},
-	{"DatastoreReady", metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "Etcd dev-etcd has quorum; the API server refuses Etcd dev-etcd on certificate generation 2, the rest of its spec as stored"}, nil},
+	{"DatastoreReady", metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "StatefulSet dev-etcd has quorum; the API server refuses StatefulSet dev-etcd on certificate generation 2, the rest of its spec as stored"}, nil},
 	{"AccessReady", metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "the bindings are bound; ClusterRoleBinding lodia:operator is refused"}, nil},
 }
 

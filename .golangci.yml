@@ -35,15 +35,22 @@ linters:
   settings:
     depguard:
       rules:
-        etcd-druid:
+        etcd-engine:
           list-mode: lax
           files:
             - "!$test"
             - "!${config-path}/test/**"
-            - "!${config-path}/internal/etcddruid/**"
+            - "!${config-path}/internal/buildertest/**"
+            - "!${config-path}/internal/controller/datastore/**"
+            - "!${config-path}/internal/controller/workloads/**"
+            - "!${config-path}/internal/etcd/etcdtest/**"
+            - "!${config-path}/internal/etcd/members/**"
+            - "!${config-path}/internal/metrics/**"
+            - "!${config-path}/internal/operator/**"
+            - "!${config-path}/internal/rehearsal/**"
           deny:
-            - pkg: github.com/gardener/etcd-druid
-              desc: only internal/etcddruid names etcd-druid in production code
+            - pkg: go.lodia.io/lodia/internal/etcd$
+              desc: what this package needs to know of a tenant's etcd is in internal/contract or in the status
         etcd-page:
           list-mode: strict
           files:
@@ -144,7 +151,7 @@ linters:
       - path: ^internal/etcd/members/
         linters: [forbidigo]
         text: only internal/etcd/members tells
-      # The care of a tenant's space under etcd-druid.
+      # The space reconciler frees a full etcd.
       - path: ^internal/controller/datastore/space\.go$
         linters: [forbidigo]
         text: \.(AlarmDisarm|Defragment)\b.*only internal/etcd/members tells

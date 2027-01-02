@@ -69,7 +69,7 @@ func (p *Pass) try(ctx context.Context, o Object, granted client.Object) (*verdi
 	if err != nil {
 		return nil, fmt.Errorf("apply %s by dry run: %w", v.name, err)
 	}
-	// A dry run writes nothing, so it needs no lock, and the pass's own request to etcd-druid has moved the version of the Etcd.
+	// A dry run writes nothing, so it needs no lock, and the pass's own apply may have moved the version of the StatefulSet.
 	sent.SetResourceVersion("")
 	found := p.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(sent), client.FieldOwner(p.Manager), client.ForceOwnership, client.DryRunAll)
 	if found == nil {

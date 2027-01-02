@@ -84,16 +84,14 @@ func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
 // countWithin bounds the wait for the fence of the fleet's slots and the read of the fleet behind it.
 const countWithin = 40 * time.Second
 
-// Decide decides over cp with what lay puts into its status, and with the Deployments of its components and its etcd as rollouts has them.
+// Decide decides over cp as it is on record, with the Deployments of its components and its etcd as rollouts has them.
 // While the fleet cannot be read a change waits as for a slot, and the error comes beside the decision.
 // Any other error comes without one.
-func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane)) (*Decision, error) {
-	laid := cp.DeepCopy()
-	lay(laid)
-	return r.decide(ctx, laid, rollouts, nil, nil)
+func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout) (*Decision, error) {
+	return r.decide(ctx, cp, rollouts, nil, nil)
 }
 
-// Write decides so over the newest copy of cp, in the turn of its write, and returns the object as that left it.
+// Write decides so over the newest copy of cp with what lay puts into its status, in the turn of its write, and returns the object as that left it.
 // uncreated is why the Backup that the pass's decision asked for could not be created.
 // There is no decision where its write fails, or where a pause or a deletion has come or gone since cp was read.
 // A conflict is for consistency.ComeBack.

@@ -5,7 +5,7 @@ Decided 2026-12-27.
 ## Decision
 
 - **kube-apiserver starts only once its etcd answers, however long that takes.**
-  `lodia-exec wait-etcd` stands before it in its own container, sends etcd twice a second [the read of its own check](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L258-L270) through [the quorum](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/v3_server.go#L120-L126), and then becomes kube-apiserver.
+  `lodia-exec wait-etcd` stands before it in its own container, sends etcd twice a second [the read of its own check](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L258-L270) through [the quorum](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/v3_server.go#L139-L145), and then becomes kube-apiserver.
 - **It asks as kube-apiserver would:** with the addresses, CA and client certificate of its flags, read again at each try.
   A try has 20 seconds, as kube-apiserver gives a connection.
   It asks each address by itself, and the first answer ends the wait.
@@ -20,9 +20,9 @@ Decided 2026-12-27.
   That check would take its ten seconds there, and repeats its last error [for five](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L197-L217).
   `etcd-readiness` stays, which gives etcd two.
 - **The startup probe gives a start an hour at least.**
-- **The Deployments wait until the `ControlPlane`'s own `Etcd` has served once and no restore is ahead of it,** and then for nothing about etcd.
-  So no API server reads [a restored etcd](restore-replaces-the-source.md) that still holds what binds it to its source.
-  An `Etcd` that is made again has to serve once more.
+- **The Deployments wait until the cluster of the `ControlPlane`'s etcd is [on record](lodia-runs-etcd-itself.md) and no restore is ahead of it,** and then for nothing about etcd.
+  So no API server reads [a restored etcd](restore-replaces-the-source.md) before its clean-up.
+  Where etcd's StatefulSet was deleted and made again, they wait once more.
 
 ## Why
 
@@ -32,7 +32,7 @@ Decided 2026-12-27.
 - **A Service that leaves a replica out keeps its open connections,** and on those kubelets and watches live.
   By [the default of two seconds](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/config.go#L42) a slow etcd would end every API server that serves them, and no new one would pass its startup probe.
   [OpenShift](https://github.com/openshift/cluster-kube-apiserver-operator/blob/6ea3bb4c477c88376edb91cffee23e8229a1da8a/bindata/assets/config/defaultconfig.yaml#L109-L110) sets nine.
-- [A full etcd](free-a-full-etcd.md) [answers that read](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/apply.go#L792-L809), too, so an API server starts on it and serves reads.
+- [A full etcd](free-a-full-etcd.md) [answers that read](https://github.com/etcd-io/etcd/blob/v3.7.5/server/etcdserver/apply/capped.go#L24-L46), too, so an API server starts on it and serves reads.
 
 ## Rejected
 

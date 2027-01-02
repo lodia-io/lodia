@@ -15,6 +15,7 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,8 +34,9 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/encryptionkeys"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/faillog"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -77,8 +79,7 @@ type EncryptionReconciler struct {
 	// Reader must not be a cache.
 	Reader     client.Reader
 	Secrets    client.Reader
-	Druid      *etcddruid.Engine
-	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
+	EtcdClient func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error)
 	Clock      clock.PassiveClock
 	// Timeout bounds a dial and a TLS handshake to an API server, and an answer of its metrics.
 	Timeout time.Duration
@@ -146,8 +147,8 @@ func encryptionWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 
 func (r *EncryptionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	// The queue keeps the priority of an item's last event, so a tenant that hangs would come before each one that had none since the start
@@ -254,20 +255,17 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 	if !due && !rewrites {
 		return nil
 	}
-	etcd, err := r.Druid.Get(ctx, r.Client, cp)
+	set, pod, err := serving(ctx, r.Client, cp)
 	if err != nil {
 		return err
 	}
-	if etcd == nil || !etcd.ControlledBy(cp) {
-		return errors.New("the ControlPlane has no Etcd of its own")
-	}
-	c, err := r.EtcdClient(ctx, etcd)
+	c, err := r.EtcdClient(ctx, cp.Name, set, pod)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.Close() }()
 	if rewrites {
-		if err := r.rewrite(ctx, cp, c, etcd.Quota().Value()/10*9, s); err != nil {
+		if err := r.rewrite(ctx, cp, c, etcd.Quota(set).Value()/10*9, s); err != nil {
 			return err
 		}
 	}
@@ -275,6 +273,34 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 		return r.look(ctx, c, secret, providers, s)
 	}
 	return nil
+}
+
+// serving finds the etcd of cp, and the pod of its first member that serves.
+func serving(ctx context.Context, c client.Reader, cp *lodiav1alpha1.ControlPlane) (*appsv1.StatefulSet, *corev1.Pod, error) {
+	set, err := ownEtcd(ctx, c, cp)
+	if err != nil {
+		return nil, nil, err
+	}
+	if set == nil {
+		return nil, nil, fmt.Errorf("the ControlPlane has no StatefulSet %s of its own", contract.EtcdName(cp.Name))
+	}
+	records, err := etcd.RecordsOf(set)
+	if err != nil {
+		return nil, nil, err
+	}
+	if records.Says != nil {
+		for _, member := range records.Says.Members {
+			if !member.Serves {
+				continue
+			}
+			pod := &corev1.Pod{}
+			if err := c.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: member.Name}, pod); err != nil {
+				return nil, nil, fmt.Errorf("read Pod %s: %w", member.Name, err)
+			}
+			return set, pod, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("no member of StatefulSet %s serves", set.Name)
 }
 
 // ask names the first pod that does not show the file, and nothing where each one does.

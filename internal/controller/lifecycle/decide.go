@@ -33,7 +33,7 @@ type facts struct {
 	backup *lodiav1alpha1.Backup
 	// uncreated is why this pass could not create it.
 	uncreated error
-	// class is the present generation of the class that the Etcd runs, noClass where that is gone.
+	// class is the present generation of the class that the etcd runs, noClass where that is gone.
 	class    lodiav1alpha1.DatastoreClassGeneration
 	now      time.Time
 	revision string
@@ -300,8 +300,8 @@ func (f facts) versionChange() change {
 	return c
 }
 
-// classTarget is what the Etcd runs where no target is stored, and where no grant can bring it to the stored one.
-// There the class is at what the Etcd runs already, as after somebody has made the Etcd again by hand, or it is gone.
+// classTarget is what the etcd runs where no target is stored, and where no grant can bring it to the stored one.
+// There the class is at what the etcd runs already, as after somebody has deleted the StatefulSet, or it is gone.
 func (f facts) classTarget() lodiav1alpha1.DatastoreClassGeneration {
 	stored, running := classTargetOf(f.cp), runningClass(f.cp)
 	if running != nil && (stored == noClass || f.class == running.DatastoreClassGeneration || f.class == noClass) {

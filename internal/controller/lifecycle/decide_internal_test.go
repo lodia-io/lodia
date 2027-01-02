@@ -427,7 +427,7 @@ func TestDecide(t *testing.T) {
 func TestDecideNamesWhatHoldsADeletion(t *testing.T) {
 	const datastoreStep = "the ControlPlane is being deleted: deleting its snapshots at S3 bucket/prefix, then its claims as the class says, and the keys of cp-etcd-backup go last"
 	deletingStep := &metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonDeleting, Message: datastoreStep, ObservedGeneration: 3}
-	beforeDeletion := &metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonProvisioning, Message: "the Etcd is on its way", ObservedGeneration: 2}
+	beforeDeletion := &metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonProvisioning, Message: "the etcd is on its way", ObservedGeneration: 2}
 	long := *deletingStep
 	long.Message = "the ControlPlane is being deleted: " + strings.Repeat("its snapshots at a store that is slow to answer go once nothing writes there, ", 400)
 	const fixed = "the ControlPlane is being deleted"

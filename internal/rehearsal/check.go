@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/duration"
 
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/restore"
 )
 
@@ -396,7 +396,7 @@ func dial(ctx context.Context, endpoint, cacert, cert, key string) (*clientv3.Cl
 		}
 		credentials = &tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
-	c, err := etcddruid.Connect(ctx, endpoint, credentials)
+	c, err := etcd.Connect(ctx, endpoint, credentials)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", endpoint, err)
 	}

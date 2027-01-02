@@ -38,7 +38,7 @@ import (
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/envoygateway"
-	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/goruntime"
 	"go.lodia.io/lodia/internal/podsecurity"
 	"go.lodia.io/lodia/internal/schedulerconfig"
@@ -435,11 +435,6 @@ func (r rendering) deployments() []*appsv1.Deployment {
 	return []*appsv1.Deployment{r.apiServer(), r.controllerManager(), r.scheduler()}
 }
 
-func etcdURL(cp string) string {
-	host, port := etcddruid.Endpoint(contract.EtcdName(cp))
-	return "https://" + net.JoinHostPort(host, strconv.Itoa(int(port)))
-}
-
 func (r rendering) apiServer() *appsv1.Deployment {
 	cp := r.cp
 	settings := ptr.Deref(cp.Spec.APIServer, lodiav1alpha1.APIServer{})
@@ -461,7 +456,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"etcd-certfile":                               "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSCertKey,
 		"etcd-healthcheck-timeout":                    etcdGone.String(),
 		"etcd-keyfile":                                "/etc/lodia/etcd-client/" + lodiav1alpha1.TLSPrivateKeyKey,
-		"etcd-servers":                                etcdURL(cp.Name),
+		"etcd-servers":                                etcd.Servers(cp),
 		"kubelet-client-certificate":                  "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSCertKey,
 		"kubelet-client-key":                          "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"kubelet-preferred-address-types":             "InternalIP,ExternalIP,Hostname",
@@ -988,7 +983,7 @@ func restarts(cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Dep
 	out := map[string]string{}
 	for _, component := range components {
 		switch stored := deployments[component]; {
-		// @todo: stop this restart for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; one that starts empty keeps it (todo.md).
+		// @todo: stop this restart for an etcd that starts from a save once Lodia restores one with RevisionBump and MarkCompacted, and keep it for one that starts empty (todo.md).
 		case component == apiServer, follow:
 			out[component] = at
 		case stored != nil:
@@ -1082,7 +1077,7 @@ func networkPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) []*
 				ports = append(ports, networkingv1.NetworkPolicyPort{Protocol: new(corev1.ProtocolTCP), Port: new(port)})
 			}
 			p.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{Ports: ports}}
-			p.Spec.Egress = append(p.Spec.Egress, etcddruid.ClientEgress(cp))
+			p.Spec.Egress = append(p.Spec.Egress, etcd.ClientEgress(cp))
 			p.Spec.Egress = append(p.Spec.Egress, network.Public()...)
 			for i := range network.APIServerEgress {
 				p.Spec.Egress = append(p.Spec.Egress, *network.APIServerEgress[i].DeepCopy())

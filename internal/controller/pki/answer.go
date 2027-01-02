@@ -65,9 +65,9 @@ func (a *Answered) Lay(next *lodiav1alpha1.ControlPlane) {
 type Seen struct {
 	// Secrets are those with the ControlPlane's label, as the cache has them.
 	Secrets []metav1.PartialObjectMetadata
-	// NoEtcdYet says that the ControlPlane has neither an Etcd nor a claim or snapshots of one, so that its cluster can have no node.
+	// NoEtcdYet says that the ControlPlane has neither an etcd nor a claim of one, so that its cluster can have no node.
 	NoEtcdYet bool
-	// Etcd is what its engine says of its members.
+	// Etcd is what the builder's part for etcd says of its members.
 	Etcd    contract.EtcdMembers
 	Issuers Issuers
 	// TemplateTime is the newest contract.RestartTime of its Deployments.
