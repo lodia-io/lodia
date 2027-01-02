@@ -21,6 +21,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
@@ -64,6 +65,18 @@ var accountKey = sync.OnceValue(func() *rsa.PrivateKey {
 func NewGCS(t testing.TB, bucket string) *GCS {
 	t.Helper()
 	return newGCS(t, bucket, &googleServer{bucket: bucket, sessions: map[string]*session{}})
+}
+
+// GCSBefore starts one before a server that runs, with a new bucket of its own there.
+func GCSBefore(t testing.TB, server *url.URL, bucket string) *GCS {
+	t.Helper()
+	f := newGCS(t, bucket, &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(server)
+		// The server makes a session's URL of it, whose calls are to come by here.
+		r.Out.Host = r.In.Host
+	}})
+	f.ask(http.MethodPost, "/storage/v1/b?project=a-project", `{"name":"`+bucket+`"}`)
+	return f
 }
 
 func newGCS(t testing.TB, bucket string, server http.Handler) *GCS {

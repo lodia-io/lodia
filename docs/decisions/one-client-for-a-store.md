@@ -55,7 +55,7 @@ Decided 2026-12-01.
 - `GetBucketVersioning` is taken at its word: a store that keeps old versions without saying so keeps them after a deletion.
 - Google's [soft delete](https://docs.cloud.google.com/storage/docs/soft-delete) keeps what was deleted, by default for 7 days.
 - No CI job runs against AWS or Google.
-  The gates use versitygw, with versions and without.
+  The gates use versitygw, with versions and without, and `nightly-stores` Google's [testbench](https://github.com/googleapis/storage-testbench/tree/v0.67.0).
 
 ## Code
 
