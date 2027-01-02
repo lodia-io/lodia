@@ -108,7 +108,20 @@ func TestAVoterLeavesByWhatTheAPIServerHasAndNotByTheCache(t *testing.T) {
 	}
 
 	n.wants(1)
-	before := n.set()
+	before, looks, have := n.set(), 0, n.logs("", func() {})
+	n.reads = func(obj runtime.Object) error {
+		if _, is := obj.(*corev1.PersistentVolume); !is {
+			return nil
+		}
+		if looks++; looks <= etcd.MostMembers {
+			return nil
+		}
+		return apierrors.NewInternalError(errors.New("the API server is away"))
+	}
+	n.pass()
+	if n.reads = nil; looks <= etcd.MostMembers || have(`"change"="remove`) {
+		t.Errorf("where no volume can be read right before, which is asked %d times, a voter is asked to leave", looks)
+	}
 	n.wants(3)
 	asksNobodyToGoBy("one member is wanted", before)
 

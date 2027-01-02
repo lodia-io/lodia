@@ -181,20 +181,27 @@ func (r *reading) joining(i int) string {
 
 // leaving says what a member waits for that is to go.
 func (r *reading) leaving(i int, m memory, now time.Time) string {
-	others, why := r.which(func(j int) bool { return r.votes(j) && j != i }), r.anew(i, m, now)
+	is, why, only := r.pod(i)+" is not wanted", r.anew(i, m, now), r.votes(i) && len(r.which(r.votes)) == 1
 	switch {
-	case why == claimEnding && len(others) == 0:
+	case why == claimEnding && only:
 		return r.goesWithPod(i)
-	case why != "" && len(others) == 0:
+	case why != "" && only:
 		return r.onlyOne(i, why)
 	case why != "":
-		return fmt.Sprintf("%s is to be made anew, since %s, and leaves the etcd cluster once the others serve", r.pod(i), why)
+		is = fmt.Sprintf("%s is to be made anew, since %s", r.pod(i), why)
 	case r.calledOff(i):
-		return r.pod(i) + " is listed by an add that was called off, and leaves the etcd cluster once the others serve"
-	case r.isSpare(i) && !r.sound(0):
-		return cmp.Or(r.unclaimed(0), fmt.Sprintf("%s is not wanted, and leaves the etcd cluster once %s is healthy again: %s", r.pod(i), r.pod(0), r.unsound(0)))
+		is = r.pod(i) + " is listed by an add that was called off"
 	}
-	return r.pod(i) + " is not wanted, and leaves the etcd cluster once the others serve"
+	at, ails := 0, ""
+	switch others := r.others(i); {
+	case r.isSpare(i) && !r.sound(0):
+		ails = r.unsound(0)
+	case r.last(i) && len(others) > 0:
+		at, ails = others[0], r.unkept(others[0])
+	default:
+		return is + ", and leaves the etcd cluster once the others serve"
+	}
+	return cmp.Or(r.unclaimed(at), fmt.Sprintf("%s, and leaves the etcd cluster once %s is healthy again: %s", is, r.pod(at), ails))
 }
 
 // armed is of an alarm that only a former member could have lifted.

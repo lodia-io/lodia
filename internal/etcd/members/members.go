@@ -132,6 +132,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	}
 	m := r.remember(key, read, now)
 	r.seek(ctx, read, m, now, false)
+	r.weigh(ctx, read, m, now)
 	changed, err := r.change(ctx, read, m, now)
 	if err != nil {
 		return ctrl.Result{}, err

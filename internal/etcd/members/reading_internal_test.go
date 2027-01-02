@@ -96,7 +96,7 @@ func three(states ...state) *reading {
 	}
 	r.records.Born, r.records.Formed = new(other), formed
 	for i := range r.members {
-		r.members[i].pod, r.members[i].node, r.members[i].claim = podOf(i), nodeReady, claimOf(i)
+		r.members[i].pod, r.members[i].node, r.members[i].claim, r.members[i].volume = podOf(i), nodeReady, claimOf(i), &corev1.PersistentVolume{}
 		marked(i)(r)
 		runs(i, voter(i), list)(r)
 	}
@@ -358,6 +358,12 @@ func orTo(i int, key string, values ...string) state {
 
 func volumeIsGone(i int) state {
 	return func(r *reading) { r.members[i].claim.Status.Phase = corev1.ClaimLost }
+}
+
+func volumeIsUnread(i int) state { return func(r *reading) { r.members[i].volume = nil } }
+
+func volumeEnds(i int) state {
+	return func(r *reading) { r.members[i].volume.DeletionTimestamp = new(metav1.NewTime(now)) }
 }
 
 func unready(i int) state { return func(r *reading) { r.members[i].pod.Status.Conditions = nil } }

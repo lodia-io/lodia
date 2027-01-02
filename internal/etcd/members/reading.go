@@ -89,7 +89,7 @@ type member struct {
 	held int64
 
 	node nodeState
-	// volume and class are the claim's, and each is nil where no row asks for it or nobody gave it.
+	// volume and class are the claim's, and each is nil where no row asks for it or it could not be read.
 	volume *corev1.PersistentVolume
 	class  *storagev1.StorageClass
 	// unbacked says that the API server has no such volume as the claim names.
@@ -205,6 +205,11 @@ func (r *reading) serves(i int) bool {
 // stays says that the member serves and goes on doing so: an etcd answers for 13.5 s more in a pod that ends.
 func (r *reading) stays(i int) bool { return r.serves(i) && r.live(i) }
 
+// others are the voters that stay without the member.
+func (r *reading) others(without int) []int {
+	return r.which(func(i int) bool { return r.stays(i) && i != without })
+}
+
 // calledOff is a learner whose add landed after replicas had lost its pod.
 func (r *reading) calledOff(i int) bool { return r.learns(i) && i >= r.replicas() }
 
@@ -316,8 +321,8 @@ func (r *reading) volumeGone(i int) bool {
 	return claim != nil && (claim.Status.Phase == corev1.ClaimLost || r.members[i].unbacked)
 }
 
-// missing is what the member misses of its claim, its volume and its pod, and empty where each is there and stays.
-func (r *reading) missing(i int) string {
+// bare is what the member misses of its claim and its volume, and empty where nobody knows of any.
+func (r *reading) bare(i int) string {
 	switch {
 	case r.members[i].claim == nil:
 		return "its PersistentVolumeClaim is gone"
@@ -325,6 +330,36 @@ func (r *reading) missing(i int) string {
 		return string(claimEnding)
 	case r.volumeGone(i):
 		return string(volumeLost)
+	}
+	return ""
+}
+
+// unkept is why the member is not known to have its data on a volume that stays, and empty where it has.
+func (r *reading) unkept(i int) string {
+	volume := r.members[i].volume
+	switch why := r.bare(i); {
+	case why != "":
+		return why
+	case volume == nil:
+		return "its PersistentVolume cannot be read"
+	case !volume.DeletionTimestamp.IsZero():
+		return "its PersistentVolume is marked for deletion"
+	}
+	return ""
+}
+
+// last is a voter that may have the last volume with the tenant's data, since no other that stays is known to have one.
+// Those whose volumes are all gone still leave one after another, and each comes back with a copy on a new one.
+func (r *reading) last(i int) bool {
+	return r.votes(i) && r.bare(i) == "" && !slices.ContainsFunc(r.others(i), func(j int) bool { return r.unkept(j) == "" })
+}
+
+// missing is what the member misses of its claim, its volume and its pod, and empty where each is there and stays.
+func (r *reading) missing(i int) string {
+	if why := r.bare(i); why != "" {
+		return why
+	}
+	switch {
 	case r.members[i].pod == nil:
 		return "it is not there"
 	case !r.live(i):

@@ -247,6 +247,9 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 
 		{"of two that are not wanted one is on a pod that ends", three(wantsOne, ends(1)), memory{}, step{do: remove, of: 1, ask: []int{0}}, records(3, wantsOne, lacks(1))},
 		{"two are not wanted, and the claim of member 0 ends", three(wantsOne, claimGoing(0)), memory{}, step{do: moveLeader, of: 0, to: 1, ask: []int{0}}, step{do: remove, of: 0, ask: []int{1, 2}}},
+		{"member 0 is made anew beside a voter that has its volume", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), on(0, nodeUnready), unready(0), spare(0), leads(1)), since(5 * time.Minute), step{do: remove, ask: []int{1}}, records(2, wantsOne, lacks(0), lacks(2))},
+		{"the volumes of three are gone", three(volumeIsGone(0), volumeIsGone(1), volumeIsGone(2), spare(0), spare(1), spare(2)), since(time.Minute), step{do: remove, of: 2, ask: []int{0, 1}}, records(3, lacks(2))},
+		{"the volumes of two are gone, and the third is on a Node that is not Ready", three(volumeIsGone(0), volumeIsGone(1), on(2, nodeUnready), spare(0), spare(1), spare(2)), since(5 * time.Minute), step{do: remove, of: 1, ask: []int{0, 2}}, records(3, lacks(1))},
 		{"one of two that are not wanted serves nobody, and the claim of member 0 ends", three(wantsOne, claimGoing(0), silent(2)), memory{}, step{do: remove, of: 2, ask: []int{0, 1}}, records(2, wantsOne, lacks(2))},
 		{"a learner is not wanted beside the only voter, whose claim ends", three(wantsOne, learning(1, 0), lacks(2), noPod(2), noClaim(2), replicas(2), claimGoing(0)), memory{}, step{do: remove, of: 1, ask: []int{0}}, records(1, wantsOne, lacks(1), lacks(2))},
 		{"member 0 has lost its data", three(stopped(0, etcdpage.StateDataLost), leads(1)), memory{}, step{do: remove, of: 0, ask: []int{1, 2}}, records(3, lacks(0))},
@@ -529,6 +532,17 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"two are not wanted, and the claim of member 0 is gone", three(wantsOne, noClaim(0)), time.Hour},
 		{"two are not wanted, and the pod of member 0 is not Ready", three(wantsOne, unready(0)), time.Hour},
 		{"the claim of a removed member is left, and the pod of member 0 is not Ready", three(wantsOne, replicas(1), lacks(1), noPod(1), lacks(2), noPod(2), noClaim(2), unready(0)), time.Hour},
+		{"member 0 is made anew, and the volume of the only other voter is gone", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), on(0, nodeUnready), unready(0), spare(0), leads(1), volumeIsGone(1)), time.Hour},
+		{"member 0 is made anew, and the volume of the only other voter is marked for deletion", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), on(0, nodeUnready), unready(0), spare(0), leads(1), volumeEnds(1)), time.Hour},
+		{"member 0 is made anew, and the volume of the only other voter cannot be read", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), on(0, nodeUnready), unready(0), spare(0), leads(1), volumeIsUnread(1)), time.Hour},
+		{"member 0 is made anew, and the claim of the only other voter ends", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), on(0, nodeUnready), unready(0), spare(0), leads(1), claimGoing(1)), time.Hour},
+		{"member 0 is made anew, and the claim of the only other voter is gone", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), on(0, nodeUnready), unready(0), spare(0), leads(1), noClaim(1)), time.Hour},
+		{"one of three that does not serve has the last volume", three(silent(2), on(2, nodeUnready), spare(2), volumeIsGone(0), volumeIsGone(1)), time.Hour},
+		{"one of three does not serve, and no volume can be read", three(silent(2), on(2, nodeUnready), spare(2), volumeIsUnread(0), volumeIsUnread(1), volumeIsUnread(2)), time.Hour},
+		{"one of three has lost its data, and its volume is the last", three(stopped(2, etcdpage.StateDataLost), volumeIsGone(0), volumeIsGone(1)), time.Hour},
+		{"one of three cannot write its volume, which is the last", three(claimIs(2, time.Hour), stopped(2, etcdpage.StateUnwritable), volumeIsGone(0), volumeIsGone(1)), time.Hour},
+		{"two are not wanted, and the one that does not serve has the last volume", three(wantsOne, silent(2), volumeIsGone(0), volumeIsGone(1)), time.Hour},
+		{"two are not wanted, and no volume can be read", three(wantsOne, volumeIsUnread(0), volumeIsUnread(1), volumeIsUnread(2)), time.Hour},
 		{"a member is not wanted, and no leader is known", three(wantsOne, leads(9)), 0},
 		{"a member is not wanted, and two name two leaders", three(wantsOne, func(r *reading) { r.members[1].answer.Leader = voter(1) }), 0},
 		{"a voter has lost its data beside one that does not serve", three(stopped(2, etcdpage.StateDataLost), silent(1)), 0},
@@ -839,6 +853,33 @@ func TestOnlyAVolumeThatTheAPIServerDoesNotHaveIsGone(t *testing.T) {
 		(&Reconciler{Reader: reader, Clock: clocktesting.NewFakePassiveClock(now)}).survey(t.Context(), read, 2)
 		if got := read.volumeGone(2); got != c.want {
 			t.Errorf("where the API server answers %v, the volume is gone: %t", c.answer, got)
+		}
+	}
+}
+
+func TestTheVolumesAreReadOnlyWhereAVoterIsToLeave(t *testing.T) {
+	for name, c := range map[string]struct {
+		read *reading
+		want int
+	}{
+		"nobody leaves":              {three(), 0},
+		"a voter is not wanted":      {three(wantsOne), 3},
+		"a learner is not wanted":    {three(wantsOne, lacks(1), learning(2, 0)), 0},
+		"a voter is to be made anew": {three(stopped(2, etcdpage.StateDataLost)), 3},
+	} {
+		looks := 0
+		reader := interceptor.NewClient(fake.NewFakeClient(), interceptor.Funcs{
+			Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				looks++
+				return nil
+			},
+		})
+		for i := range c.read.members {
+			c.read.members[i].claim.Spec.VolumeName = "pvc"
+		}
+		(&Reconciler{Reader: reader, Clock: clocktesting.NewFakePassiveClock(now)}).weigh(t.Context(), c.read, memory{}, now)
+		if looks != c.want {
+			t.Errorf("where %s, %d volumes are read", name, looks)
 		}
 	}
 }

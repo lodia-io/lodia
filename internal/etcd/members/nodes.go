@@ -62,7 +62,7 @@ func (r *reading) judgesNode(i int) bool {
 	return r.answered() || r.quorum == nil && r.onRecord(i) && len(r.which(r.outdated)) > 0
 }
 
-// judgesVolume says that a row may go by the nodes to which the member's volume is bound.
+// judgesVolume says that a row may go by the nodes to which the member's volume is bound, beside what weigh reads.
 func (r *reading) judgesVolume(i int) bool {
 	m := r.members[i]
 	return r.answered() && r.isWanted(i) && r.claimStays(i) && m.claim.Spec.VolumeName != "" && m.pod != nil && m.pod.Spec.NodeName == ""
@@ -88,18 +88,37 @@ func (r *Reconciler) survey(ctx context.Context, read *reading, i int) {
 		}
 	}
 	if read.judgesVolume(i) {
-		volume, name := &corev1.PersistentVolume{}, m.claim.Spec.VolumeName
-		err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, volume)
-		log.Info(ctx, now, "read the PersistentVolume of the etcd member", client.IgnoreNotFound(err), "volume", name)
-		switch {
-		case apierrors.IsNotFound(err):
-			m.unbacked = true
-		case err == nil:
-			m.volume = volume
-		}
+		r.readVolume(ctx, read, i)
 	}
 	if read.replaceable(i) {
 		m.expires = r.expiry(ctx, read, m.pod)
+	}
+}
+
+func (r *Reconciler) readVolume(ctx context.Context, read *reading, i int) {
+	m, volume := &read.members[i], &corev1.PersistentVolume{}
+	m.volume, m.unbacked = nil, false
+	if m.claim == nil || m.claim.Spec.VolumeName == "" {
+		return
+	}
+	err := r.Reader.Get(ctx, client.ObjectKey{Name: m.claim.Spec.VolumeName}, volume)
+	r.logs.Of(client.ObjectKeyFromObject(read.cp)).Info(ctx, r.Clock.Now(), "read the PersistentVolume of the etcd member", client.IgnoreNotFound(err), "volume", m.claim.Spec.VolumeName)
+	switch {
+	case apierrors.IsNotFound(err):
+		m.unbacked = true
+	case err == nil:
+		m.volume = volume
+	}
+}
+
+// weigh reads the voters' volumes where one of them is to leave, since the last one with the tenant's data is not given up.
+func (r *Reconciler) weigh(ctx context.Context, read *reading, m memory, now time.Time) {
+	leaves := func(i int) bool { return read.votes(i) && (!read.isWanted(i) || read.anew(i, m, now) != "") }
+	if len(read.which(leaves)) == 0 {
+		return
+	}
+	for _, i := range read.which(read.votes) {
+		r.readVolume(ctx, read, i)
 	}
 }
 

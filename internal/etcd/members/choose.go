@@ -219,11 +219,11 @@ func first(a, b bool) int {
 // One that leads hands leadership on first, and goes in a later pass.
 func (r *reading) leave(i int, m memory, now time.Time) (step, bool) {
 	left := r.which(func(j int) bool { return r.votes(j) && j != i })
-	stay, ask, leader := r.which(func(j int) bool { return r.stays(j) && j != i }), r.voters(i, m, now), r.leader()
+	stay, ask, leader := r.others(i), r.voters(i, m, now), r.leader()
 	switch {
 	case 2*len(stay) <= len(left) || leader < 0:
 		return step{}, false
-	case !r.isWanted(i) && !r.serves(0) || r.isSpare(i) && !r.sound(0):
+	case !r.isWanted(i) && !r.serves(0) || r.isSpare(i) && !r.sound(0) || r.last(i):
 		return step{}, false
 	// So of two that are made anew the second waits for the first.
 	case r.isWanted(i) && r.votes(i) && !r.every(func(j int) bool { return r.isWanted(j) && j != i }, r.serves):

@@ -181,6 +181,9 @@ func (s *StandIn) takes(ctx context.Context, set *appsv1.StatefulSet, ordinal in
 		if err := s.c.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, volume); err != nil {
 			return "", client.IgnoreNotFound(err)
 		}
+		if volume.Spec.NodeAffinity == nil {
+			continue
+		}
 		hosts := volume.Spec.NodeAffinity.Required.NodeSelectorTerms[0].MatchExpressions[0].Values
 		free = slices.DeleteFunc(free, func(node string) bool { return !slices.Contains(hosts, node) })
 	}
@@ -211,7 +214,7 @@ func (s *StandIn) places(ctx context.Context, set *appsv1.StatefulSet, pod *core
 	return s.provides(ctx, set, pod)
 }
 
-// provides makes a volume on the pod's Node for each claim of a class that has none yet.
+// provides makes a volume for each claim that has none yet, on the pod's Node where the claim has a class, and else one that every Node has.
 func (s *StandIn) provides(ctx context.Context, set *appsv1.StatefulSet, pod *corev1.Pod) error {
 	if pod.Spec.NodeName == "" {
 		return nil
@@ -221,19 +224,22 @@ func (s *StandIn) provides(ctx context.Context, set *appsv1.StatefulSet, pod *co
 		if err := s.c.Get(ctx, client.ObjectKey{Namespace: set.Namespace, Name: template.Name + "-" + pod.Name}, claim); err != nil {
 			return err
 		}
-		if ptr.Deref(claim.Spec.StorageClassName, "") == "" || claim.Spec.VolumeName != "" {
+		if claim.Spec.VolumeName != "" {
 			continue
 		}
 		volume := &corev1.PersistentVolume{
 			ObjectMeta: metav1.ObjectMeta{Name: "pvc-" + string(claim.UID)},
 			Spec: corev1.PersistentVolumeSpec{
-				Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("8Gi")}, AccessModes: claim.Spec.AccessModes, StorageClassName: *claim.Spec.StorageClassName,
+				Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("8Gi")}, AccessModes: claim.Spec.AccessModes,
 				ClaimRef:               &corev1.ObjectReference{Namespace: claim.Namespace, Name: claim.Name, UID: claim.UID},
-				PersistentVolumeSource: corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/dev/disk"}},
-				NodeAffinity: &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
-					{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{pod.Spec.NodeName}},
-				}}}}},
+				PersistentVolumeSource: corev1.PersistentVolumeSource{NFS: &corev1.NFSVolumeSource{Server: "disks.example.com", Path: "/"}},
 			},
+		}
+		if class := ptr.Deref(claim.Spec.StorageClassName, ""); class != "" {
+			volume.Spec.StorageClassName, volume.Spec.PersistentVolumeSource = class, corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/dev/disk"}}
+			volume.Spec.NodeAffinity = &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
+				{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{pod.Spec.NodeName}},
+			}}}}}
 		}
 		if err := s.c.Create(ctx, volume); err != nil {
 			return err
