@@ -371,10 +371,11 @@ func (r *reading) newest(i int) bool {
 	return r.observed() && r.live(i) && r.members[i].pod.Labels[appsv1.ControllerRevisionHashLabelKey] == r.set.Status.UpdateRevision
 }
 
-// replaceable is a pod that a newer template is for and whose claim is not marked for deletion, since the data would go with the pod.
+// replaceable is a pod that a newer template is for.
+// Its claim is not marked for deletion and has a volume, since else the data would go with the pod.
 // A claim that the cache lacks may be marked, and of one that it has only a live read tells for sure.
 func (r *reading) replaceable(i int) bool {
-	return r.observed() && r.live(i) && !r.newest(i) && r.claimStays(i)
+	return r.observed() && r.live(i) && !r.newest(i) && r.claimStays(i) && !r.members[i].volumeGone
 }
 
 // reckoned is the cluster that a word of the start makes, which the first member alone begins.

@@ -600,6 +600,7 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a start beside a cluster on record", one(formed, start("", word1), shows(etcdpage.StateNoData, "")), 0},
 
 		{"a pod whose claim ends, and the cluster answers", one(formed, answers(other), marked(0), older(0), claimGoing(0)), time.Hour},
+		{"the only voter's volume is gone, and its pod is of an older template", one(formed, answers(other), marked(0), older(0), func(r *reading) { r.members[0].volumeGone = true }), time.Hour},
 		{"an unanswered pod whose claim ends", one(formed, older(0), claimGoing(0)), time.Hour},
 		{"an unanswered pod whose claim ends, under a start", one(start("", word1), older(0), claimGoing(0)), time.Hour},
 		{"a pod whose claim the cache lacks", one(formed, answers(other), older(0), noClaim(0)), time.Hour},
