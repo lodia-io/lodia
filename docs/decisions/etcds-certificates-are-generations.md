@@ -13,7 +13,7 @@ Then every other one goes, also one that is only half written, whoever writes it
 
 One [`CredentialRotation`](rotations-run-from-secrets.md) with `credential: EtcdCA` replaces the CA, [by the rule of every CA](a-new-ca-signs-at-once.md) and without a grace.
 It takes two generations: one that trusts both CAs and shows certificates of the new one, and one that trusts the new CA alone.
-The old CA leaves once every member and the API servers show certificates of the new one, and etcd may restart.
+The old CA leaves once every member and the API servers show certificates of the new one.
 
 **Without the old key** there is no link, so every member and every API server has to start with both CAs before the new one signs.
 That is one generation more.
