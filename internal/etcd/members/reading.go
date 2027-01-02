@@ -154,11 +154,11 @@ func (r *reading) servedBy(i int) *quorum {
 		}
 		if at < 0 {
 			q.stray = strings.Join(listed.PeerURLs, ",")
-			return q
+			continue
 		}
 		q.members[at] = &listed
 	}
-	if own := q.members[i]; own == nil || own.ID != answer.Member || own.Learner {
+	if own := q.members[i]; q.stray == "" && (own == nil || own.ID != answer.Member || own.Learner) {
 		return nil
 	}
 	return q
@@ -200,6 +200,12 @@ func (r *reading) answers(i int) bool {
 func (r *reading) serves(i int) bool {
 	return r.votes(i) && r.answers(i) && r.members[i].answer.NotRead == nil
 }
+
+// stays says that the member serves and goes on doing so: an etcd answers for 13.5 s more in a pod that ends.
+func (r *reading) stays(i int) bool { return r.serves(i) && r.live(i) }
+
+// calledOff is a learner whose add landed after replicas had lost its pod.
+func (r *reading) calledOff(i int) bool { return r.learns(i) && i >= r.replicas() }
 
 // removed says that the pod runs a member that the cluster has removed.
 func (r *reading) removed(i int) bool {
@@ -286,6 +292,11 @@ func (r *reading) live(i int) bool {
 
 func (r *reading) ending() bool {
 	return slices.ContainsFunc(r.members[:], func(m member) bool { return m.pod != nil && !m.pod.DeletionTimestamp.IsZero() })
+}
+
+// unmarked are the members that answer and whose claims do not say that they have held data.
+func (r *reading) unmarked() []int {
+	return r.which(func(i int) bool { return r.members[i].claim != nil && !r.heldData(i) && r.answers(i) })
 }
 
 func (r *reading) claimEnds(i int) bool {
@@ -484,7 +495,7 @@ func (m memory) after(r *reading, now time.Time) memory {
 		switch {
 		case !r.learns(i):
 			of.fed = time.Time{}
-		case of.fed.IsZero() || leader >= 0 && slices.Contains(r.members[leader].answer.Sends, r.listed(i).ID):
+		case of.fed.IsZero() || leader >= 0 && r.measured(leader) && slices.Contains(r.members[leader].answer.Sends, r.listed(i).ID):
 			of.fed = now
 		}
 		for j := i + 1; j < len(r.members); j++ {
@@ -505,14 +516,15 @@ func lasts(since time.Time, d time.Duration, now time.Time) bool {
 	return !since.IsZero() && now.Sub(since) >= d
 }
 
-// follows is the record as etcd's list has it.
-func (r *reading) follows(formed etcd.Formed, m memory, now time.Time) etcd.Formed {
+// follows is the record as etcd's list has it, beside these replicas.
+func (r *reading) follows(formed etcd.Formed, replicas int, m memory, now time.Time) etcd.Formed {
 	formed.Voters, formed.Joins = nil, nil
 	for i := range r.members {
 		listed, joins := r.listed(i), r.joins(i)
 		switch {
 		case r.votes(i):
 			formed.Voters = append(formed.Voters, etcd.Voter{Name: r.podName(i), ID: listed.ID})
+		case listed != nil && i >= replicas:
 		case listed != nil && joins != nil && joins.ID == listed.ID:
 			formed.Joins = append(formed.Joins, *joins)
 		case listed != nil:
@@ -558,11 +570,9 @@ func (r *reading) unbudgeted(i int, m memory, now time.Time) bool {
 		!r.members[i].expires.IsZero() && r.members[i].expires.Sub(now) <= expiring
 }
 
-// least is how many pods the StatefulSet has at least, beside this record, which names each listed member.
-func (r *reading) least(formed etcd.Formed) int {
-	on := *r
-	on.records.Formed = &formed
-	most := on.which(func(i int) bool { return on.isWanted(i) || on.onRecord(i) })
+// least is how many pods the StatefulSet has at least, beside a record that follows the list and so names no other member.
+func (r *reading) least() int {
+	most := r.which(func(i int) bool { return r.isWanted(i) || r.listed(i) != nil })
 	return most[len(most)-1] + 1
 }
 
@@ -626,7 +636,7 @@ func (r *reading) unheld() bool {
 
 // outlived is a pod whose claim is marked for deletion and whose member etcd's list and the record have both lost.
 // One that is ending already goes by force where nobody is left to end it.
-// Where nobody answers it is so only for a claim that reclaims could have marked.
+// Where nobody answers it is so only for a volume that shows nothing and is not known to have held data.
 func (r *reading) outlived(i int, m memory, now time.Time) bool {
 	switch {
 	case r.members[i].pod == nil || !r.live(i) && !r.cutOff(i, m, now) || !r.claimEnds(i) || r.listed(i) != nil || r.onRecord(i):

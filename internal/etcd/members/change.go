@@ -39,7 +39,11 @@ func (r *Reconciler) change(ctx context.Context, read *reading, m memory, now ti
 			continue
 		}
 		refused, err := r.make(ctx, read, s, m, now)
-		if err != nil || refused == nil {
+		switch {
+		case err != nil && (len(s.ask) > 0 || s.do == evictPod):
+			// Else a call that fails in each pass would never be told.
+			return true, errors.Join(err, r.record(ctx, read, read.records, read.replicas(), cmp.Or(waits, s.waits), m, now))
+		case err != nil || refused == nil:
 			return true, err
 		}
 		logf.FromContext(ctx).V(1).Info("a change of the etcd cluster is refused", "pod", read.podName(s.of), "error", refused.Error())
@@ -99,14 +103,10 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion {
 			return nil, err
 		}
-		r.survey(ctx, live, s.of)
-		if !live.outlived(s.of, m, now) {
-			return nil, nil
-		}
 		options := []client.DeleteOption{client.Preconditions{UID: &of.pod.UID}}
 		// Nobody on such a Node tells that the pod has ended.
 		// Its etcd may run on, and can elect nobody, since its member left the list first.
-		force := live.cutOff(s.of, m, now)
+		force := read.cutOff(s.of, m, now)
 		if force {
 			options = append(options, client.GracePeriodSeconds(0))
 		}
@@ -123,9 +123,6 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion || !live.replaceable(s.of) {
 			return nil, err
 		}
-		if live.ends(m, now) != read.ends(m, now) {
-			return nil, nil
-		}
 		log.Info("the etcd member's pod of an older template is deleted", "uid", of.pod.UID)
 		return nil, gone(r.Delete(ctx, of.pod, client.Preconditions{UID: &of.pod.UID}))
 	case addLearner:
@@ -138,31 +135,48 @@ func (r *Reconciler) make(ctx context.Context, read *reading, s step, m memory, 
 	case promote:
 		// The mark that the cache has can be of a claim that is gone.
 		live, err := r.readLive(ctx, read, s.of)
-		if err != nil || live == nil || !live.heldData(s.of) || live.claimEnds(s.of) {
+		if err != nil || live == nil || live.claimEnds(s.of) {
 			return nil, err
 		}
 		return r.tell(ctx, read, s, now)
-	case remove, moveLeader, disarm:
+	case remove:
+		// By the cache a voter may stay whose pod is ending already, or whose claim is marked for deletion.
+		live, err := r.readLive(ctx, read, read.which(func(i int) bool { return read.stays(i) && i != s.of })...)
+		if err != nil || live == nil || live.set.ResourceVersion != read.set.ResourceVersion {
+			return nil, err
+		}
+		if next, allowed := live.leave(s.of, m, now); !allowed || next.do != remove {
+			return nil, nil
+		}
+		return r.tell(ctx, read, s, now)
+	case moveLeader, disarm:
 		return r.tell(ctx, read, s, now)
 	}
 	return nil, nil
 }
 
-// readLive is the reading with the StatefulSet, the member's claim and its pod as the API server has them now, and nil where one is gone or another.
-// The cache may not know yet that the claim is marked for deletion, and then the data goes with the pod.
-func (r *Reconciler) readLive(ctx context.Context, read *reading, i int) (*reading, error) {
-	live, claim, pod := *read, &corev1.PersistentVolumeClaim{}, &corev1.Pod{}
+// readLive is the reading with the StatefulSet, and the claims and the pods of these members, as the API server has them now.
+// It is nil where one of them is gone or is another.
+// The cache may not know yet that a claim is marked for deletion, and then the data goes with the pod.
+func (r *Reconciler) readLive(ctx context.Context, read *reading, members ...int) (*reading, error) {
+	live := *read
 	live.set = &appsv1.StatefulSet{}
-	of := []struct{ cached, live client.Object }{{read.set, live.set}, {read.members[i].claim, claim}}
-	if read.members[i].pod != nil {
-		of, live.members[i].pod = append(of, struct{ cached, live client.Object }{read.members[i].pod, pod}), pod
+	of := []struct{ cached, live client.Object }{{read.set, live.set}}
+	for _, i := range members {
+		if cached := read.members[i].claim; cached != nil {
+			live.members[i].claim = &corev1.PersistentVolumeClaim{}
+			of = append(of, struct{ cached, live client.Object }{cached, live.members[i].claim})
+		}
+		if cached := read.members[i].pod; cached != nil {
+			live.members[i].pod = &corev1.Pod{}
+			of = append(of, struct{ cached, live client.Object }{cached, live.members[i].pod})
+		}
 	}
 	for _, each := range of {
 		if stands, err := r.stands(ctx, each.cached, each.live); err != nil || !stands {
 			return nil, err
 		}
 	}
-	live.members[i].claim = claim
 	return &live, nil
 }
 

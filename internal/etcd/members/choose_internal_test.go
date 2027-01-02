@@ -27,6 +27,8 @@ func formed(r *reading) {
 
 func noRecord(r *reading) { r.records = etcd.Records{} }
 
+func found(r *reading) { r.records.Formed.From = "found" }
+
 func start(to string, words ...string) state {
 	return func(r *reading) {
 		r.records.Seeding = &etcd.Seeding{From: etcdpage.FromEmpty, Member: "dev-etcd-0", Words: words}
@@ -201,6 +203,9 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		return etcdpage.Word{ID: fresh, From: etcdpage.FromCluster, Source: learner(i).String()}
 	}
 	mended := func(i int) step { return step{do: addLearner, of: i, ask: []int{0, 1}} }
+	thirdVotes := records(3, offTheRecord(2), func(r *reading) {
+		r.records.Formed.Voters = append(r.records.Formed.Voters, etcd.Voter{Name: "dev-etcd-2", ID: learner(2)})
+	})
 	rows := []row{
 		{"a voter's pod carries a word", three(carries(1, joinsBy(1))), memory{}, off(1), none},
 		{"the pod of a learner that runs carries its word", three(learning(2, 0), marked(2), carries(2, joinsBy(2))), memory{}, off(2), none},
@@ -216,6 +221,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"a member that is not wanted has joined and is listed", three(wantsOne, lacks(1), added(2, 0), onTheRecord(2, etcd.Join{})), memory{}, records(3, lacks(1), added(2, 0)), step{do: remove, of: 2, ask: []int{0}}},
 		{"the claim of a member that is to join ends", three(joining(2), claimGoing(2)), memory{}, records(3, lacks(2)), step{do: deletePod, of: 2}},
 		{"the claim of a member that is to join cannot be written", three(joining(2), stopped(2, etcdpage.StateUnwritable)), memory{}, records(3, lacks(2)), step{do: deleteClaim, of: 2}},
+		{"a learner beyond the last pod is on record", three(added(2, 0), replicas(2), noPod(2), noClaim(2)), memory{}, records(2, lacks(2)), step{do: remove, of: 2, ask: []int{0, 1}}},
 		{"no member needs the last pod", three(wantsOne, lacks(1), lacks(2)), memory{}, records(1, lacks(1), lacks(2)), step{do: deleteClaim, of: 1}},
 
 		{"a member that is not listed has an alarm", three(armed(learner(2))), memory{}, step{do: disarm, alarm: etcd.Alarm{Member: learner(2), Type: "NOSPACE"}, ask: []int{0, 1, 2}}, none},
@@ -227,24 +233,32 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"a learner is not wanted beside a voter that is not", three(wantsOne, learning(1, 0)), memory{}, step{do: remove, of: 1, ask: []int{0}}, records(3, wantsOne, lacks(1))},
 		{"of two that are not wanted member 0 has lost one", three(wantsOne, cutOff(1)), memory{}, step{do: remove, of: 1, ask: []int{0}}, records(3, wantsOne, lacks(1))},
 
+		{"of two that are not wanted one is on a pod that ends", three(wantsOne, ends(1)), memory{}, step{do: remove, of: 1, ask: []int{0}}, records(3, wantsOne, lacks(1))},
+		{"two are not wanted, and the claim of member 0 ends", three(wantsOne, claimGoing(0)), memory{}, step{do: moveLeader, of: 0, to: 1, ask: []int{0}}, step{do: remove, of: 0, ask: []int{1, 2}}},
+		{"one of two that are not wanted serves nobody, and the claim of member 0 ends", three(wantsOne, claimGoing(0), silent(2)), memory{}, step{do: remove, of: 2, ask: []int{0, 1}}, records(2, wantsOne, lacks(2))},
+		{"a learner is not wanted beside the only voter, whose claim ends", three(wantsOne, learning(1, 0), lacks(2), noPod(2), noClaim(2), replicas(2), claimGoing(0)), memory{}, step{do: remove, of: 1, ask: []int{0}}, records(1, wantsOne, lacks(1), lacks(2))},
+		{"member 0 has lost its data", three(stopped(0, etcdpage.StateDataLost), leads(1)), memory{}, step{do: remove, of: 0, ask: []int{1, 2}}, records(3, lacks(0))},
+		{"the first learner of a growth does not catch up", three(learning(1, 0), onTheRecord(1, etcd.Join{ID: learner(1), Added: now.Add(-time.Hour)}), joining(2)), memory{}, step{do: remove, of: 1, ask: []int{0}}, records(3, joining(1), joining(2))},
+		{"a learner lies beyond the last pod", three(added(2, 0), offTheRecord(2), replicas(2), noPod(2), noClaim(2)), memory{}, step{do: remove, of: 2, ask: []int{0, 1}}, step{do: join, joining: []int{2}}},
+
 		{"a learner that has never run has no word", three(added(2, 0)), memory{}, put(2, joinsBy(2)), none},
 		{"the page has not shown a learner's word for five seconds", three(added(2, 0), carries(2, etcdpage.Word{ID: word1, From: etcdpage.FromCluster, Source: learner(2).String(), Again: 4})), since(5 * time.Second), put(2, etcdpage.Word{ID: word1, From: etcdpage.FromCluster, Source: learner(2).String(), Again: 5}), none},
 		{"the claim of a voter has no mark", three(unmarked(1)), memory{}, step{do: markClaim, of: 1}, none},
 		{"the claim of the only voter has no mark", one(formed, answers(other), unmarked(0)), memory{}, step{do: markClaim}, none},
 		{"the claim of a learner has no mark", three(learning(2, revision)), memory{}, step{do: markClaim, of: 2}, step{do: promote, of: 2, ask: []int{0, 1}}},
-		{"a learner holds all", three(learning(2, revision), marked(2)), memory{}, step{do: promote, of: 2, ask: []int{0, 1}}, records(3, onTheRecord(2, etcd.Join{}), func(r *reading) {
-			offTheRecord(2)(r)
-			r.records.Formed.Voters = append(r.records.Formed.Voters, etcd.Voter{Name: "dev-etcd-2", ID: learner(2)})
-		})},
+		{"a learner holds all an hour after it was added", three(learning(2, revision), marked(2), addedAgo(time.Hour)), since(time.Hour), step{do: promote, of: 2, ask: []int{0, 1}}, thirdVotes},
+		{"a learner holds all", three(learning(2, revision), marked(2)), memory{}, step{do: promote, of: 2, ask: []int{0, 1}}, thirdVotes},
 		{"a member without a place has a pod of an older template", three(joining(2), older(2)), memory{}, step{do: replacePod, of: 2}, none},
 		{"two members are missing", three(lacks(1), noPod(1), noClaim(1), lacks(2), noPod(2), noClaim(2), replicas(1)), memory{}, step{do: join, joining: []int{1, 2}}, none},
 		{"two members are missing, and the claim of the second is still there", three(lacks(1), noPod(1), noClaim(1), lacks(2), noPod(2), replicas(1)), memory{}, step{do: deleteClaim, of: 2}, step{do: join, joining: []int{1}}},
 		{"a member on record says that it is not listed", three(joining(2)), memory{}, mended(2), records(3, added(2, 0))},
+		{"a member on record says that it is not listed, beside a voter on a pod that ends", three(joining(2), ends(0)), memory{}, step{do: addLearner, of: 2, ask: []int{1}}, records(3, added(2, 0))},
 
 		{"the only voter has a pod of an older template", one(formed, answers(other), older(0)), memory{}, evict0, none},
 		{"a follower has a pod of an older template", three(older(1)), since(45 * time.Second), step{do: evictPod, of: 1}, none},
 		{"every pod is of an older template", three(older(0), older(1), older(2)), since(45 * time.Second), step{do: evictPod, of: 2}, none},
 		{"the leader and the first have pods of an older template", three(older(0), older(2), leads(2)), since(45 * time.Second), evict0, none},
+		{"a follower has a pod of an older template, and a member was restored", three(older(1), datastore("MemberRestored")), since(45 * time.Second), step{do: evictPod, of: 1}, none},
 		{"the leader alone has a pod of an older template", three(older(0)), since(45 * time.Second), evict0, none},
 		{"nothing differs", three(), memory{}, none, none},
 
@@ -261,6 +275,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"the database is full, and an older pod gets a larger quota", three(older(1), spaceExceeded, quotas("2000", "1000")), since(time.Minute), step{do: evictPod, of: 1}, none},
 
 		{"nobody has answered for a minute, and three older pods are up", three(shutOut, older(0), older(1), older(2)), since(time.Minute), step{do: evictPod, of: 2}, none},
+		{"nobody has answered for a minute, and two of three older pods are not wanted", three(wantsOne, shutOut, older(0), older(1), older(2)), since(time.Minute), step{do: evictPod, of: 2}, none},
 		{"nobody has answered for a minute, and one of two older pods is not up", three(shutOut, older(0), older(2), isDown(0), page(0, etcdpage.StateRuns)), since(time.Minute), records(3, toEnd(0)), replace},
 		{"nobody has answered for a minute, and an older pod is on a Node that is gone", three(shutOut, older(2), on(2, nodeAbsent)), since(time.Minute), records(3, toEnd(2)), step{do: replacePod, of: 2}},
 		{"nobody has answered for a minute, and the certificates of an older pod end", three(shutOut, older(0), isDown(2), expires(0, time.Minute)), since(time.Minute), records(3, toEnd(0)), replace},
@@ -274,10 +289,12 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 		{"the cluster of the start answers", one(start("this pod", word1), answers(makes(word1)), word(goes)), memory{}, forms("empty", word1, makes(word1), makes(word1)), off(0)},
 		{"the cluster of an earlier word of the start answers", one(start("", word1, word2), answers(makes(word1))), memory{}, forms("empty", word1, makes(word1), makes(word1)), none},
 		{"the cluster of the start answers beside a word that does not hold", one(start("", word1), answers(makes(word1)), func(r *reading) { r.members[0].page.Failed = "the volume holds data" }), memory{}, forms("empty", word1, makes(word1), makes(word1)), none},
+		{"the cluster of the start answers on a claim without the mark", one(start("this pod", word1), answers(makes(word1)), unmarked(0)), memory{}, step{do: markClaim}, forms("empty", word1, makes(word1), makes(word1))},
 		{"a cluster answers and nothing is on record", one(noBirth, answers(other)), memory{}, forms("found", "", other, other), none},
 		{"a cluster answers and only the first one is on record", one(born, answers(other)), memory{}, forms("found", "", other, makes(word1)), none},
-		{"a cluster of three answers and nothing is on record", three(noRecord, replicas(2)), memory{}, records(3, func(r *reading) { r.records.Formed.From = "found" }), none},
-		{"a cluster with a learner answers and nothing is on record", three(learning(2, 0), noRecord), memory{}, records(3, added(2, 0), func(r *reading) { r.records.Formed.From = "found" }), step{do: markClaim, of: 2}},
+		{"a cluster of three answers and nothing is on record", three(noRecord, replicas(2)), memory{}, records(3, found), none},
+		{"a cluster with a learner answers and nothing is on record", three(learning(2, 0), noRecord, replicas(2)), memory{}, step{do: markClaim, of: 2}, records(3, added(2, 0), found)},
+		{"a cluster of one answers beside three pods, and nothing is on record", three(wantsOne, lacks(1), lacks(2), noRecord), memory{}, records(3, lacks(1), lacks(2), found), records(1, lacks(1), lacks(2), found)},
 		{"another cluster than the one on record answers", one(formed, answers(makes(word1))), memory{}, none, none},
 		{"a cluster answers that no word of the start makes", one(start("this pod", word1), answers(other)), memory{}, none, none},
 
@@ -361,7 +378,6 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 	stray := word(etcdpage.Word{ID: word1})
 	lagging := all(learning(2, 0), addedAgo(time.Hour))
 	unwritten := all(noRecord, stopped(2, etcdpage.StateUnwritable), unmarked(2))
-	found := records(3, func(r *reading) { r.records.Formed.From = "found" })
 	for _, c := range []struct {
 		name string
 		read *reading
@@ -375,6 +391,10 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 		{"a pod on a claim that ends goes before a member that is not wanted", three(wantsOne, lacks(1), claimGoing(1)), []step{{do: deletePod, of: 1}}},
 		{"a member is removed before a learner gets its word", three(added(1, 0), stopped(2, etcdpage.StateDataLost)), []step{put(1, etcdpage.Word{ID: fresh, From: etcdpage.FromCluster, Source: learner(1).String()})}},
 		{"a learner that is not wanted goes before it gets its word", three(wantsOne, lacks(1), added(2, 0)), []step{{do: remove, of: 2, ask: []int{0}}, put(2, etcdpage.Word{ID: fresh, From: etcdpage.FromCluster, Source: learner(2).String()})}},
+		{"a learner that is not wanted goes before member 0 is made anew", three(wantsOne, learning(2, 0), marked(2), claimGoing(0)), []step{{do: remove, of: 2, ask: []int{0, 1}}, {do: moveLeader, of: 0, to: 1, ask: []int{0}}}},
+		{"a learner beyond the last pod goes, and gets no word", three(added(2, 0), offTheRecord(2), replicas(2)), []step{{do: remove, of: 2, ask: []int{0, 1}}}},
+		{"a learner beyond the last pod goes, and does not vote", three(learning(2, revision), marked(2), offTheRecord(2), replicas(2)), []step{{do: remove, of: 2, ask: []int{0, 1}}}},
+		{"a member that is not wanted goes, and no older pod before it", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), older(0), older(1)), []step{{do: remove, of: 1, ask: []int{0}}}},
 		{"a learner that does not catch up goes before it is marked", three(lagging), []step{{do: remove, of: 2, ask: []int{0, 1}}, {do: markClaim, of: 2}}},
 		{"a claim is marked before another member votes", three(unmarked(1), learning(2, revision), marked(2)), []step{{do: markClaim, of: 1}}},
 		{"a member votes before an older pod goes", three(learning(2, revision), marked(2), older(1)), []step{{do: promote, of: 2, ask: []int{0, 1}}}},
@@ -385,8 +405,8 @@ func TestOfTwoRowsThatApplyTheFirstIsMade(t *testing.T) {
 		{"of two with a reason the higher goes first", three(claimGoing(1), claimGoing(2)), []step{{do: remove, of: 2, ask: []int{0}}}},
 		{"where all have a reason the others are asked", three(claimGoing(0), claimGoing(1), claimGoing(2)), []step{{do: remove, of: 2, ask: []int{0, 1}}}},
 
-		{"a cluster goes on record before the claim of a member that it lists is looked at", three(unwritten), []step{found}},
-		{"a cluster goes on record before the pod of a member that it lists is looked at", three(unwritten, claimGoing(2)), []step{found}},
+		{"a cluster goes on record before the claim of a member that it lists is looked at", three(unwritten), []step{records(3, found)}},
+		{"a cluster goes on record before the pod of a member that it lists is looked at", three(unwritten, claimGoing(2)), []step{records(3, found)}},
 
 		{"a pod that serves nobody goes before one that serves", three(older(0), older(2), silent(0), leads(1)), []step{records(3, toEnd(0))}},
 		{"a pod that serves nobody goes before one whose certificates end", three(older(0), older(2), silent(0), leads(1), expires(2, time.Minute)), []step{records(3, toEnd(0))}},
@@ -473,11 +493,20 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a learner that holds all is on a pod that ends", three(learning(2, revision), marked(2), ends(2)), 0},
 		{"a learner does not hold all after less than ten minutes", three(learning(2, 0), marked(2), addedAgo(10*time.Minute-1)), time.Hour},
 		{"a learner does not hold all, and was sent the database less than ten minutes ago", three(learning(2, 0), marked(2), addedAgo(59*time.Minute)), 10*time.Minute - 1},
+		{"a learner does not hold all beside a leader that does not answer", three(learning(2, 0), marked(2), silent(0)), time.Hour},
+		{"a learner does not hold all, and no leader is known", three(learning(2, 0), marked(2), leads(9)), time.Hour},
+		{"a learner that is not wanted holds all, and the pod of member 0 ends", three(wantsOne, learning(2, revision), marked(2), ends(0)), 0},
+		{"a learner that holds all is on a claim that ends, beside a voter on a pod that ends", three(learning(2, revision), marked(2), claimGoing(2), ends(1)), 0},
+		{"a listed member has an alarm", three(armed(voter(1))), time.Hour},
 		{"a learner that is being sent the database does not hold all", three(learning(2, 0), marked(2), addedAgo(59*time.Minute), sends(2)), time.Hour},
-		{"a member is not wanted, and member 0 does not serve", three(wantsOne, silent(0), leads(1)), 0},
+		{"two are not wanted, and member 0 is a learner", three(wantsOne, learning(0, 0), marked(0), leads(1)), 0},
+		{"two are not wanted, and the pod of member 0 ends", three(wantsOne, ends(0)), 0},
+		{"one of two is not wanted and does not answer, and the claim of member 0 ends", three(wantsOne, replicas(2), lacks(2), noPod(2), noClaim(2), silent(1), claimGoing(0)), 0},
+		{"two are not wanted, and no Node takes the pod of member 0, whose volume is gone", three(wantsOne, func(r *reading) { r.members[0].volumeGone = true }), time.Hour},
 		{"a member is not wanted, and no leader is known", three(wantsOne, leads(9)), 0},
 		{"a member is not wanted, and two name two leaders", three(wantsOne, func(r *reading) { r.members[1].answer.Leader = voter(1) }), 0},
 		{"a voter has lost its data beside one that does not serve", three(stopped(2, etcdpage.StateDataLost), silent(1)), 0},
+		{"a voter has lost its data beside one on a pod that ends", three(stopped(2, etcdpage.StateDataLost), ends(1)), 0},
 		{"a voter has lost its data beside a learner", three(learning(1, 0), marked(1), stopped(2, etcdpage.StateDataLost)), 0},
 		{"a member that is to join says something else than NotListed", three(joining(2), page(2, etcdpage.StateFailed)), time.Hour},
 		{"a member that is to join runs a member that was removed", three(joining(2), runs(2, voter(2), nil), answersAlone(2)), time.Hour},
@@ -489,13 +518,12 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"a volume cannot be written for less than ten minutes", three(stopped(2, etcdpage.StateUnwritable), claimIs(2, 10*time.Minute-1)), time.Hour},
 		{"a volume cannot be read", three(stopped(2, etcdpage.StateUnreadable)), time.Hour},
 		{"a member without a place has an older pod on a claim that ends", three(lacks(2), noPod(2), claimGoing(2)), time.Hour},
-		{"a list names a member at no pod", three(older(0), lists(func(list []etcd.Listed) []etcd.Listed {
-			return append(list, etcd.Listed{ID: 1, Name: "x", PeerURLs: []string{"https://elsewhere:2380"}})
-		})), time.Hour},
+		{"a list names a member at no pod", three(older(0), strayFirst), time.Hour},
 		{"two clusters answer, and none is on record", three(twoClusters, older(0)), time.Hour},
 
 		{"a follower is older, and another has served for less than 45 s", three(older(1)), 45*time.Second - 1},
 		{"a follower is older, and another does not serve", three(older(1), silent(2)), time.Hour},
+		{"a follower is older, and two name two leaders", three(older(2), func(r *reading) { r.members[1].answer.Leader = voter(1) }), time.Hour},
 		{"a follower is older, and the others are not connected", three(older(1), cutOff(2)), time.Hour},
 		{"a follower is older, and another's metrics are not known", three(older(1), func(r *reading) { r.members[2].answer.Unmeasured = errRefused }), time.Hour},
 		{"a follower is older, and another pod ends", three(older(1), ends(2)), time.Hour},
@@ -548,12 +576,13 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"an older pod is mute for less than a minute", three(shutOut, older(1), isDown(1)), time.Minute - 1},
 		{"nobody answers, one of two voters is older, and its etcd is not ready", three(shutOut, older(1), isDown(1), page(1, etcdpage.StateRuns), onTheRecord(2, etcd.Join{})), time.Hour},
 		{"an older pod that has not joined yet is mute", three(shutOut, older(2), isDown(2), onTheRecord(2, etcd.Join{})), time.Hour},
-		{"three do not answer, and one is older", three(silent(0), silent(1), silent(2), isUp(1), older(1)), time.Hour},
+		{"three do not answer, and one is older", three(silent(0), silent(1), silent(2), isUp(0), older(0)), time.Hour},
 		{"the word of a learner stays while nobody answers", three(added(2, 0), joined(2), silent(0), silent(1)), time.Hour},
 		{"a claim that ends lies beyond the last pod, and there is no record", three(noRecord, silent(0), silent(1), silent(2), replicas(1), noPod(1), claimGoing(1), noPod(2), noClaim(2)), time.Hour},
 		{"claims lie beyond the last pod, and nobody has answered for less than a minute", three(noRecord, silent(0), silent(1), silent(2), replicas(1), noPod(1), noPod(2)), time.Minute - 1},
 		{"claims lie beyond the last pod, and a cluster is on record", three(lacks(1), lacks(2), silent(0), noPod(1), noPod(2), replicas(1)), time.Hour},
 		{"the volume of a member with data cannot be written, and nobody answers", one(born, marked(0), page(0, etcdpage.StateUnwritable)), time.Hour},
+		{"the volume of a member with data cannot be written, its claim ends, and nobody answers", one(born, marked(0), page(0, etcdpage.StateUnwritable), claimGoing(0)), time.Hour},
 		{"the volume of a member on record cannot be written, and nobody answers", one(formed, page(0, etcdpage.StateUnwritable)), time.Hour},
 		{"the volume of a member on record cannot be written, its claim ends, and nobody answers", one(formed, page(0, etcdpage.StateUnwritable), claimGoing(0)), time.Hour},
 		{"the volume of a birth cannot be written for less than ten minutes", one(start("", word1), page(0, etcdpage.StateUnwritable), claimIs(0, 10*time.Minute-1)), time.Hour},
@@ -632,6 +661,7 @@ func TestATimeIsCountedFromTheFirstPassOfOnePodThatSawIt(t *testing.T) {
 		{"a cluster that the start does not make answers, and the page does not name it", unanswered, one(start("", word1), answers(other), unnamed), counted{seen: ago, served: now}},
 		{"another pod begins anew", unanswered, one(older(0), nextPod(0)), counted{unanswered: ago, seen: now, idle: now, mute: now}},
 		{"a voter goes on serving", serving, serving, counted{seen: ago, served: ago}},
+		{"a voter goes on serving beside a member at no pod", serving, one(formed, answers(other), strayFirst), counted{seen: ago, served: ago}},
 		{"a voter on another pod begins anew", serving, one(formed, answers(other), nextPod(0)), counted{seen: now, served: now}},
 		{"a voter that does not serve begins anew", serving, unanswered, counted{unanswered: now, seen: ago, idle: now, mute: now}},
 		{"a voter answers only itself", three(), three(answersAlone(0)), counted{seen: ago, alone: now, idle: now}},
@@ -749,6 +779,7 @@ func TestTwoVotersAreApartOnceNeitherHoldsAConnectionToTheOther(t *testing.T) {
 	}{
 		{"both hold none", three(half, func(r *reading) { r.members[2].answer.Connected = []etcdpage.ID{voter(0)} }), true},
 		{"one of the two holds one", three(half), false},
+		{"the other of the two holds one", three(func(r *reading) { r.members[2].answer.Connected = []etcdpage.ID{voter(0)} }), false},
 		{"one's metrics are not known", three(half, func(r *reading) {
 			r.members[2].answer.Connected, r.members[2].answer.Unmeasured = nil, errRefused
 		}), false},

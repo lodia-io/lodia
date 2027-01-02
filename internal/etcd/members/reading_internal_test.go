@@ -108,7 +108,7 @@ func runs(i int, id etcdpage.ID, list []etcd.Listed) state {
 		m.page, m.unpaged = &etcdpage.Page{State: etcdpage.StateRuns, Cluster: new(other)}, nil
 		m.answer, m.unasked = &etcd.Answer{
 			Cluster: other, Member: id, Leader: voter(0), Version: "3.7.5", Members: slices.Clone(list), Revision: revision,
-			Connected: []etcdpage.ID{voter(0), voter(1), voter(2), learner(0), learner(1), learner(2)},
+			Connected: slices.DeleteFunc([]etcdpage.ID{voter(0), voter(1), voter(2), learner(0), learner(1), learner(2)}, func(other etcdpage.ID) bool { return other == id }),
 		}, nil
 	}
 }
@@ -123,6 +123,12 @@ func lists(change func([]etcd.Listed) []etcd.Listed) state {
 	}
 }
 
+func strayFirst(r *reading) {
+	lists(func(list []etcd.Listed) []etcd.Listed {
+		return append([]etcd.Listed{{ID: 1, Name: "x", PeerURLs: []string{"https://elsewhere:2380"}}}, list...)
+	})(r)
+}
+
 func without(i int) state {
 	return func(r *reading) {
 		lists(func(list []etcd.Listed) []etcd.Listed {
@@ -135,7 +141,9 @@ func offTheRecord(i int) state {
 	return func(r *reading) {
 		formed := *r.records.Formed
 		formed.Voters = slices.DeleteFunc(slices.Clone(formed.Voters), func(v etcd.Voter) bool { return v.Name == r.podName(i) })
-		formed.Joins = slices.DeleteFunc(slices.Clone(formed.Joins), func(j etcd.Join) bool { return j.Name == r.podName(i) })
+		if formed.Joins = slices.DeleteFunc(slices.Clone(formed.Joins), func(j etcd.Join) bool { return j.Name == r.podName(i) }); len(formed.Joins) == 0 {
+			formed.Joins = nil
+		}
 		r.records.Formed = &formed
 	}
 }
@@ -384,6 +392,10 @@ func quotas(template, pods string) state {
 	}
 }
 
-func spaceExceeded(r *reading) {
-	r.cp.Status.Conditions = []metav1.Condition{{Type: "DatastoreReady", Reason: "SpaceExceeded"}}
+func datastore(reason string) state {
+	return func(r *reading) {
+		r.cp.Status.Conditions = []metav1.Condition{{Type: "DatastoreReady", Reason: reason}}
+	}
 }
+
+func spaceExceeded(r *reading) { datastore("SpaceExceeded")(r) }

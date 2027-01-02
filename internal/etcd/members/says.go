@@ -180,8 +180,8 @@ func (r *reading) joining(i int) string {
 }
 
 // leaving says what a member waits for that is to go.
-func (r *reading) leaving(i int, why reason) string {
-	others := r.which(func(j int) bool { return r.votes(j) && j != i })
+func (r *reading) leaving(i int, m memory, now time.Time) string {
+	others, why := r.which(func(j int) bool { return r.votes(j) && j != i }), r.anew(i, m, now)
 	switch {
 	case why == claimEnding && len(others) == 0:
 		return r.goesWithPod(i)
@@ -189,8 +189,17 @@ func (r *reading) leaving(i int, why reason) string {
 		return r.onlyOne(i, why)
 	case why != "":
 		return fmt.Sprintf("%s is to be made anew, since %s, and leaves the etcd cluster once the others serve", r.pod(i), why)
+	case r.calledOff(i):
+		return r.pod(i) + " is listed by an add that was called off, and leaves the etcd cluster once the others serve"
+	case r.votes(i) && r.parts(0, m, now) != "":
+		return fmt.Sprintf("%s is not wanted, and leaves the etcd cluster after %s, which is to be made anew first, since %s", r.pod(i), r.pod(0), r.parts(0, m, now))
 	}
 	return r.pod(i) + " is not wanted, and leaves the etcd cluster once the others serve"
+}
+
+// armed is of an alarm that only a former member could have lifted.
+func (r *reading) armed(alarm etcd.Alarm) string {
+	return fmt.Sprintf("the alarm %s of the member %s, which has left the etcd cluster, is to be disarmed", alarm.Type, alarm.Member)
 }
 
 // onlyOne is of the last voter, which is never made anew.
@@ -212,15 +221,17 @@ func (r *reading) stranded(i int, m memory, now time.Time) string {
 
 // rolling is empty where nobody answers, since what the quorum misses is to be told there.
 func (r *reading) rolling(i int) string {
+	unmeasured := r.which(func(j int) bool { return r.serves(j) && !r.measured(j) && j != i })
 	switch {
 	case r.quorum == nil:
 		return ""
 	case r.full() && !r.grows(i):
 		return r.pod(i) + " is of an older template, and is not evicted while the etcd database has no space left"
-	case len(r.which(r.votes)) > 1:
-		return r.pod(i) + " is of an older template, and is evicted once the others have served and been connected for 45s"
+	case len(unmeasured) > 0:
+		j := unmeasured[0]
+		return fmt.Sprintf("%s is of an older template, and is not evicted while the metrics of %s cannot be read: %s", r.pod(i), r.pod(j), why(r.members[j].answer.Unmeasured))
 	}
-	return r.pod(i) + " is of an older template, and its eviction is refused"
+	return r.pod(i) + " is of an older template, and is evicted once the others have served and been connected for 45s"
 }
 
 // refused is empty before the eviction has been refused for a while.

@@ -47,7 +47,8 @@ const (
 // Reconciler reads from the cache of its Client, so that a tenant at rest costs the API server nothing.
 type Reconciler struct {
 	client.Client
-	// Reader is live, and is asked right before what cannot be taken back, and for the Nodes and the volumes of members that do not serve.
+	// Reader is live, and is asked right before what cannot be taken back, such as the removal of a voter.
+	// It gives the Nodes and the volumes that members may have lost, too.
 	Reader client.Reader
 	Record *consistency.Record
 	Etcd   *etcd.Client
@@ -223,6 +224,9 @@ func (r *Reconciler) ask(ctx context.Context, read *reading) error {
 		}
 	}
 	read.look()
+	if read.stray() != "" {
+		return nil
+	}
 	learners := read.which(read.learns)
 	// A learner that got the whole database of an idle cluster does not say that it runs until another entry comes into the log.
 	// The last voter but one learns of a removal by the entry after it, too

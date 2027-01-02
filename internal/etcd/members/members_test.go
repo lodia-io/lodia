@@ -84,6 +84,7 @@ type tenant struct {
 	says    func(line string)
 	ends    bool
 	shutOut bool
+	shut    string
 	reads   func(runtime.Object) error
 	fails   func(error) bool
 	born    string
@@ -177,8 +178,11 @@ func (n *tenant) restart() {
 	n.members = &members.Reconciler{
 		Client: n.sent.Writes(cached()), Reader: n.live(), Clock: n.clock,
 		Etcd: &etcd.Client{Secrets: env.Client, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if n.shutOut {
+			switch {
+			case n.shutOut:
 				return nil, errors.New("the operator is shut out")
+			case address == n.shut:
+				return nil, errors.New("no route to host")
 			}
 			return n.kubelet.Dial(ctx, network, address)
 		}},
@@ -318,6 +322,9 @@ func (n *tenant) holds() {
 	if formed != "" && born == "" {
 		n.t.Fatalf("the cluster %s is on record and no first one", formed)
 	}
+	if formed != "" && n.formed == "" && !n.marked(0) {
+		n.t.Fatalf("the cluster %s is on record before the claim of its first voter says that it has held data", formed)
+	}
 	if n.born != "" && born != n.born || n.formed != "" && formed != n.formed {
 		n.t.Fatalf("the record of %s, first %s, became %s, first %s", n.formed, n.born, formed, born)
 	}
@@ -383,11 +390,23 @@ func (n *tenant) bears() {
 
 func (n *tenant) replace() {
 	n.t.Helper()
-	pod := n.pod()
-	if err := env.Client.Delete(n.t.Context(), pod); err != nil {
+	n.drains(0)
+	n.untilGone()
+}
+
+func (n *tenant) drains(i int) {
+	n.t.Helper()
+	if err := env.Client.Delete(n.t.Context(), n.podOf(i)); err != nil {
 		n.t.Fatal(err)
 	}
-	n.run()
+}
+
+func (n *tenant) untilGone() {
+	n.t.Helper()
+	ends := func(i int) bool { return n.podOf(i).DeletionTimestamp != nil }
+	for ends(0) || ends(1) || ends(2) {
+		n.run()
+	}
 }
 
 func (n *tenant) wipe() {
@@ -613,15 +632,23 @@ func TestABirthEndsTheSameWhenEachPatchFirstMeetsAConflict(t *testing.T) {
 	}
 }
 
-type refusals struct {
+type overtaken struct {
 	client.Client
-	count int
+	by               func() error
+	changed, refused int
 }
 
-func (r *refusals) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	err := r.Client.Patch(ctx, obj, patch, opts...)
+func (o *overtaken) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	now := obj.DeepCopyObject().(client.Object)
+	if err := errors.Join(o.by(), o.Get(ctx, client.ObjectKeyFromObject(obj), now)); err != nil {
+		return err
+	}
+	if now.GetResourceVersion() != obj.GetResourceVersion() {
+		o.changed++
+	}
+	err := o.Client.Patch(ctx, obj, patch, opts...)
 	if apierrors.IsConflict(err) {
-		r.count++
+		o.refused++
 	}
 	return err
 }
@@ -630,17 +657,14 @@ func TestOfTwoControllersOneMakesEachChangeAndTheOtherIsRefused(t *testing.T) {
 	t.Parallel()
 	n := newTenant(t)
 	second := &members.Reconciler{Client: env.Client, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
-	first := &refusals{Client: n.members.Client}
-	n.members.Client = first
-	sent := 0
-	n.sent.Answer = func(string) error {
-		sent++
+	first := &overtaken{Client: n.members.Client, by: func() error {
 		_, err := second.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
 		return err
-	}
+	}}
+	n.members.Client = first
 	n.bears()
-	if sent < 6 || first.count != sent {
-		t.Errorf("of %d changes that the other had made before, %d were refused", sent, first.count)
+	if first.changed < 5 || first.refused != first.changed {
+		t.Errorf("of %d changes to an object that the other had changed before, %d were refused", first.changed, first.refused)
 	}
 	if started := n.records().Says.Started; started == nil || started.Cluster != n.records().Formed.Cluster {
 		t.Errorf("the start ended as %+v, and %s is on record", started, n.records().Formed.Cluster)
@@ -981,6 +1005,15 @@ func TestAPodStaysWhereOnlyTheCacheShowsTheGroundToReplaceIt(t *testing.T) {
 			claim.UID = "gone"
 			return claim
 		},
+		"the claim is marked for deletion while nobody answers": func(n *tenant) client.Object {
+			claim := n.claim()
+			n.buildsANewerTemplate()
+			n.shutOut = true
+			n.passes(1)
+			n.after(time.Minute)
+			n.marksTheClaim()
+			return claim
+		},
 		"the pod is of the newest template": func(n *tenant) client.Object {
 			set, first := n.set(), n.pod().UID
 			n.buildsANewerTemplate()
@@ -1270,11 +1303,15 @@ func (n *tenant) anotherSendsTheRecord() (lands func()) {
 	})
 	l := &late{Client: env.Client, reached: make(chan struct{}), lands: make(chan struct{})}
 	another := &members.Reconciler{Client: l, Reader: env.Client, Clock: n.clock, Etcd: n.members.Etcd}
-	ended := make(chan error, 1)
-	go func() {
+	passes := func() error {
 		_, err := another.Reconcile(n.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.in.ControlPlane)})
-		ended <- err
-	}()
+		return err
+	}
+	if err := passes(); err != nil || !n.marked(0) {
+		n.t.Fatalf("the pass before the record ends with %v, and the claim is marked: %t", err, n.marked(0))
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- passes() }()
 	select {
 	case <-l.reached:
 	case err := <-ended:

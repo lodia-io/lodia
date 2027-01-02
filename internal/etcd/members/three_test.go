@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -434,6 +435,15 @@ func TestAGrowthAfterAShrinkWaitsUntilTheClaimsOfTheFormerMembersAreGone(t *test
 	if waits := n.waits(); waits != "Pod dev-etcd-1 joins the etcd cluster once PersistentVolumeClaim data-dev-etcd-1 of a former member is gone" {
 		t.Errorf("it waits for %q", waits)
 	}
+	n.reads = func(obj runtime.Object) error {
+		if _, claim := obj.(*corev1.PersistentVolumeClaim); claim {
+			return apierrors.NewServiceUnavailable("the API server is overloaded")
+		}
+		return nil
+	}
+	n.fails = apierrors.IsServiceUnavailable
+	stays(1)
+	n.reads, n.fails = nil, nil
 	n.restart()
 	letsIt[0]()
 	n.until("the second has a pod", func() bool { return *n.set().Spec.Replicas == 2 })
@@ -457,11 +467,9 @@ func (n *tenant) losesTheStatefulSet() {
 	n.born, n.formed = "", ""
 	n.build()
 	for i := range etcd.MostMembers {
-		if err := env.Client.Delete(n.t.Context(), n.podOf(i)); err != nil {
-			n.t.Fatal(err)
-		}
+		n.drains(i)
 	}
-	n.run()
+	n.untilGone()
 }
 
 func TestAStatefulSetMadeAnewOverThreeVotersBringsThemBackAfterAMinute(t *testing.T) {
@@ -515,18 +523,27 @@ func TestRemovedMembersElectNobodyOnTheirOldDataAndEndOnceTheOneThatStaysRuns(t 
 	w := n.writes()
 	testenv.Eventually(t, func() error { return w.lostBy(0) })
 	w.ends()
-	n.removes(2)
-	n.kubelet.Crash(n.podOf(1).UID)
-	volume, beforeItsRemoval := n.kubelet.Volume(n.claimOf(1)), t.TempDir()
-	if err := os.CopyFS(beforeItsRemoval, os.DirFS(volume)); err != nil {
-		t.Fatal(err)
+	n.leads(0)
+	copies := func(to, from string) {
+		t.Helper()
+		if err := errors.Join(os.RemoveAll(to), os.CopyFS(to, os.DirFS(from))); err != nil {
+			t.Fatal(err)
+		}
 	}
-	n.run()
-	n.removes(1)
+	beforeItsRemoval := map[int]string{}
+	for _, i := range []int{2, 1} {
+		n.kubelet.Crash(n.podOf(i).UID)
+		beforeItsRemoval[i] = filepath.Join(t.TempDir(), "volume")
+		copies(beforeItsRemoval[i], n.kubelet.Volume(n.claimOf(i)))
+		if i == 1 {
+			n.run()
+		}
+		n.removes(i)
+	}
 	n.in.Members = 1
 	n.losesTheStatefulSet()
-	if err := errors.Join(os.RemoveAll(volume), os.CopyFS(volume, os.DirFS(beforeItsRemoval))); err != nil {
-		t.Fatal(err)
+	for i, data := range beforeItsRemoval {
+		copies(n.kubelet.Volume(n.claimOf(i)), data)
 	}
 	n.run()
 	n.kubelet.Freeze(n.pod().UID)
@@ -659,9 +676,9 @@ func TestAVoterWhoseClaimEndsIsMadeAnewAndItsAlarmIsDisarmed(t *testing.T) {
 	}
 }
 
-func (n *tenant) writable(i int, mode os.FileMode) {
+func (n *tenant) readOnly(i int) {
 	n.t.Helper()
-	if err := os.Chmod(n.kubelet.Volume(n.claimOf(i)), mode); err != nil {
+	if err := os.Chmod(n.kubelet.Volume(n.claimOf(i)), 0o500); err != nil {
 		n.t.Fatal(err)
 	}
 }
@@ -691,14 +708,14 @@ func TestAVolumeThatCannotBeWrittenIsReplacedOnceItsClaimIsTenMinutesOld(t *test
 	t.Parallel()
 	n := newTenant(t)
 	n.run()
-	n.writable(0, 0o500)
+	n.readOnly(0)
 	n.waitsTenMinutesForItsVolume(0)
 	n.bears()
 	n.kubelet.NoImage = n.in.EtcdImage
 	n.wants(3)
 	n.passes(1)
 	n.run()
-	n.writable(1, 0o500)
+	n.readOnly(1)
 	n.kubelet.NoImage = ""
 	n.waitsTenMinutesForItsVolume(1)
 	n.until("the member joins", func() bool { return n.wordOf(1) != nil })
@@ -711,7 +728,7 @@ func TestAVolumeThatHasHeldDataIsLeftToAPersonWhileNobodyAnswers(t *testing.T) {
 	claim := n.claim().UID
 	n.kubelet.Crash(n.pod().UID)
 	n.wipe()
-	n.writable(0, 0o500)
+	n.readOnly(0)
 	n.until("a person is awaited", func() bool {
 		return strings.Contains(n.waits(), "has held data, and shows nothing now and cannot be written: a person has to look at it")
 	})
@@ -1119,6 +1136,7 @@ func TestThreePodsOfAnOlderTemplateAreEvictedOneByOneTheLeadersLast(t *testing.T
 		}
 	}
 	for _, want := range []string{"2", "0", "1"} {
+		n.untilGone()
 		n.until("the three serve", func() bool {
 			return n.vote(3) && !slices.ContainsFunc(n.records().Says.Members, func(m etcd.MemberSays) bool { return !m.Serves })
 		})

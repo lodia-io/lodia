@@ -50,7 +50,11 @@ import (
 	"go.lodia.io/lodia/internal/testetcd"
 )
 
-const terminationLog = "termination-log"
+const (
+	terminationLog = "termination-log"
+	// servesOn is the helper's 13.5 s for an operator that passes once a second while a pod ends.
+	servesOn = 13
+)
 
 // Build builds lodia-etcd into dir, with its termination message in the directory that it runs in.
 func Build(dir string) error {
@@ -112,6 +116,8 @@ type StandIn struct {
 	Loses func(word string) bool
 	// NoImage is the image of an etcd container that never starts.
 	NoImage string
+	// ServesOn is how many passes the processes of a pod that ends go on for, unless they end before.
+	ServesOn int
 
 	t         testing.TB
 	c         client.Client
@@ -150,6 +156,8 @@ type pod struct {
 	runs     *process
 	starts   int32
 	last     *corev1.ContainerStateTerminated
+	// ending counts the passes since the helper was told to end.
+	ending int
 }
 
 type process struct {
@@ -162,7 +170,7 @@ type process struct {
 func New(t testing.TB, c client.Client, namespace, helper string) *StandIn {
 	t.Helper()
 	s := &StandIn{
-		t: t, c: c, namespace: namespace, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(),
+		ServesOn: servesOn, t: t, c: c, namespace: namespace, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(),
 		pods: map[types.UID]*pod{}, ports: map[string]map[string]string{}, cut: map[[2]string]bool{}, tunnels: map[net.Conn][2]*pod{}, off: map[string]bool{},
 	}
 	for range etcd.MostMembers {
@@ -523,7 +531,11 @@ func (s *StandIn) run(ctx context.Context, stands *corev1.Pod) error {
 		s.pods[stands.UID] = p
 	}
 	container := etcdOf(stands)
-	if !stands.DeletionTimestamp.IsZero() {
+	switch {
+	case stands.DeletionTimestamp.IsZero():
+	case p.goesOn(s.ServesOn):
+		return s.tell(ctx, stands, p, container, false)
+	default:
 		p.kill()
 		delete(s.pods, stands.UID)
 		return client.IgnoreNotFound(s.c.Delete(ctx, stands, client.GracePeriodSeconds(0), client.Preconditions{UID: &stands.UID}))
@@ -695,6 +707,23 @@ func (p *pod) here(arg string) string {
 		}
 	}
 	return arg
+}
+
+// goesOn tells the helper once that its pod ends, and says whether it runs on in this pass.
+func (p *pod) goesOn(passes int) bool {
+	if p.runs == nil {
+		return false
+	}
+	if p.ending == 0 {
+		_ = p.runs.cmd.Process.Signal(syscall.SIGTERM)
+	}
+	p.ending++
+	select {
+	case <-p.runs.done:
+		return false
+	default:
+		return p.ending <= passes
+	}
 }
 
 func (p *pod) kill() {

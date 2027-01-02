@@ -78,6 +78,18 @@ func TestAClaimMadeAnewUnderTheOldNameIsNeitherMarkedNorDeleted(t *testing.T) {
 	if claim := n.claimOf(1); claim.UID != anew || !claim.DeletionTimestamp.IsZero() {
 		t.Errorf("the claim %s, made anew as %s, ends at %v", claim.UID, anew, claim.DeletionTimestamp)
 	}
+	changed := false
+	n.sent.Answer = func(request string) error {
+		if !changed && request == "delete PersistentVolumeClaim data-dev-etcd-1" {
+			n.holdsTheClaim(1)
+			changed = true
+		}
+		return nil
+	}
+	n.until("the claim changes", func() bool { return changed })
+	if claim := n.claimOf(1); !claim.DeletionTimestamp.IsZero() {
+		t.Errorf("the claim %s changed since it was judged, and ends at %v", claim.UID, claim.DeletionTimestamp)
+	}
 }
 
 func (n *tenant) budget(change func(*policyv1.PodDisruptionBudget)) {
@@ -99,29 +111,43 @@ func allows(disruptions int32) func(*policyv1.PodDisruptionBudget) {
 
 func TestAPodMadeAnewUnderTheOldNameIsNotDeleted(t *testing.T) {
 	t.Parallel()
-	n := newTenant(t)
-	n.bears()
-	before := n.pod()
-	n.shutOut = true
-	n.buildsANewerTemplate()
-	var anew types.UID
-	n.sent.Answer = func(request string) error {
-		if anew == "" && request == "delete Pod dev-etcd-0" {
-			if err := env.Client.Delete(t.Context(), before); err != nil {
-				return err
+	for name, replaced := range map[string]func(*tenant){
+		"a pod of an older template": func(n *tenant) {
+			n.bears()
+			n.shutOut = true
+			n.buildsANewerTemplate()
+			n.passes(1)
+			n.after(time.Minute)
+		},
+		"a pod on a claim that ends": func(n *tenant) {
+			n.run()
+			n.readOnly(0)
+			n.clock.SetTime(n.claim().CreationTimestamp.Add(10 * time.Minute))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := newTenant(t)
+			replaced(n)
+			before := n.pod()
+			var anew types.UID
+			n.sent.Answer = func(request string) error {
+				if anew == "" && request == "delete Pod dev-etcd-0" {
+					if err := env.Client.Delete(t.Context(), before); err != nil {
+						return err
+					}
+					for anew == "" || anew == before.UID {
+						n.run()
+						anew = n.pod().UID
+					}
+				}
+				return nil
 			}
-			for anew == "" || anew == before.UID {
-				n.run()
-				anew = n.pod().UID
+			n.until("the pod is made anew", func() bool { return anew != "" })
+			if pod := n.pod(); pod.UID != anew || !pod.DeletionTimestamp.IsZero() {
+				t.Errorf("the pod %s, made anew as %s, ends at %v", pod.UID, anew, pod.DeletionTimestamp)
 			}
-		}
-		return nil
-	}
-	n.passes(1)
-	n.after(time.Minute)
-	n.until("the pod is made anew", func() bool { return anew != "" })
-	if pod := n.pod(); pod.UID != anew || !pod.DeletionTimestamp.IsZero() {
-		t.Errorf("the pod %s, made anew as %s, ends at %v", pod.UID, anew, pod.DeletionTimestamp)
+		})
 	}
 }
 
@@ -146,11 +172,23 @@ func TestAnEvictionGoesByTheBudgetAndByThePodsUID(t *testing.T) {
 	const evicts = "create eviction of Pod dev-etcd-0"
 	n.budget(allows(0))
 	first := n.pod().UID
+	n.sent.Answer = func(request string) error {
+		if request == evicts {
+			return apierrors.NewInternalError(errors.New("the webhook is away"))
+		}
+		return nil
+	}
+	n.fails = func(err error) bool { return strings.Contains(err.Error(), "the webhook is away") }
 	n.buildsANewerTemplate()
+	n.passes(3)
+	if waits := n.waits(); waits != "Pod dev-etcd-0 is of an older template, and is to be evicted" {
+		t.Errorf("beside an error it waits for %q", waits)
+	}
+	n.sent.Answer, n.fails = nil, nil
 	if sent := n.passes(3); !slices.Contains(sent, evicts) || n.pod().UID != first || !n.pod().DeletionTimestamp.IsZero() {
 		t.Errorf("against the budget it sends %q, and the pod %s, was %s, ends at %v", sent, n.pod().UID, first, n.pod().DeletionTimestamp)
 	}
-	if waits := n.waits(); waits != "Pod dev-etcd-0 is of an older template, and its eviction is refused" {
+	if waits := n.waits(); waits != "Pod dev-etcd-0 is of an older template, and is to be evicted" {
 		t.Errorf("it waits for %q", waits)
 	}
 

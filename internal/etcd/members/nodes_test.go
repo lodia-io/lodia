@@ -190,12 +190,14 @@ func TestAMemberWithoutItsNodeOrItsVolumeVotesAgainOnANewOne(t *testing.T) {
 	pod, claim := n.podOf(2), n.claimOf(2)
 	n.kubelet.RemoveNode(pod.Spec.NodeName)
 	n.kubelet.AddNode()
-	n.clock.SetTime(time.Now())
 	n.stays(3)
-	if next := n.podOf(2); next.UID == pod.UID || next.Spec.NodeName != "" {
+	next := n.podOf(2)
+	if next.UID == pod.UID || next.Spec.NodeName != "" {
 		t.Fatalf("the next pod %s has the Node %q", next.UID, next.Spec.NodeName)
 	}
-	n.after(time.Minute + time.Second)
+	n.clock.SetTime(next.CreationTimestamp.Add(time.Minute - 1))
+	n.stays(2)
+	n.after(1)
 	n.until("the third votes again", func() bool { return n.vote(3) })
 	if n.claimOf(2).UID == claim.UID {
 		t.Error("it votes on the claim whose volume lies on the Node that is gone")
