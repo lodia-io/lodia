@@ -452,11 +452,11 @@ func TestAPodWhoseCertificatesEndGoesWhileAnotherMemberIsAway(t *testing.T) {
 	n.until("the third is away", func() bool { return n.podOf(2).UID != away })
 	serves := n.podOf(1).UID
 	n.clock.SetTime(time.Now())
-	n.after(40 * time.Minute)
+	n.after(50 * time.Minute)
 	n.stays(3)
-	n.after(10*time.Minute + time.Second)
+	n.after(5 * time.Minute)
 	if sent := n.passes(1); !slices.Equal(sent, []string{"patch StatefulSet dev-etcd"}) {
-		t.Errorf("ten minutes before the end of its certificates it sends %q", sent)
+		t.Errorf("five minutes before the end of its certificates it sends %q", sent)
 	}
 	if ends := n.records().Formed.Ends; ends == nil || *ends != (etcd.Ending{Name: "dev-etcd-1", Pod: serves}) {
 		t.Errorf("the record names %+v to end, want the pod %s", ends, serves)

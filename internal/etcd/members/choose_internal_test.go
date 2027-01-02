@@ -273,6 +273,7 @@ func TestEachRowMakesItsChangeAndThenTheNext(t *testing.T) {
 
 		{"an older follower has served nobody for ten seconds", three(older(1), silent(1)), since(10 * time.Second), records(3, toEnd(1)), step{do: replacePod, of: 1}},
 		{"the certificates of an older leader end in ten minutes", three(older(0), expires(0, 10*time.Minute)), memory{}, records(3, toEnd(0)), replace},
+		{"the certificates of an older leader end in five minutes beside one that does not serve", three(older(0), expires(0, 5*time.Minute), silent(2)), memory{}, records(3, toEnd(0)), replace},
 		{"the certificates of an only voter of an older template have ended", one(formed, answers(other), older(0), expires(0, -time.Hour)), memory{}, step{do: writeRecords, replicas: 1, records: one(formed, toEnd(0)).records}, replace},
 		{"the pod that is to end is ending", three(older(1), silent(1), toEnd(1), ends(1)), since(time.Minute), records(3), none},
 		{"the pod that is to end is another by now", three(toEnd(1), nextPod(1)), since(time.Minute), records(3), none},
@@ -588,6 +589,7 @@ func TestNothingIsChangedWithoutItsGrounds(t *testing.T) {
 		{"an older voter serves nobody, and another pod ends", three(older(1), silent(1), ends(2)), time.Hour},
 		{"a voter of the newest template serves nobody", three(silent(1)), time.Hour},
 		{"the certificates of an older voter end in more than ten minutes", three(older(1), expires(1, 10*time.Minute+1), silent(2)), time.Hour},
+		{"the certificates of an older voter end in more than five minutes beside one that does not serve", three(older(1), expires(1, 5*time.Minute+1), silent(2)), time.Hour},
 		{"the certificates of an older learner end", three(learning(2, 0), marked(2), older(2), expires(2, 0)), time.Minute},
 		{"the certificates of an older voter end, and another pod ends", three(older(1), expires(1, 0), ends(2)), time.Hour},
 		{"the database is full, and an older voter serves", three(older(1), spaceExceeded), time.Hour},

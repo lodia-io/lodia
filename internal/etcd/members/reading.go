@@ -43,7 +43,7 @@ const (
 	unwritten = 10 * time.Minute
 	// One answer can be late, and an election takes the readiness from every pod for a second.
 	unserving = 10 * time.Second
-	// expiring is how long before its certificates end a pod goes, whoever serves.
+	// expiring is how long before its certificates end a pod goes, in the last half of it whoever serves.
 	expiring = 10 * time.Minute
 	// unreachable is how long a Node is not Ready before its member is made anew, as long as Kubernetes leaves a pod there.
 	unreachable = 5 * time.Minute
@@ -593,6 +593,7 @@ func (r *reading) ends(m memory, now time.Time) int {
 
 // unbudgeted is a voter's pod of an older template that goes without the budget, since the newer one may be what mends it.
 // The voter serves nobody beside others that do, or its certificates are about to end.
+// The certificates of all end together, so while there is time the next pod waits for the one before.
 // Where nobody answers, a pod that is mute waits for no other.
 func (r *reading) unbudgeted(i int, m memory, now time.Time) bool {
 	voters := r.which(r.counts)
@@ -604,9 +605,11 @@ func (r *reading) unbudgeted(i int, m memory, now time.Time) bool {
 	case r.ending() || r.quorum == nil && !lasts(m.unanswered, silence, now):
 		return false
 	}
-	others := r.which(func(j int) bool { return r.up(j) && j != i })
-	return r.idle(i) && lasts(m.members[i].idle, unserving, now) && 2*len(others) > len(voters) ||
-		!r.members[i].expires.IsZero() && r.members[i].expires.Sub(now) <= expiring
+	suffice := 2*len(r.which(func(j int) bool { return r.up(j) && j != i })) > len(voters)
+	expires := func(within time.Duration) bool {
+		return !r.members[i].expires.IsZero() && r.members[i].expires.Sub(now) <= within
+	}
+	return suffice && (r.idle(i) && lasts(m.members[i].idle, unserving, now) || expires(expiring)) || expires(expiring/2)
 }
 
 // least is how many pods the StatefulSet has at least, beside a record that follows the list and so names no other member.
