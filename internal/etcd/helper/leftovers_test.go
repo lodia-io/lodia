@@ -305,8 +305,8 @@ func TestASwapWhoseSecondRenameFailedGoesThroughWithoutItsWord(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(tried, 0o700) })
 	m.say(written(etcdpage.Word{ID: wordB, From: etcdpage.FromSnapshot, Source: "a/key", GiveUp: new(m.cluster(wordA)), Go: true}))
 	h := m.helper()
-	if l, page := h.look(soon(t)), h.current(); l != nil || page.State != etcdpage.StateFailed || page.Waits != writable {
-		t.Errorf("etcd is to start with %+v, and the page says %+v, want what could not be done", l, page)
+	if l, page := h.look(soon(t)), h.current(); l != nil || page.State != etcdpage.StateFailed || page.Waits != writable || page.Cluster != nil {
+		t.Errorf("etcd is to start with %+v, and the page says %+v, want what could not be done, and no data in its place", l, page)
 	}
 	m.isGone(etcd)
 	m.say("")

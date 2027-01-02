@@ -228,7 +228,7 @@ func (h *Helper) begin(v volume, page etcdpage.Page, tried *facts) *launch {
 		if err == nil {
 			return l
 		}
-		page.State, page.Failed, page.Waits = etcdpage.StateFailed, err.Error(), writable
+		page.State, page.Failed, page.Waits, page.Cluster = etcdpage.StateFailed, err.Error(), writable, h.cluster()
 	}
 	h.say(page)
 	return nil
@@ -324,9 +324,8 @@ func (h *Helper) listed(list *clientv3.MemberListResponse, v volume, page etcdpa
 		if v.data != nil && !neverRan {
 			if err := h.setAside(); err != nil {
 				h.said = etcdpage.Page{State: etcdpage.StateFailed, Failed: err.Error(), Waits: writable}
-			} else {
-				page.Cluster = nil
 			}
+			page.Cluster = h.cluster()
 		}
 		page.State, page.Failed, page.Waits = h.said.State, h.said.Failed, h.said.Waits
 	}
@@ -385,6 +384,15 @@ type volume struct {
 func (h *Helper) member() string { return filepath.Join(h.data, "member") }
 
 func (h *Helper) claim() string { return filepath.Dir(h.data) }
+
+// cluster is the one whose data lies here after a change of the volume, also one that broke off.
+func (h *Helper) cluster() *etcdpage.ID {
+	data, _ := ownerOf(filepath.Join(h.member(), "wal"))
+	if data == nil {
+		return nil
+	}
+	return &data.cluster
+}
 
 // volume returns a page with a state where nobody starts whatever the word says.
 func (h *Helper) volume() (v volume, page etcdpage.Page) {
