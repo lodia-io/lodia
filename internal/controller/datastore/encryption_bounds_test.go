@@ -10,12 +10,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr/funcr"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,21 +50,18 @@ func (w watchedKV) Get(ctx context.Context, key string, opts ...clientv3.OpOptio
 	return response, err
 }
 
-type askedMaintenance struct {
-	clientv3.Maintenance
-	asks func() error
-}
-
-func (a askedMaintenance) Status(ctx context.Context, endpoint string) (*clientv3.StatusResponse, error) {
-	if err := a.asks(); err != nil {
-		return nil, err
-	}
-	return a.Maintenance.Status(ctx, endpoint)
-}
-
-func (e *encryptedTenant) committed(t *testing.T) *clientv3.StatusResponse {
+func (e *encryptedTenant) compacts(t *testing.T) *clientv3.StatusResponse {
 	t.Helper()
-	if _, err := e.etcd.Compact(t.Context(), 1, clientv3.WithCompactPhysical()); err != nil {
+	newest, err := e.etcd.Get(t.Context(), "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e.compactsTo(t, newest.Header.GetRevision())
+}
+
+func (e *encryptedTenant) compactsTo(t *testing.T, revision int64) *clientv3.StatusResponse {
+	t.Helper()
+	if _, err := e.etcd.Compact(t.Context(), revision, clientv3.WithCompactPhysical()); err != nil && !errors.Is(err, rpctypes.ErrCompacted) {
 		t.Fatal(err)
 	}
 	status, err := e.etcd.Status(t.Context(), e.endpoint)
@@ -411,134 +408,81 @@ func TestACauseThatComesBackAfterAGoodPassIsLoggedAgain(t *testing.T) {
 	}
 }
 
-func TestAPassKeepsEtcdsFileBelowTheQuota(t *testing.T) {
+func TestACompactionAfterAPassAddsLittleToEtcdsFile(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20
-	for name, row := range map[string]struct {
-		secrets int
-		beside  func(*encryptedTenant, *http.Request) error
-	}{
-		"another-writer": {120, func(e *encryptedTenant, r *http.Request) error {
-			if !strings.HasSuffix(r.URL.Path, "/00000") {
-				return nil
-			}
-			for i := range 95 {
-				if _, err := e.etcd.Put(r.Context(), fmt.Sprintf("/registry/configmaps/web/%d", i), strings.Repeat("v", 100<<10)); err != nil {
-					return err
-				}
-			}
-			return nil
-		}},
-		"no-answers": {250, func(e *encryptedTenant, r *http.Request) error {
-			if _, err := e.etcd.Put(r.Context(), secretsInEtcd+"web"+r.URL.Path[strings.LastIndex(r.URL.Path, "/"):], e.value("key-2")); err != nil {
-				return err
-			}
-			panic(http.ErrAbortHandler)
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			e := encrypted(t, name, testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
-			e.size = 32 << 10
-			for some := range slices.Chunk(numbered("web", row.secrets), 25) {
-				e.put(t, "key-1", some...)
-			}
-			version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-			e.meets = func(r *http.Request) bool {
-				if r.Method == http.MethodPatch {
-					if err := row.beside(e, r); err != nil {
-						t.Error(err)
-					}
-				}
-				return false
-			}
-			status, _ := e.pass(t)
-			after, on := e.committed(t), e.on(t)
-			if after.DbSize >= quota || on["key-2"] == 0 || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) {
-				t.Errorf("a pass leaves a file of %d bytes of %d, the values on %v and the status %+v, want a file below the quota, some on key-2, and the wait for room", after.DbSize, quota, on, status)
-			}
-		})
+	e := encrypted(t, "compacted", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
+	e.size = 30 << 10
+	for i := range 160 {
+		e.put(t, "key-1", fmt.Sprintf("app/%05d", i), fmt.Sprintf("web/%05d", i))
 	}
-}
-
-func TestSecretsGoIntoTheFreePagesOfALongFileAndALargeOneWaits(t *testing.T) {
-	t.Parallel()
-	const quota = 16 << 20
-	members := testetcd.StartCluster(t, 3, func(_ int, cfg *testetcd.Config) { cfg.QuotaBackendBytes = quota }).Members
-	e := encryptedIn(t, "long", members[0].ClientURL, quota, encryptionFile(t, "key-1"))
-	put := func(key string, size int) {
-		t.Helper()
-		if _, err := e.etcd.Put(t.Context(), key, strings.Repeat("v", size)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := range 200 {
-		put(fmt.Sprintf("/bulk/%d", i), 60<<10)
-	}
-	deleted, err := e.etcd.Delete(t.Context(), "/bulk/", clientv3.WithPrefix())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.etcd.Compact(t.Context(), deleted.Header.GetRevision()); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range members {
-		for used := int64(quota); used > quota/10; time.Sleep(20 * time.Millisecond) {
-			put("/commits", 1)
-			status, err := e.etcd.Status(t.Context(), m.ClientURL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			used = status.DbSizeInUse
-		}
-	}
-	for _, m := range members[:2] {
-		if _, err := e.etcd.Defragment(t.Context(), m.ClientURL); err != nil {
-			t.Fatal(err)
-		}
-	}
-	e.size = 900 << 10
-	e.put(t, "key-1", "db/large")
-	e.size = 4 << 10
-	small := numbered("app", 300)
-	e.put(t, "key-1", append(small, "web/behind")...)
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
 	status, _ := e.pass(t)
-	if on := e.on(t); on["key-2"] != len(small) || status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) {
-		t.Errorf("with one member's file near the quota and free inside the values are on %v and the status is %+v, want the %d small ones before the large one on key-2, and the wait for room", on, status, len(small))
+	if want := (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}); status != want {
+		t.Fatalf("a pass reports %+v, want %+v", status, want)
 	}
-	if _, err := e.etcd.Defragment(t.Context(), members[2].ClientURL); err != nil {
-		t.Fatal(err)
-	}
-	if status := e.passes(t, 2*time.Minute); status != e.at(version) {
-		t.Errorf("once that file is short the status is %+v, want %s rewritten", status, version)
+	before, after := e.compactsTo(t, 1), e.compacts(t)
+	if after.DbSize > before.DbSize+quota/20 {
+		t.Errorf("as etcd compacts what a pass left behind its file grows from %d to %d bytes, want at most a twentieth of the quota more", before.DbSize, after.DbSize)
 	}
 }
 
-func TestAQuestionToEtcdThatFailsEndsAPassAndTheNextWritesTheRest(t *testing.T) {
+func TestSecretsOfEverySizeAreWrittenAgainAsEtcdCompacts(t *testing.T) {
 	t.Parallel()
 	const quota = 16 << 20
-	e := encrypted(t, "cut", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
-	e.size = 4 << 10
-	names := numbered("web", 300)
+	e := encrypted(t, "sizes", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
+	sizes := map[string]int{}
+	for i := range 3 {
+		for _, of := range []struct {
+			namespace   string
+			size, count int
+		}{{"app", 100, 50}, {"web", 1 << 20, 1}, {"db", 4 << 10, 50}, {"helm", 256 << 10, 4}} {
+			e.size = of.size
+			for _, name := range numbered(fmt.Sprintf("%s-%d", of.namespace, i), of.count) {
+				e.put(t, "key-1", name)
+				sizes[name] = of.size
+			}
+		}
+	}
+	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
+	e.meets = func(r *http.Request) bool {
+		e.size = sizes[strings.NewReplacer("/api/v1/namespaces/", "", "/secrets/", "/").Replace(r.URL.Path)]
+		return false
+	}
+	status, next := e.pass(t)
+	for range 10 {
+		if status == e.at(version) {
+			break
+		}
+		e.compacts(t)
+		e.clock.Step(next)
+		status, next = e.pass(t)
+	}
+	if size := e.compacts(t).DbSize; status != e.at(version) || e.on(t)["key-2"] != len(sizes) || size >= quota {
+		t.Errorf("after ten more passes with a compaction before each the status is %+v, the values are on %v and etcd's file has %d bytes of %d, want all on key-2 and a file below the quota", status, e.on(t), size, quota)
+	}
+}
+
+func TestARotationInAnEtcdThatFillsUpGoesOnOnceItIsFreed(t *testing.T) {
+	t.Parallel()
+	e := encrypted(t, "filled", testetcd.Config{QuotaBackendBytes: spaceQuota}, encryptionFile(t, "key-1"))
+	names := numbered("web", 20)
 	e.put(t, "key-1", names...)
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	asked := 0
-	e.dials(func(c *clientv3.Client) {
-		c.Maintenance = askedMaintenance{c.Maintenance, func() error {
-			if asked++; asked == 2 {
-				return errors.New("etcd does not answer")
+	e.meets = func(r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/00010") {
+			for err := error(nil); err == nil; {
+				_, err = e.etcd.Put(r.Context(), "/registry/events/default/a", strings.Repeat("v", 1<<20))
 			}
-			return nil
-		}}
-	})
-	status, after := e.pass(t)
-	first := len(e.sent())
-	if status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version}) || first == 0 || after > time.Minute {
-		t.Errorf("a pass whose second question fails has sent %d writes, reports %+v and comes back in %s, want some, nothing to wait for, and within a minute", first, status, after)
+		}
+		return false
 	}
-	status, _ = e.pass(t)
-	if second := len(e.sent()); status != e.at(version) || first+second != len(names) {
-		t.Errorf("the next pass sends %d writes after %d and reports %+v, want each of %d Secrets written once", second, first, status, len(names))
+	if status, _ := e.pass(t); !strings.HasPrefix(status.WaitsFor, "Secret web/00010, which is refused by the tenant's API server") || e.on(t)["key-2"] != 10 {
+		t.Fatalf("a pass in which etcd fills up reports %+v and leaves the values on %v, want the first ten on key-2 and the next one named", status, e.on(t))
+	}
+	e.meets = nil
+	fullAt(t, e.endpoint, "filled-etcd").freed(t, "after a rotation filled it")
+	if status := e.passes(t, 2*time.Minute); status != e.at(version) || e.on(t)["key-2"] != len(names) {
+		t.Errorf("once etcd is freed the status is %+v and the values are on %v, want all on key-2", status, e.on(t))
 	}
 }

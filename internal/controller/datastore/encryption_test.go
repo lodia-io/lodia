@@ -100,11 +100,6 @@ type encryptedTenant struct {
 
 func encrypted(t *testing.T, name string, cfg testetcd.Config, file []byte) *encryptedTenant {
 	t.Helper()
-	return encryptedIn(t, name, testetcd.Start(t, cfg).ClientURL, cfg.QuotaBackendBytes, file)
-}
-
-func encryptedIn(t *testing.T, name, endpoint string, quota int64, file []byte) *encryptedTenant {
-	t.Helper()
 	e := &encryptedTenant{shows: map[string][]byte{}, silent: map[string]bool{}, refuses: map[string]metav1.Status{}, size: 100}
 	server := httptest.NewTLSServer(http.HandlerFunc(e.serve))
 	t.Cleanup(server.Close)
@@ -117,7 +112,7 @@ func encryptedIn(t *testing.T, name, endpoint string, quota int64, file []byte) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.begins(t, name, endpoint, quota, file, kubeconfig, server.Listener.Addr().String())
+	e.begins(t, name, testetcd.Start(t, cfg).ClientURL, cfg.QuotaBackendBytes, file, kubeconfig, server.Listener.Addr().String())
 	return e
 }
 
@@ -571,8 +566,8 @@ func TestWhatIsNotOnTheFirstKeyIsWrittenAgain(t *testing.T) {
 	}
 	status, _ := e.pass(t)
 	sent := e.sent()
-	if want := []string{"PATCH example.com/api/v1/namespaces/db/secrets/plain", "PATCH example.com/api/v1/namespaces/web/secrets/a", "PATCH example.com/api/v1/namespaces/web/secrets/gone"}; !slices.Equal(sent, want) {
-		t.Errorf("the tenant got %v, want %v", sent, want)
+	if want := []string{"PATCH example.com/api/v1/namespaces/web/secrets/a", "PATCH example.com/api/v1/namespaces/web/secrets/gone", "PATCH example.com/api/v1/namespaces/db/secrets/plain"}; !slices.Equal(sent, want) {
+		t.Errorf("the tenant got %v, want %v, the oldest value first", sent, want)
 	}
 	if on := e.on(t); status != e.at(version) || on["key-2"] != 3 || len(on) != 1 {
 		t.Errorf("the status is %+v and the values are on %v, want %s rewritten and all on key-2", status, on, version)
@@ -641,28 +636,27 @@ func TestNoMoreIsWrittenAgainThanTheQuotaAllows(t *testing.T) {
 	const quota = 16 << 20
 	e := encrypted(t, "bounded", testetcd.Config{QuotaBackendBytes: quota}, encryptionFile(t, "key-1"))
 	e.size = 4 << 10
-	asked := 0
-	e.dials(func(c *clientv3.Client) {
-		c.Maintenance = askedMaintenance{c.Maintenance, func() error { asked++; return nil }}
-	})
 	names := numbered("web", 2_000)
 	e.put(t, "key-1", names...)
 	version := e.loads(t, encryptionFile(t, "key-2", "key-1"))
-	status, _ := e.pass(t)
-	after := e.committed(t)
-	if written := e.on(t)["key-2"]; status != (lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}) || written == 0 || after.DbSizeInUse > quota/100*91 {
-		t.Fatalf("a pass wrote %d values of %d bytes again, reports %+v and leaves %d bytes of %d in use, want some, the wait, and nine tenths", written, e.size, status, after.DbSizeInUse, quota)
+	waits := lodiav1alpha1.EncryptionStatus{Complete: version, Loaded: version, WaitsFor: "room in etcd, which is at nine tenths of its quota"}
+	status, next := e.pass(t)
+	if sent := len(e.sent()); status != waits || sent == 0 {
+		t.Fatalf("a pass over more than etcd has room for sends %d writes and reports %+v, want some and %+v", sent, status, waits)
 	}
-	if asked > 40 {
-		t.Errorf("the pass asked etcd %d times for its size, want some tens at most", asked)
+	if e.pass(t); next != 10*time.Minute || len(e.sent()) != 0 {
+		t.Errorf("after that pass the next one comes in %s, and one that an event brings before sends more, want 10m0s, in which the API server has etcd compact, and nothing", next)
+	}
+	once := e.compactsTo(t, 1).DbSizeInUse
+	e.clock.Step(next)
+	status, next = e.pass(t)
+	if twice := e.compactsTo(t, 2).DbSizeInUse; status != waits || max(once, twice) > quota/10*9 {
+		t.Fatalf("one pass leaves %d bytes of %d in use, a second without a compaction before it %d, and the status is %+v, want nine tenths at most and %+v", once, quota, twice, status, waits)
 	}
 	for range 100 {
-		response, err := e.etcd.Get(t.Context(), "/")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = e.etcd.Compact(t.Context(), response.Header.GetRevision(), clientv3.WithCompactPhysical())
-		if status, _ = e.pass(t); status == e.at(version) {
+		e.compacts(t)
+		e.clock.Step(next)
+		if status, next = e.pass(t); status == e.at(version) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -791,7 +785,7 @@ func TestTheFileIsFollowedAndEachSecretWrittenAgainUnderATenantAPIServer(t *test
 	}
 	old := writes("key-2", "key-aes1", "identity")
 	env, c := starts()
-	for _, name := range []string{kept, gone} {
+	for _, name := range []string{gone, kept} {
 		secrets = append(secrets, secret(name, name))
 		create(c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
 		create(c, secrets[len(secrets)-1].DeepCopy())
