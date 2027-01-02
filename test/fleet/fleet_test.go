@@ -5,7 +5,9 @@ package fleet
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -152,8 +155,29 @@ func TestASmallFleetComesToRest(t *testing.T) {
 		}
 	}
 	f.wantNone(passes)
+	f.etcdPodsAsTheirTemplates(size)
 	f.atRest(untilAKeyIsFiveMinutesOld)
 	f.write()
+}
+
+func (f *fleet) etcdPodsAsTheirTemplates(tenants int) {
+	sets, pods := &appsv1.StatefulSetList{}, &corev1.PodList{}
+	if err := errors.Join(f.admin.List(f.t.Context(), sets), f.admin.List(f.t.Context(), pods, client.MatchingLabels{lodiav1alpha1.ComponentLabel: lodiav1alpha1.EtcdComponent})); err != nil {
+		f.t.Fatal(err)
+	}
+	if len(pods.Items) != tenants {
+		f.t.Errorf("%d pods of etcd stand, want one for each of %d tenants", len(pods.Items), tenants)
+	}
+	for _, pod := range pods.Items {
+		i := slices.IndexFunc(sets.Items, func(set appsv1.StatefulSet) bool { return metav1.IsControlledBy(&pod, &set) })
+		if i < 0 {
+			f.t.Errorf("Pod %s/%s is of no StatefulSet", pod.Namespace, pod.Name)
+			continue
+		}
+		if want := sets.Items[i].Spec.Template.Annotations; !maps.Equal(pod.Annotations, want) {
+			f.t.Errorf("at rest Pod %s/%s has the annotations %v, want its template's %v", pod.Namespace, pod.Name, pod.Annotations, want)
+		}
+	}
 }
 
 func startFleet(t *testing.T, dir string) *fleet {

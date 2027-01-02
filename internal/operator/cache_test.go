@@ -19,6 +19,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/utils/clock"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -26,6 +28,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcd"
 	"go.lodia.io/lodia/internal/etcd/etcdtest"
+	"go.lodia.io/lodia/internal/etcd/members"
 	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
@@ -185,5 +188,53 @@ func TestTheCacheHoldsTheStatefulSetOfAnEtcdWholeAndOfItsPodsWhatTheMembersContr
 	}
 	if !maps.Equal(pod.Labels, stands.Labels) || pod.Annotations[lodiav1alpha1.EtcdStartAnnotation] != word || pod.Spec.NodeName == "" || len(pod.Spec.Containers) > 0 {
 		t.Errorf("the cache holds the pod with the labels %v, the annotations %v and the spec %+v, want its labels, its word and its node alone", pod.Labels, pod.Annotations, pod.Spec)
+	}
+}
+
+type cached struct {
+	client.Client
+	from client.Reader
+}
+
+func (c cached) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.from.Get(ctx, key, obj, opts...)
+}
+
+func TestTheWordGoesOffAnEtcdPodAndEveryOtherAnnotationStays(t *testing.T) {
+	informers, admin := startCache(t)
+	cp := createControlPlane(t, admin)
+	if _, err := etcdtest.Apply(t.Context(), admin, etcd.Inputs{ControlPlane: cp, Class: &lodiav1alpha1.DatastoreClass{
+		ObjectMeta: metav1.ObjectMeta{Name: "fast"}, Spec: lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := etcdtest.Serve(t.Context(), admin, cp.Namespace, cp.Name); err != nil {
+		t.Fatal(err)
+	}
+	pod, key := &corev1.Pod{}, client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdPodName(cp.Name, 0)}
+	if err := admin.Get(t.Context(), key, pod); err != nil {
+		t.Fatal(err)
+	}
+	metav1.SetMetaDataAnnotation(&pod.ObjectMeta, "k8s.ovn.org/pod-networks", `{"default":{}}`)
+	others := maps.Clone(pod.Annotations)
+	metav1.SetMetaDataAnnotation(&pod.ObjectMeta, lodiav1alpha1.EtcdStartAnnotation, `{"id":"1","from":"empty"}`)
+	if err := admin.Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	r := &members.Reconciler{Client: cached{admin, informers}, Reader: admin, Clock: clock.RealClock{}, Etcd: &etcd.Client{Secrets: admin}}
+	testenv.Eventually(t, func() error {
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+			return err
+		}
+		if err := admin.Get(t.Context(), key, pod); err != nil {
+			return err
+		}
+		if word := pod.Annotations[lodiav1alpha1.EtcdStartAnnotation]; word != "" {
+			return fmt.Errorf("the pod still has the word %s", word)
+		}
+		return nil
+	})
+	if !maps.Equal(pod.Annotations, others) {
+		t.Errorf("once its word is off, the pod has the annotations %v, want %v", pod.Annotations, others)
 	}
 }
