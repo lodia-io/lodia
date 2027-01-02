@@ -21,6 +21,7 @@ require (
 	github.com/prometheus/common v0.74.0
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/vishvananda/netlink v1.3.1
+	go.etcd.io/bbolt v1.5.1
 	go.etcd.io/etcd/api/v3 v3.7.5
 	go.etcd.io/etcd/client/pkg/v3 v3.7.5
 	go.etcd.io/etcd/client/v3 v3.7.5

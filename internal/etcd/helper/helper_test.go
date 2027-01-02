@@ -35,11 +35,19 @@ const (
 	controlPlane = "5b0a7c1e-6a56-4c0e-9d0f-2f1f6ad0a7f4"
 	wordA        = "0b8a5f0e-6d0e-4c53-9f6e-1f2d3c4b5a69"
 	wordB        = "1c9b6a1f-7e1f-4d64-8a7f-2a3e4d5c6b7a"
-	within       = 30 * time.Second
+	within       = time.Minute
 )
+
+const spawnEnv = "LODIA_ETCD_HELPER_TEST_SPAWN"
 
 func TestMain(m *testing.M) {
 	wal.SegmentSizeBytes = 64 << 10
+	if raw := os.Getenv(spawnEnv); raw != "" && len(os.Args) == 1 {
+		os.Exit(spawned(raw))
+	}
+	if len(os.Args) == 3 && os.Args[1] == "revision" {
+		os.Exit(asked(os.Args[2]))
+	}
 	os.Exit(m.Run())
 }
 
@@ -54,7 +62,22 @@ type member struct {
 	etcd   string
 	output string
 	tls    *testetcd.TLS
+	trial  ports
+	free   func(string) (uint64, error)
 	run    *run
+}
+
+type ports struct {
+	Clients, Peers int
+}
+
+func (p ports) of(h *Helper) {
+	h.clients, h.peers = loopback(p.Clients), loopback(p.Peers)
+}
+
+var quick = times{
+	look: 50 * time.Millisecond, table: 50 * time.Millisecond, hurry: 10 * time.Millisecond, dial: figures.dial, list: figures.list,
+	ask: time.Second, cut: 10 * time.Second, mute: figures.mute, trial: figures.trial, keys: figures.keys,
 }
 
 type run struct {
@@ -65,7 +88,10 @@ type run struct {
 	code   int
 }
 
-const runs = `exec "$ETCD" "$@"`
+const (
+	runs     = `exec "$ETCD" "$@"`
+	restores = `exec "$ETCDUTL" "$@"`
+)
 
 func newMember(t *testing.T) *member {
 	t.Helper()
@@ -99,10 +125,7 @@ func (all *tenant) member(t *testing.T, ordinal int, script, binary string) *mem
 	m := &member{
 		t: t, name: "cp-etcd-" + strconv.Itoa(ordinal), claim: filepath.Join(dir, "claim"), starts: filepath.Join(dir, "starts"), output: filepath.Join(dir, "output"),
 		client: all.clients[ordinal], etcd: "http://" + net.JoinHostPort(all.host, testetcd.Port(t, all.host)), tls: all.tls,
-		times: times{
-			look: 50 * time.Millisecond, table: 50 * time.Millisecond, hurry: 10 * time.Millisecond, dial: figures.dial, list: figures.list,
-			ask: time.Second, cut: 10 * time.Second, mute: time.Hour,
-		},
+		times: quick, trial: ports{port(t), port(t)}, free: free,
 	}
 	m.cfg = Config{
 		ControlPlane: controlPlane, Pod: "pod-1", Word: filepath.Join(dir, "word"), Own: filepath.Join(dir, "own"),
@@ -121,10 +144,8 @@ func (all *tenant) member(t *testing.T, ordinal int, script, binary string) *mem
 			t.Fatal(err)
 		}
 	}
-	lines := fmt.Sprintf("#!/bin/sh\nETCD='%s'\necho \"$$ $*\" >> '%s'\n%s\n", binary, m.starts, script)
-	if err := os.WriteFile(m.cfg.Etcd[0], []byte(lines), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	m.stands("etcd", script, binary)
+	m.stands("etcdutl", restores, binary)
 	t.Cleanup(func() {
 		if m.run != nil {
 			m.run.tell()
@@ -141,6 +162,25 @@ func (all *tenant) member(t *testing.T, ordinal int, script, binary string) *mem
 	return m
 }
 
+func port(t *testing.T) int {
+	t.Helper()
+	n, err := strconv.Atoi(testetcd.Port(t, "127.0.0.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func (m *member) stands(name, script, etcd string) {
+	m.t.Helper()
+	dir := filepath.Dir(m.claim)
+	record := map[string]string{"etcd": m.starts, "etcdutl": filepath.Join(dir, "restores")}[name]
+	lines := fmt.Sprintf("#!/bin/sh\nETCD='%s'\nETCDUTL='%s'\nDIR='%s'\n{ echo; echo \"$$ $*\"; } >> '%s'\n%s\n", etcd, filepath.Join(filepath.Dir(etcd), "etcdutl"), dir, record, script)
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(lines), 0o700); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
 func (m *member) prepare() (*Helper, context.Context) {
 	m.t.Helper()
 	out, err := os.OpenFile(m.output, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -152,7 +192,8 @@ func (m *member) prepare() (*Helper, context.Context) {
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	h.times, h.stdout, h.stderr = m.times, out, out
+	h.times, h.stdout, h.stderr, h.free = m.times, out, out, m.free
+	m.trial.of(h)
 	told, tell := context.WithCancel(context.Background())
 	m.run = &run{helper: h, tell: tell, done: make(chan struct{})}
 	return h, told
@@ -188,15 +229,15 @@ func (m *member) launch() {
 func (m *member) ended() (etcdpage.Page, int) {
 	m.t.Helper()
 	r := m.run
+	m.run = nil
 	select {
 	case <-r.done:
 	case <-time.After(within):
 		r.tell()
 		m.signal(syscall.SIGKILL)
-		<-r.done
+		closes(m.t, "the helper ends once its etcd is killed", r.done)
 		m.t.Errorf("the helper had not ended after %s", within)
 	}
-	m.run = nil
 	return r.page, r.code
 }
 
@@ -275,6 +316,16 @@ func (m *member) say(word string) {
 	}
 }
 
+func (m *member) hides() {
+	m.t.Helper()
+	if err := os.Symlink(m.cfg.Own, m.cfg.Word+".new"); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.Rename(m.cfg.Word+".new", m.cfg.Word); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
 func empty(id string, goes bool) string {
 	if goes {
 		return `{"id":"` + id + `","from":"empty","go":true}`
@@ -292,11 +343,17 @@ func (m *member) cluster(id string) etcdpage.ID {
 
 func (m *member) launches() []string {
 	m.t.Helper()
-	raw, err := os.ReadFile(m.starts)
+	return m.recorded("starts")
+}
+
+func (m *member) recorded(name string) []string {
+	m.t.Helper()
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(m.claim), name))
 	if err != nil && !os.IsNotExist(err) {
 		m.t.Fatal(err)
 	}
-	return slices.Collect(strings.Lines(string(raw)))
+	lines := slices.Collect(strings.Lines(string(raw)))
+	return slices.DeleteFunc(lines, func(line string) bool { return line == "\n" })
 }
 
 func (m *member) pid() int {
@@ -342,7 +399,7 @@ func (m *member) born() {
 
 func (m *member) put() {
 	m.t.Helper()
-	if _, err := m.dial().Put(m.t.Context(), "/held", "1"); err != nil {
+	if _, err := m.dial().Put(soon(m.t), "/held", "1"); err != nil {
 		m.t.Fatal(err)
 	}
 }
@@ -364,8 +421,8 @@ func (m *member) brokeOff(head bool) {
 func (m *member) noted(dir string, want ...string) {
 	m.t.Helper()
 	n, err := readNote(dir)
-	if err != nil || n == nil || n.ControlPlane != m.cfg.ControlPlane || n.Member != m.name || !slices.Equal(n.Words, want) {
-		m.t.Errorf("%s in %s says %+v, %v, want the words %v", noteFile, dir, n, err, want)
+	if err != nil || n == nil || n.ControlPlane != m.cfg.ControlPlane || n.Member != m.name || n.Begun || !slices.Equal(n.Words, want) {
+		m.t.Errorf("%s in %s says %+v, %v, want the words %v and no start that is under way", noteFile, dir, n, err, want)
 	}
 }
 
@@ -410,6 +467,15 @@ func (m *member) unchanged(before map[string]string) {
 	m.t.Helper()
 	if after := sums(m.t, m.claim); !maps.Equal(before, after) {
 		m.t.Errorf("the claim held\n%v\nand holds\n%v", before, after)
+	}
+}
+
+func closes(t *testing.T, what string, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(within):
+		t.Fatalf("not within %s: %s", within, what)
 	}
 }
 

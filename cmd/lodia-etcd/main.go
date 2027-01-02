@@ -22,16 +22,17 @@ import (
 )
 
 const usage = `usage: lodia-etcd install <directory>
-       lodia-etcd start --control-plane=<UID> --pod=<UID> --word=<file> --own=<directory> --page=<address> --members=<client URL>,<client URL>,<client URL> -- <etcd> <flags>`
+       lodia-etcd start --control-plane=<UID> --pod=<UID> --word=<file> --own=<directory> --page=<address> --members=<client URL>,<client URL>,<client URL> -- <etcd> <flags>
+       lodia-etcd revision <file>`
 
 // terminationLog is the kubelet's default terminationMessagePath.
 var terminationLog = "/dev/termination-log"
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer) int {
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	switch {
 	case len(args) == 2 && args[0] == "install":
@@ -50,6 +51,12 @@ func run(args []string, stderr io.Writer) int {
 			log.Error("no termination message", "error", err)
 		}
 		return code
+	case len(args) == 2 && args[0] == "revision":
+		if err := helper.Revision(stdout, args[1]); err != nil {
+			_, _ = fmt.Fprintln(stderr, "Error:", err)
+			return helper.ExitFault
+		}
+		return 0
 	default:
 		_, _ = fmt.Fprintln(stderr, usage)
 		return helper.ExitUsage

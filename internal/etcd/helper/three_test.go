@@ -56,9 +56,7 @@ func (c *three) pod(ordinal int) *member {
 
 func (c *three) list() *clientv3.MemberListResponse {
 	c.t.Helper()
-	ctx, cancel := context.WithTimeout(c.t.Context(), within)
-	defer cancel()
-	list, err := c.members[0].dial().MemberList(ctx)
+	list, err := c.members[0].dial().MemberList(soon(c.t))
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -80,7 +78,7 @@ func (c *three) adds(ordinal int) string {
 	c.t.Helper()
 	client, learner := c.members[0].dial(), ""
 	eventually(c.t, "a second other than the last learner's, whose ID etcd would give again", func() bool {
-		added, err := client.MemberAddAsLearner(c.t.Context(), []string{c.all.peers[ordinal]})
+		added, err := client.MemberAddAsLearner(soon(c.t), []string{c.all.peers[ordinal]})
 		if err != nil {
 			return false
 		}
@@ -95,7 +93,7 @@ func (c *three) promotes(ordinal int) {
 	c.members[ordinal].awaitData()
 	id, client := c.id(ordinal), c.members[0].dial()
 	eventually(c.t, "the learner is promoted", func() bool {
-		_, err := client.MemberPromote(c.t.Context(), id)
+		_, err := client.MemberPromote(soon(c.t), id)
 		return err == nil
 	})
 	c.members[ordinal].awaitReady()
@@ -103,7 +101,7 @@ func (c *three) promotes(ordinal int) {
 
 func (c *three) removes(ordinal int) {
 	c.t.Helper()
-	if _, err := c.members[0].dial().MemberRemove(c.t.Context(), c.id(ordinal)); err != nil {
+	if _, err := c.members[0].dial().MemberRemove(soon(c.t), c.id(ordinal)); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -115,7 +113,7 @@ func (c *three) voteAndServe() {
 		c.t.Errorf("the cluster lists %v, want three that vote", list.Members)
 	}
 	for _, m := range c.members {
-		if got, err := m.dial().Get(c.t.Context(), "/held"); err != nil || len(got.Kvs) != 1 {
+		if got, err := m.dial().Get(soon(c.t), "/held"); err != nil || len(got.Kvs) != 1 {
 			c.t.Errorf("%s has %v, %v, want the key that was written first", m.name, got, err)
 		}
 		if page := m.page(); page.State != etcdpage.StateRuns || page.Failed != "" || page.Cluster == nil || *page.Cluster != c.members[0].cluster(wordA) {
@@ -275,7 +273,7 @@ func TestAnEmptiedVolumeBesideTwoIsDataLostAndNoDataWithoutAQuorum(t *testing.T)
 		}
 		return page.State == etcdpage.StateNoData
 	})
-	if list, err := survivor.MemberList(t.Context(), clientv3.WithSerializable()); err != nil || len(list.Members) != 3 {
+	if list, err := survivor.MemberList(soon(t), clientv3.WithSerializable()); err != nil || len(list.Members) != 3 {
 		t.Errorf("the survivor lists %v, %v, want three from its own state", list, err)
 	}
 	lost.startedNoEtcdSince(1)
@@ -392,7 +390,7 @@ func TestALeaderThatIsToldToEndHandsLeadershipOverFirst(t *testing.T) {
 	c := newThree(t, "127.0.0.1")
 	status := func(m *member) *clientv3.StatusResponse {
 		t.Helper()
-		got, err := m.dial().Status(t.Context(), m.client)
+		got, err := m.dial().Status(soon(t), m.client)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,8 +427,11 @@ func TestALeaderThatIsToldToEndHandsLeadershipOverFirst(t *testing.T) {
 		close(ended)
 	}()
 	handed := false
-	for over := false; !over; time.Sleep(time.Millisecond) {
-		got, err := watched.Status(t.Context(), others[1].client)
+	for over, end := false, time.Now().Add(within); !over; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the leader has not ended within %s", within)
+		}
+		got, err := watched.Status(soon(t), others[1].client)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -504,7 +505,7 @@ func TestALearnerThatWasSentADatabaseStartsOnIt(t *testing.T) {
 		t.Errorf("the cluster lists %s, want the learner %s", got, learner)
 	}
 	c.promotes(1)
-	if got, err := m.dial().Get(t.Context(), "/held"); err != nil || len(got.Kvs) != 1 {
+	if got, err := m.dial().Get(soon(t), "/held"); err != nil || len(got.Kvs) != 1 {
 		t.Errorf("the member has %v, %v, want the key", got, err)
 	}
 }
@@ -561,7 +562,7 @@ func TestALearnerServesWhereverItsFirstStartWasKilled(t *testing.T) {
 			m.say(join(learner))
 		}
 		m.awaitData()
-		status, err := m.dial().Status(t.Context(), m.client)
+		status, err := m.dial().Status(soon(t), m.client)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -151,7 +151,7 @@ func TestAReadyEtcdServesOnForAWhileAfterSIGTERM(t *testing.T) {
 	m.times.serve = 2 * time.Second
 	m.born()
 	client := m.dial()
-	if _, err := client.Put(t.Context(), "/before", "1"); err != nil {
+	if _, err := client.Put(soon(t), "/before", "1"); err != nil {
 		t.Fatal(err)
 	}
 	told := time.Now()
@@ -165,7 +165,7 @@ func TestAReadyEtcdServesOnForAWhileAfterSIGTERM(t *testing.T) {
 	}
 	m.says(livePath, http.StatusOK)
 	served := time.Duration(0)
-	for {
+	for time.Since(told) < within {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		_, err := client.Put(ctx, "/after", "1")
 		cancel()
@@ -252,6 +252,9 @@ func TestAMemberEndsWithinItsPodsGrace(t *testing.T) {
 	if figures.look != time.Second || figures.table != 500*time.Millisecond || figures.hurry != 100*time.Millisecond || figures.mute != time.Hour {
 		t.Errorf("a look comes every %s, %s and %s, and a mute etcd is alive for %s, want 1s, 500ms, 100ms and 1h", figures.look, figures.table, figures.hurry, figures.mute)
 	}
+	if figures.trial != time.Hour || figures.keys != 10*time.Second {
+		t.Errorf("a trial has %s and its question %s, want 1h and 10s", figures.trial, figures.keys)
+	}
 	if figures.dial != 500*time.Millisecond || figures.list != 1500*time.Millisecond {
 		t.Errorf("a question has %s for its connection and %s for its answer, want 500ms and 1.5s", figures.dial, figures.list)
 	}
@@ -327,7 +330,7 @@ func TestNoAcknowledgedWriteIsMissingAfterTwentyEnds(t *testing.T) {
 	writers.Wait()
 	all := 0
 	for writer, n := range acknowledged {
-		got, err := client.Get(t.Context(), fmt.Sprintf("/%d/", writer), clientv3.WithPrefix(), clientv3.WithKeysOnly())
+		got, err := client.Get(soon(t), fmt.Sprintf("/%d/", writer), clientv3.WithPrefix(), clientv3.WithKeysOnly())
 		if err != nil {
 			t.Fatal(err)
 		}

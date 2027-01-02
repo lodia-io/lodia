@@ -34,15 +34,9 @@ var errBehind = errors.New("data follows the place where it ends")
 //
 // @todo: after a write that failed, memory can still hold a log that the disk does not, until etcd-io/etcd#23144 is mended (todo.md).
 func ownerOf(dir string) (*identity, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	files, err := filesIn(dir)
+	if err != nil {
 		return nil, err
-	}
-	var files []string
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".wal") {
-			files = append(files, filepath.Join(dir, e.Name()))
-		}
 	}
 	for i, file := range files {
 		// etcd begins a new file with a head alone, so the last one can lack what an earlier one has
@@ -56,6 +50,30 @@ func ownerOf(dir string) (*identity, error) {
 		}
 	}
 	return nil, nil
+}
+
+// filesIn are the files of etcd's log in dir, the oldest first.
+func filesIn(dir string) (files []string, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".wal") {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
+}
+
+// flushLog makes sure of the last file, which can be read before etcd has flushed it, and etcd flushes each other before it begins the next
+// (https://github.com/etcd-io/etcd/blob/v3.7.5/server/storage/wal/wal.go#L785-L798).
+func flushLog(dir string) error {
+	files, err := filesIn(dir)
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	return flush(files[len(files)-1])
 }
 
 func ownerIn(file string, last bool) (*identity, error) {

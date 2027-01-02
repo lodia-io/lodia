@@ -26,9 +26,11 @@ const (
 	StateUnwritable State = "Unwritable"
 	// StateUnreadable is a volume of which nobody can tell what it holds.
 	StateUnreadable State = "Unreadable"
-	StateTried      State = "Tried"
-	StateFailed     State = "Failed"
-	StateRuns       State = "Runs"
+	// StateTrying is also a member whose etcd is ended for a word.
+	StateTrying State = "Trying"
+	StateTried  State = "Tried"
+	StateFailed State = "Failed"
+	StateRuns   State = "Runs"
 )
 
 // Page is what the helper says at StartPath, and with Ended in its termination message.
@@ -48,8 +50,20 @@ type Page struct {
 	Ended       *Ended `json:"ended,omitzero"`
 }
 
+// Trial has Cluster alone for a word that needs no trial.
 type Trial struct {
+	// Cluster is the one that the word makes.
 	Cluster ID `json:"cluster"`
+	// Revision is the source's own, and the cluster begins Bump above it.
+	Revision int64 `json:"revision,omitzero"`
+	Bump     int64 `json:"bump,omitzero"`
+	Keys     int64 `json:"keys,omitzero"`
+	// Took is in seconds.
+	Took int64 `json:"took,omitzero"`
+	// Beyond counts the entries of a member's own log that lay beyond its commit index.
+	Beyond int64 `json:"beyond,omitzero"`
+	// Lacks says from which entry on a member's own data is not in the cluster, and why.
+	Lacks string `json:"lacks,omitzero"`
 }
 
 const (

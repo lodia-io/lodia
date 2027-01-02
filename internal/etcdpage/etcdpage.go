@@ -11,14 +11,27 @@ import (
 	"strings"
 )
 
-// Of these ports etcd opens PortHTTP and PortMetrics on the pod's loopback alone.
+// Of these ports only PortClients, PortPeers and PortHelper are open beyond the pod's loopback.
 const (
 	PortClients = 2379
 	PortPeers   = 2380
 	PortHelper  = 2381
 	PortAgent   = 2382
 	PortHTTP    = 2383
-	PortMetrics = 2386
+	// PortTrialClients and PortTrialPeers are of the etcd that a trial runs while the member's does not.
+	PortTrialClients = 2384
+	PortTrialPeers   = 2385
+	PortMetrics      = 2386
+)
+
+// The agent puts the save that a word names into FetchDir, beside etcd's directory, in a file of the word's ID and one of these endings.
+const (
+	FetchDir = "fetch"
+	// PartSuffix is of a download that has not ended.
+	PartSuffix = ".db.part"
+	SaveSuffix = ".db"
+	// FailedSuffix is of a file whose one line says why the agent has given the download up.
+	FailedSuffix = ".failed"
 )
 
 // ID is etcd's own, of a cluster or of a member, and not the id of a word.

@@ -58,9 +58,9 @@ func (h *Helper) answered(*http.Response) error {
 
 func (h *Helper) unanswered(w http.ResponseWriter, r *http.Request, err error) {
 	h.mu.Lock()
-	etcd := *h.runs
+	mute := h.runs == nil || !h.runs.answered && time.Since(h.runs.since) < h.times.mute
 	h.mu.Unlock()
-	if r.URL.Path == livePath && !etcd.answered && time.Since(etcd.since) < h.times.mute {
+	if r.URL.Path == livePath && mute {
 		_, _ = fmt.Fprintln(w, "etcd has not answered yet")
 		return
 	}

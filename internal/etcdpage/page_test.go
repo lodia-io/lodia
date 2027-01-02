@@ -23,10 +23,10 @@ func TestAPageReadsBackAsItWasWritten(t *testing.T) {
 		},
 		{
 			"every field", etcdpage.Page{
-				Pod: "p", State: etcdpage.StateFailed, Word: wordID, Tried: &etcdpage.Trial{Cluster: 0xa}, Failed: "no room", Waits: "another word",
+				Pod: "p", State: etcdpage.StateFailed, Word: wordID, Tried: &etcdpage.Trial{Cluster: 0xa, Revision: 7, Bump: 1_000_000_000, Keys: 3, Took: 2, Beyond: 4, Lacks: "the entries from 9 on"}, Failed: "no room", Waits: "another word",
 				Cluster: new(etcdpage.ID(0xdff9075b40debe6)), Understands: etcdpage.Understands, Ended: &etcdpage.Ended{Who: etcdpage.EndedHelper, Reason: "no more"},
 			},
-			`{"pod":"p","state":"Failed","word":"` + wordID + `","tried":{"cluster":"000000000000000a"},"failed":"no room","waits":"another word","cluster":"0dff9075b40debe6","understands":1,"ended":{"who":"helper","reason":"no more"}}`,
+			`{"pod":"p","state":"Failed","word":"` + wordID + `","tried":{"cluster":"000000000000000a","revision":7,"bump":1000000000,"keys":3,"took":2,"beyond":4,"lacks":"the entries from 9 on"},"failed":"no room","waits":"another word","cluster":"0dff9075b40debe6","understands":1,"ended":{"who":"helper","reason":"no more"}}`,
 		},
 		{
 			"etcd ended with 0", etcdpage.Page{Pod: "p", State: etcdpage.StateRuns, Understands: etcdpage.Understands, Ended: &etcdpage.Ended{Who: etcdpage.EndedEtcd, Code: new(0)}},
@@ -56,7 +56,7 @@ func TestAPageReadsBackAsItWasWritten(t *testing.T) {
 	}
 }
 
-func TestTwoBuildsAgreeOnTheStatesThePathAndThePorts(t *testing.T) {
+func TestTwoBuildsAgreeOnTheStatesThePathThePortsAndTheFiles(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		got, want any
@@ -67,6 +67,7 @@ func TestTwoBuildsAgreeOnTheStatesThePathAndThePorts(t *testing.T) {
 		{"StateNoData", etcdpage.StateNoData, etcdpage.State("NoData")},
 		{"StateUnwritable", etcdpage.StateUnwritable, etcdpage.State("Unwritable")},
 		{"StateUnreadable", etcdpage.StateUnreadable, etcdpage.State("Unreadable")},
+		{"StateTrying", etcdpage.StateTrying, etcdpage.State("Trying")},
 		{"StateTried", etcdpage.StateTried, etcdpage.State("Tried")},
 		{"StateFailed", etcdpage.StateFailed, etcdpage.State("Failed")},
 		{"StateRuns", etcdpage.StateRuns, etcdpage.State("Runs")},
@@ -78,7 +79,13 @@ func TestTwoBuildsAgreeOnTheStatesThePathAndThePorts(t *testing.T) {
 		{"SavesPath", etcdpage.SavesPath, "/lodia/saves"},
 		{"AsScheduled", etcdpage.AsScheduled, "scheduled"},
 		{"PortHTTP", etcdpage.PortHTTP, 2383},
+		{"PortTrialClients", etcdpage.PortTrialClients, 2384},
+		{"PortTrialPeers", etcdpage.PortTrialPeers, 2385},
 		{"PortMetrics", etcdpage.PortMetrics, 2386},
+		{"FetchDir", etcdpage.FetchDir, "fetch"},
+		{"PartSuffix", etcdpage.PartSuffix, ".db.part"},
+		{"SaveSuffix", etcdpage.SaveSuffix, ".db"},
+		{"FailedSuffix", etcdpage.FailedSuffix, ".failed"},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s is %v, want %v", c.name, c.got, c.want)
