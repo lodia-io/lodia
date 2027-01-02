@@ -14,7 +14,6 @@ Some cases wait for less ([rules 3 and 5](release-by-grant.md)): a tenant broken
 | a credential rotation that the owner started | at once |
 | a new release of Lodia, or an operator setting that it renders from | in the window |
 | an edit of the `DatastoreClass` | in the window: a class is shared, and an edit can restart the etcd of every tenant on it |
-| new keys for the class's bucket, in a Secret that `secretRef` newly names | at once, and nothing restarts |
 | a newer patch, with `autoUpdate.kubernetesVersion` | in the window |
 | a ServiceAccount issuer that may leave [after its year](service-account-issuer.md) | with the next release, the next change of issuer, or a JWT authenticator that names it |
 | a renewed certificate that [a component reads only at its start](trust-ends-with-a-restart.md) | at once |

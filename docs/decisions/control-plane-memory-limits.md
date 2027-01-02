@@ -40,7 +40,6 @@ Decided 2026-12-02.
 - The limits of what runs beside the API server hold for all tenants, so a platform sets them for its largest.
 - The copy that rehearses a minor step takes the figures of the running etcd.
   Its class may be gone, or hold an edit that still waits.
-- A Job that rehearses a restore takes those of etcd and its sidecar, with `GOMEMLIMIT` in each container.
 
 ## Code
 

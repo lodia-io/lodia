@@ -119,7 +119,7 @@ func OperatorPods() map[string]string { return map[string]string{"app.kubernetes
 // (docs/decisions/rehearse-a-restore.md).
 const RehearsalMarkKey = "/lodia.io/rehearsal"
 
-// A rehearsal of a restore labels its Jobs and their pods so: their NetworkPolicy selects them by it, and the places count the Jobs
+// A rehearsal of a restore labels its Jobs and their pods so, and the places count the Jobs by it
 // (docs/decisions/rehearse-a-restore.md).
 const (
 	RehearsalLabel   = "lodia.io/rehearsal"
