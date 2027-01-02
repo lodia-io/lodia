@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,7 +32,7 @@ import (
 const sourceName = "src"
 
 func backupReconciler(c client.Client) *datastore.BackupReconciler {
-	return &datastore.BackupReconciler{Druid: newDruid(), Client: c, Reader: apiReader}
+	return &datastore.BackupReconciler{Client: c, Reader: apiReader}
 }
 
 func createBackup(t *testing.T, ns, name string) *lodiav1alpha1.Backup {
@@ -203,18 +202,25 @@ func unreadable(unread client.Object) client.Client {
 
 func TestASourceThatCannotBeReadIsNoAnswer(t *testing.T) {
 	t.Parallel()
-	for name, unread := range map[string]client.Object{"its ControlPlane": &lodiav1alpha1.ControlPlane{}, "its Etcd": &druidv1alpha1.Etcd{}} {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		unread client.Object
+		says   string
+	}{
+		{"its ControlPlane", &lodiav1alpha1.ControlPlane{}, ""},
+		{"its StatefulSet", &appsv1.StatefulSet{}, "read StatefulSet src-etcd: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			ns := leftAlone(t)
 			cp := controlPlane(ns, sourceName, ns)
 			create(t, cp)
-			create(t, druidsEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
+			create(t, standingEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
 			createBackup(t, ns, "b")
-			if _, err := reconcileBackup(backupReconciler(unreadable(unread)), ns, "b"); !errors.Is(err, errUnanswered) {
-				t.Errorf("the pass that could not read %s returned %v", name, err)
+			if _, err := reconcileBackup(backupReconciler(unreadable(c.unread)), ns, "b"); !errors.Is(err, errUnanswered) {
+				t.Errorf("the pass that could not read %s returned %v", c.name, err)
 			}
-			want := "the next step failed and is tried again: " + errUnanswered.Error()
+			want := "the next step failed and is tried again: " + c.says + errUnanswered.Error()
 			if err := notReady(lodiav1alpha1.ReasonWaitingForDatastore, want)(getBackup(t, ns, "b")); err != nil {
 				t.Error(err)
 			}
@@ -249,11 +255,10 @@ func TestADeletedBackupWaitsForNothing(t *testing.T) {
 	}
 }
 
-func druidsEtcd(cp *lodiav1alpha1.ControlPlane, owners ...metav1.OwnerReference) *druidv1alpha1.Etcd {
-	return &druidv1alpha1.Etcd{
-		ObjectMeta: metav1.ObjectMeta{Name: cp.Name + "-etcd", Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}, OwnerReferences: owners},
-		Spec:       druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}},
-	}
+func standingEtcd(cp *lodiav1alpha1.ControlPlane, owners ...metav1.OwnerReference) *appsv1.StatefulSet {
+	etcd := plainSet(cp.Namespace, cp.Name+"-etcd", owners...)
+	etcd.Labels = map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}
+	return etcd
 }
 
 func eitherClass(name string) map[string]*lodiav1alpha1.DatastoreClass {
@@ -276,8 +281,8 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 			createClass(t, eitherClass(ns)[name])
 			create(t, controlPlane(ns, sourceName, ns))
 			waitEtcd(t, ns, sourceName, namesGeneration(1))
-			readyOn(t, ns, sourceName, 1)
-			answers(t, ns, lodiav1alpha1.ReasonNoBackupStore, "Etcd src-etcd of ControlPlane src has no backup store")
+			readyOn(t, ns, sourceName)
+			answers(t, ns, lodiav1alpha1.ReasonNoBackupStore, "StatefulSet src-etcd of ControlPlane src has no backup store")
 			unmoved(t, backupReconciler(cached), ns, "b")
 		})
 	}
@@ -285,8 +290,8 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		ns := leftAlone(t)
 		cp := controlPlane(ns, sourceName, ns)
 		create(t, cp)
-		create(t, druidsEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
-		answers(t, ns, lodiav1alpha1.ReasonNoBackupStore, "Etcd src-etcd of ControlPlane src has no backup store")
+		create(t, standingEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
+		answers(t, ns, lodiav1alpha1.ReasonNoBackupStore, "StatefulSet src-etcd of ControlPlane src has no backup store")
 		if err := k8s.Delete(t.Context(), cp); err != nil {
 			t.Fatal(err)
 		}
@@ -330,13 +335,13 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		setPaused(t, ns, sourceName, false)
 		answers(t, ns, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src does not cover its last edit yet")
 	})
-	t.Run("WaitingForDatastore, a foreign Etcd", func(t *testing.T) {
+	t.Run("WaitingForDatastore, a foreign StatefulSet", func(t *testing.T) {
 		ns := leftAlone(t)
 		cp := controlPlane(ns, sourceName, ns)
-		create(t, druidsEtcd(cp))
+		create(t, standingEtcd(cp))
 		create(t, cp)
 		buildertest.TakeUp(t, k8s, cp, lodiav1alpha1.ConditionDatastoreReady)
-		answers(t, ns, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src controls no Etcd src-etcd")
+		answers(t, ns, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src controls no StatefulSet src-etcd")
 	})
 }
 
@@ -349,8 +354,8 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 	cp := controlPlane(ns, sourceName, ns)
 	create(t, cp)
 	awaitBackup(t, ns, "early", notReady(lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is not written yet"))
-	create(t, druidsEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
-	awaitBackup(t, ns, "early", notReady(lodiav1alpha1.ReasonNoBackupStore, "Etcd src-etcd of ControlPlane src has no backup store"))
+	create(t, standingEtcd(cp, *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))))
+	awaitBackup(t, ns, "early", notReady(lodiav1alpha1.ReasonNoBackupStore, "StatefulSet src-etcd of ControlPlane src has no backup store"))
 }
 
 func unmoved(t *testing.T, r *datastore.BackupReconciler, ns, name string) {
@@ -414,7 +419,7 @@ func TestBackupReadyFollowsTheStatefulSetAsItComesAndGoes(t *testing.T) {
 func runBackupReconciler(t *testing.T, ns string) {
 	t.Helper()
 	runIn(t, ns, func(mgr ctrl.Manager) error {
-		return (&datastore.BackupReconciler{Druid: newDruid(), Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr, 1)
+		return (&datastore.BackupReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr, 1)
 	})
 }
 

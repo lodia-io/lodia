@@ -23,9 +23,9 @@ rules:
   - list
   - watch
 - apiGroups:
-  - druid.gardener.cloud
+  - apps
   resources:
-  - etcds
+  - statefulsets
   verbs:
   - get
 - apiGroups:

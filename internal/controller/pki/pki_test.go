@@ -38,7 +38,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
@@ -74,7 +73,7 @@ var (
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the certificates' tests")
-	env := buildertest.Start(testenv.Options{EnforceOwnerReferences: true})
+	env := testenv.Start(testenv.Options{EnforceOwnerReferences: true})
 	k8s, scheme, kubeconfig = env.Client, env.Scheme, env.Kubeconfig()
 	controllerCfg, pkiCfg = env.AsController(controlplane.Name), env.AsController("pki")
 	clients := func(cfg *rest.Config) (client.Client, client.Reader) {

@@ -5,14 +5,17 @@ package operator_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
 	"path"
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -20,7 +23,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/etcd"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
+	"go.lodia.io/lodia/internal/etcdpage"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 func startCache(t *testing.T) (cache.Cache, client.Client) {
@@ -100,31 +108,82 @@ func TestTheCacheHoldsNoDataOfASecretWhicheverInformerReadsIt(t *testing.T) {
 	}
 }
 
-func TestTheCacheHoldsAStatefulSetWithItsStatusAndOfItsSpecOnlyTheReplicas(t *testing.T) {
+func TestTheCacheHoldsTheStatefulSetOfAnEtcdWholeAndOfItsPodsWhatTheMembersControllerReads(t *testing.T) {
 	informers, admin := startCache(t)
-	written := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "dev-etcd", Labels: druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: "dev-etcd"})},
-		Spec: appsv1.StatefulSetSpec{Replicas: new(int32(3)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "etcd"}}, Template: corev1.PodTemplateSpec{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "etcd"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "etcd", Image: "example.com/etcd"}}},
+	cp := createControlPlane(t, admin)
+	given := etcd.Inputs{
+		ControlPlane: cp, Generation: 4, Revision: "v0.0.0-test+1",
+		Class: &lodiav1alpha1.DatastoreClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "fast", UID: "class-of-the-cache", Generation: 7},
+			Spec: lodiav1alpha1.DatastoreClassSpec{
+				Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("64Gi")},
+				Etcd:    &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("8Gi"))},
+			},
+		},
+		Defaults: map[string]lodiav1alpha1.Resources{"etcd": {Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("3Gi")}}},
+	}
+	if _, err := etcdtest.Apply(t.Context(), admin, given); err != nil {
+		t.Fatal(err)
+	}
+	ended := corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", FinishedAt: metav1.Now().Rfc3339Copy()}
+	if err := etcdtest.Serve(t.Context(), admin, cp.Namespace, cp.Name, etcdtest.Ended(0, ended)); err != nil {
+		t.Fatal(err)
+	}
+	stands, written := &corev1.Pod{}, &appsv1.StatefulSet{}
+	key := client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdPodName(cp.Name, 0)}
+	if err := admin.Get(t.Context(), key, stands); err != nil {
+		t.Fatal(err)
+	}
+	const word = `{"id":"1","from":"empty"}`
+	metav1.SetMetaDataAnnotation(&stands.ObjectMeta, lodiav1alpha1.EtcdStartAnnotation, word)
+	if err := admin.Update(t.Context(), stands); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, written); err != nil {
+		t.Fatal(err)
+	}
+	set, pod := &appsv1.StatefulSet{}, &corev1.Pod{}
+	testenv.Eventually(t, func() error {
+		if err := errors.Join(informers.Get(t.Context(), client.ObjectKeyFromObject(written), set), informers.Get(t.Context(), key, pod)); err != nil {
+			return err
+		}
+		if set.ResourceVersion != written.ResourceVersion || pod.ResourceVersion != stands.ResourceVersion {
+			return fmt.Errorf("the cache has StatefulSet %s and Pod %s, want %s and %s", set.ResourceVersion, pod.ResourceVersion, written.ResourceVersion, stands.ResourceVersion)
+		}
+		return nil
+	})
+
+	wanted, uncounted := etcd.WantedMembers(set)
+	birth, unborn := etcd.BirthOf(set)
+	records, unread := etcd.RecordsOf(set)
+	if err := errors.Join(uncounted, unborn, unread); err != nil {
+		t.Fatal(err)
+	}
+	limits := etcd.Resources(set).Limits
+	for what, is := range map[string][2]any{
+		"the certificates' generation": {etcd.CertificateGeneration(cp.Name, set), 4},
+		"the number of Secrets":        {len(etcd.Secrets(set)), 3},
+		"the quota":                    {etcd.Quota(set).String(), "8Gi"},
+		"etcd's memory limit":          {limits.Memory().String(), "3Gi"},
+		"the wanted members":           {wanted, int32(1)},
+		"the operator's revision":      {etcd.Revision(set), "v0.0.0-test+1"},
+		"the class": {etcd.RecordedClass(set), lodiav1alpha1.DatastoreClassStatus{
+			Name: "fast", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: "class-of-the-cache", Generation: 7},
 		}},
+		"that it has a birth":       {birth != nil && birth.From == etcdpage.FromEmpty, true},
+		"that a cluster has formed": {records.Formed != nil, true},
+		"its ready members":         {set.Status.ReadyReplicas, int32(1)},
+	} {
+		if is[0] != is[1] {
+			t.Errorf("of the StatefulSet in the cache %s is %v, want %v", what, is[0], is[1])
+		}
 	}
-	if err := admin.Create(t.Context(), written); err != nil {
-		t.Fatal(err)
+
+	container := corev1.ContainerStatus{Name: etcd.ContainerName, State: stands.Status.ContainerStatuses[0].State, LastTerminationState: corev1.ContainerState{Terminated: &ended}}
+	if want := (corev1.PodStatus{PodIP: stands.Status.PodIP, ContainerStatuses: []corev1.ContainerStatus{container}}); !equality.Semantic.DeepEqual(pod.Status, want) || want.PodIP == "" {
+		t.Errorf("the cache holds the pod with the status %+v, want %+v", pod.Status, want)
 	}
-	written.Status = appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, ReadyReplicas: 1}
-	if err := admin.Status().Update(t.Context(), written); err != nil {
-		t.Fatal(err)
-	}
-	held := &appsv1.StatefulSet{}
-	if err := wait.PollUntilContextTimeout(t.Context(), 50*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
-		return informers.Get(ctx, client.ObjectKeyFromObject(written), held) == nil && held.ResourceVersion == written.ResourceVersion, nil
-	}); err != nil {
-		t.Fatalf("the cache never held the StatefulSet with its status: %v", err)
-	}
-	if held.Generation != 1 || held.Status.ReadyReplicas != 1 {
-		t.Errorf("the cache holds the StatefulSet at generation %d with status %+v, want 1 and one ready member", held.Generation, held.Status)
-	}
-	if want := (appsv1.StatefulSetSpec{Replicas: new(int32(3))}); !equality.Semantic.DeepEqual(held.Spec, want) {
-		t.Errorf("the cache holds the StatefulSet with the spec %+v, want its replicas alone", held.Spec)
+	if !maps.Equal(pod.Labels, stands.Labels) || pod.Annotations[lodiav1alpha1.EtcdStartAnnotation] != word || pod.Spec.NodeName == "" || len(pod.Spec.Containers) > 0 {
+		t.Errorf("the cache holds the pod with the labels %v, the annotations %v and the spec %+v, want its labels, its word and its node alone", pod.Labels, pod.Annotations, pod.Spec)
 	}
 }

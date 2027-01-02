@@ -107,7 +107,7 @@ func operate(s operatorSettings) error {
 	}
 	in := operator.Inputs{
 		Config: config, Version: s.Version, SignerImage: "registry.example/lodia-signer:fleet", ExecImage: "registry.example/lodia-exec:fleet",
-		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, EtcdDruidDeployment: druidDeployment, OperatorNamespace: operatorNamespace, Served: served,
+		EtcdHelperImage: helperImage, OperatorNamespace: operatorNamespace, Served: served,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			if address != s.Etcd {
 				address = s.Tenants

@@ -14,12 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	druidapicommon "github.com/gardener/etcd-druid/api/common"
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -28,8 +24,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -37,15 +31,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
@@ -57,9 +48,7 @@ const (
 	gatewayNamespace  = "fleet-gateway"
 	gatewayName       = "edge"
 	gatewayListener   = "tls"
-	druidNamespace    = "etcd-druid"
-	druidDeployment   = "etcd-druid"
-	druidVersion      = "v0.40.1"
+	helperImage       = "registry.example/lodia-etcd:fleet"
 	operatorNamespace = "lodia-system"
 	operatorUser      = "system:serviceaccount:" + operatorNamespace + ":lodia"
 	boundedBody       = tenantclient.MaxResponseBytes - 4<<10
@@ -71,14 +60,10 @@ func namespaceOf(i int) string { return fmt.Sprintf("fleet-%04d", i) }
 
 func startManagement(t *testing.T) (*rest.Config, client.Client) {
 	t.Helper()
-	druid, err := druidtest.CRDs()
-	if err != nil {
-		t.Fatal(err)
-	}
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "api", "crds")},
 		ErrorIfCRDPathMissing: true,
-		CRDs:                  append(druid, gatewayCRDs(t)...),
+		CRDs:                  gatewayCRDs(t),
 		UseExistingCluster:    new(false),
 	}
 	const roomForAServiceOfEachTenant = "10.0.0.0/16"
@@ -155,10 +140,6 @@ func grantOperator(t *testing.T, admin client.Client) {
 		}
 		roles = append(roles, role)
 	}
-	roles = append(roles, &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{Name: "lodia-fleet-etcd-druid"},
-		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{appsv1.GroupName}, Resources: []string{"deployments"}, ResourceNames: []string{druidDeployment}, Verbs: []string{"get"}}},
-	})
 	subject := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: operatorUser}}
 	for _, role := range roles {
 		binding := &rbacv1.ClusterRoleBinding{
@@ -180,10 +161,7 @@ func asOperator(cfg *rest.Config) *rest.Config {
 	return out
 }
 
-type platform struct {
-	mgr     ctrl.Manager
-	refresh atomic.Int64
-}
+type platform struct{ mgr ctrl.Manager }
 
 func startPlatform(t *testing.T, cfg *rest.Config, admin client.Client, logs io.Writer) *platform {
 	t.Helper()
@@ -201,9 +179,6 @@ func startPlatform(t *testing.T, cfg *rest.Config, admin client.Client, logs io.
 	for _, setup := range []func() error{
 		func() error {
 			return ctrl.NewControllerManagedBy(mgr).Named("fleet-deployments").For(&appsv1.Deployment{}).WithOptions(workers(16)).Complete(deployments{c})
-		},
-		func() error {
-			return ctrl.NewControllerManagedBy(mgr).Named("fleet-etcd-druid").For(&druidv1alpha1.Etcd{}).WithOptions(workers(16)).Complete(druid{c})
 		},
 		func() error {
 			return ctrl.NewControllerManagedBy(mgr).Named("fleet-routes").For(&gatewayv1.TLSRoute{}).WithOptions(workers(16)).Complete(routes{c})
@@ -228,7 +203,6 @@ func startPlatform(t *testing.T, cfg *rest.Config, admin client.Client, logs io.
 	if !mgr.GetCache().WaitForCacheSync(t.Context()) {
 		t.Fatal("the platform's cache did not sync")
 	}
-	go p.refreshEtcds(ctx)
 	createPlatformObjects(t, admin)
 	return p
 }
@@ -238,23 +212,12 @@ func workers(n int) controller.Options { return controller.Options{MaxConcurrent
 func createPlatformObjects(t *testing.T, admin client.Client) {
 	t.Helper()
 	ctx := t.Context()
-	for _, name := range []string{druidNamespace, gatewayNamespace, operatorNamespace} {
+	for _, name := range []string{gatewayNamespace, operatorNamespace} {
 		if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	labels := map[string]string{"app.kubernetes.io/name": druidDeployment}
 	objects := []client.Object{
-		&appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: druidDeployment, Namespace: druidNamespace},
-			Spec: appsv1.DeploymentSpec{
-				Selector: &metav1.LabelSelector{MatchLabels: labels},
-				Template: corev1.PodTemplateSpec{
-					ObjectMeta: metav1.ObjectMeta{Labels: labels},
-					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: druidDeployment, Image: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-druid:" + druidVersion}}},
-				},
-			},
-		},
 		&lodiav1alpha1.DatastoreClass{
 			ObjectMeta: metav1.ObjectMeta{Name: "fleet", Annotations: map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}},
 			Spec:       lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi"), ReclaimPolicy: "Delete"}},
@@ -346,137 +309,6 @@ func (d deployments) pod(ctx context.Context, deployment *appsv1.Deployment) err
 	}
 	pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "192.0.2.1"}
 	return d.Status().Update(ctx, pod)
-}
-
-type druid struct{ client.Client }
-
-func (d druid) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	etcd := &druidv1alpha1.Etcd{}
-	if err := d.Get(ctx, req.NamespacedName, etcd); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	asked := druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta)
-	if !etcd.DeletionTimestamp.IsZero() || etcd.Status.LastOperation != nil && !asked {
-		return ctrl.Result{}, nil
-	}
-	if err := d.holdSecrets(ctx, etcd); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := d.statefulSet(ctx, etcd); err != nil {
-		return ctrl.Result{}, err
-	}
-	if asked {
-		before := etcd.DeepCopy()
-		delete(etcd.Annotations, druidv1alpha1.DruidOperationAnnotation)
-		if err := d.Patch(ctx, etcd, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-			return ctrl.Result{}, client.IgnoreNotFound(err)
-		}
-	}
-	before := etcd.DeepCopy()
-	now := metav1.Now()
-	replicas := etcd.Spec.Replicas
-	etcd.Status.ObservedGeneration = new(etcd.Generation)
-	etcd.Status.Ready = new(true)
-	etcd.Status.Replicas, etcd.Status.CurrentReplicas, etcd.Status.ReadyReplicas = replicas, replicas, replicas
-	etcd.Status.Members = nil
-	for i := range replicas {
-		etcd.Status.Members = append(etcd.Status.Members, druidv1alpha1.EtcdMemberStatus{
-			Name: fmt.Sprintf("%s-%d", etcd.Name, i), ID: new(fmt.Sprintf("%x", i+1)), Role: new(druidv1alpha1.EtcdRoleLeader),
-			Status: druidv1alpha1.EtcdMemberStatusReady, Reason: "LeaseSucceeded", LastTransitionTime: now,
-		})
-	}
-	etcd.Status.Conditions = []druidv1alpha1.Condition{
-		{Type: druidv1alpha1.ConditionTypeReady, Status: druidv1alpha1.ConditionTrue, LastTransitionTime: now, LastUpdateTime: now, Reason: "QuorumReached", Message: "The majority of ETCD members is ready"},
-		{Type: druidv1alpha1.ConditionTypeAllMembersReady, Status: druidv1alpha1.ConditionTrue, LastTransitionTime: now, LastUpdateTime: now, Reason: "AllMembersReady", Message: "All members are ready"},
-	}
-	etcd.Status.LastOperation = &druidapicommon.LastOperation{
-		Type: druidv1alpha1.LastOperationTypeReconcile, State: druidv1alpha1.LastOperationStateSucceeded, Description: "served by the fleet's stand-in", RunID: string(uuid.NewUUID()), LastUpdateTime: now,
-	}
-	return ctrl.Result{}, client.IgnoreNotFound(d.Status().Patch(ctx, etcd, client.MergeFrom(before)))
-}
-
-func (d druid) holdSecrets(ctx context.Context, etcd *druidv1alpha1.Etcd) error {
-	hold := client.RawPatch(types.StrategicMergePatchType, []byte(`{"metadata":{"finalizers":["`+druidapicommon.EtcdFinalizerName+`"]}}`))
-	for _, name := range (&etcddruid.Engine{}).StoreOf(etcd).Secrets() {
-		if err := d.Patch(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: etcd.Namespace}}, hold); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (d druid) statefulSet(ctx context.Context, etcd *druidv1alpha1.Etcd) error {
-	labels := druidv1alpha1.GetDefaultLabels(etcd.ObjectMeta)
-	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: etcd.Name, Namespace: etcd.Namespace}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, d.Client, sts, func() error {
-		sts.Labels, sts.OwnerReferences = labels, []metav1.OwnerReference{druidv1alpha1.GetAsOwnerReference(etcd.ObjectMeta)}
-		sts.Spec.Replicas = new(etcd.Spec.Replicas)
-		sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
-		sts.Spec.Template.Labels = labels
-		sts.Spec.Template.Annotations = map[string]string{"fleet.test/etcd-generation": fmt.Sprint(etcd.Generation)}
-		sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: "etcd", Image: "registry.example/etcd:fleet"}}
-		return nil
-	}); err != nil {
-		return err
-	}
-	if err := d.claims(ctx, etcd, labels); err != nil {
-		return err
-	}
-	replicas := etcd.Spec.Replicas
-	sts.Status = appsv1.StatefulSetStatus{
-		ObservedGeneration: sts.Generation, Replicas: replicas, ReadyReplicas: replicas, CurrentReplicas: replicas, UpdatedReplicas: replicas, AvailableReplicas: replicas,
-	}
-	return d.Status().Update(ctx, sts)
-}
-
-func (d druid) claims(ctx context.Context, etcd *druidv1alpha1.Etcd, labels map[string]string) error {
-	for i := range etcd.Spec.Replicas {
-		claim := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-%d", etcd.Name, etcd.Name, i), Namespace: etcd.Namespace, Labels: labels},
-			Spec: corev1.PersistentVolumeClaimSpec{
-				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: *etcd.Spec.StorageCapacity}},
-			},
-		}
-		if err := client.IgnoreAlreadyExists(d.Create(ctx, claim)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (p *platform) refreshEtcds(ctx context.Context) {
-	const druidsStatusSync = 15 * time.Second
-	c := p.mgr.GetClient()
-	for ctx.Err() == nil {
-		list := &druidv1alpha1.EtcdList{}
-		if err := c.List(ctx, list); err != nil || len(list.Items) == 0 {
-			sleep(ctx, druidsStatusSync)
-			continue
-		}
-		gap := druidsStatusSync / time.Duration(len(list.Items))
-		for i := range list.Items {
-			etcd := &list.Items[i]
-			if etcd.Status.LastOperation != nil {
-				before := etcd.DeepCopy()
-				now := metav1.Now()
-				for j := range etcd.Status.Conditions {
-					etcd.Status.Conditions[j].LastUpdateTime = now
-				}
-				if err := c.Status().Patch(ctx, etcd, client.MergeFrom(before)); err == nil {
-					p.refresh.Add(1)
-				}
-			}
-			sleep(ctx, gap)
-		}
-	}
-}
-
-func sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
 }
 
 type routes struct{ client.Client }

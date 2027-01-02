@@ -33,7 +33,6 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/operator"
 )
 
@@ -300,10 +299,6 @@ func start(t *testing.T) client.WithWatch {
 
 func serve(t *testing.T) (*rest.Config, client.WithWatch) {
 	t.Helper()
-	druid, err := druidtest.CRDs()
-	if err != nil {
-		t.Fatal(err)
-	}
 	gatewayAPI, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +306,6 @@ func serve(t *testing.T) (*rest.Config, client.WithWatch) {
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "api", "crds"), filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard")},
 		ErrorIfCRDPathMissing: true,
-		CRDs:                  druid,
 		UseExistingCluster:    new(false),
 	}
 	cfg, err := env.Start()
@@ -340,7 +334,7 @@ func run(t *testing.T, cfg *rest.Config) func() {
 	}
 	settings := operator.DefaultConfig()
 	settings.Health.Period = metav1.Duration{Duration: time.Second}
-	if _, err := operator.Setup(mgr, operator.Inputs{Config: settings, Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", ExecImage: "registry.example/lodia-exec:test", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "etcd-druid", EtcdDruidDeployment: "etcd-druid", OperatorNamespace: "lodia-system", Served: operator.Served{GatewayAPI: true}}); err != nil {
+	if _, err := operator.Setup(mgr, operator.Inputs{Config: settings, Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", ExecImage: "registry.example/lodia-exec:test", EtcdHelperImage: "registry.example/lodia-etcd:test", OperatorNamespace: "lodia-system", Served: operator.Served{GatewayAPI: true}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

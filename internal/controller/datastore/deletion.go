@@ -7,9 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -18,7 +21,6 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/objectwrite"
 )
 
@@ -30,26 +32,23 @@ func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, wri
 	if memory.deletedSince.IsZero() {
 		memory.deletedSince = r.Clock.Now()
 	}
-	// Live: for a deleted Etcd that the cache still holds, the claims of the one that has its name now would be labelled and reclaimed.
-	etcd, err := r.Druid.Get(ctx, r.Reader, cp)
+	// Live: a cache that is behind shows none where one runs, whose claims would go under it.
+	set, err := etcdOf(ctx, r.Reader, cp)
 	if err != nil {
 		return &Built{Err: err}
 	}
 	// Nothing is applied any more, so no refusal hides what the deletion waits for.
 	writes.Whole(lodiav1alpha1.ConditionDatastoreReady)
-	out := &Built{generation: cp.Generation, known: true}
+	out, name := &Built{generation: cp.Generation, known: true}, contract.EtcdName(cp.Name)
 	switch {
-	case etcd != nil && etcd.ControlledBy(cp):
-		r.endEtcd(ctx, cp, etcd, memory, apiServersEnded, out)
-	case etcd != nil:
-		memory.log.Info(ctx, r.Clock.Now(), "leaving the Etcd, its store and the claims its StatefulSet uses alone", errors.New("the ControlPlane does not control it"), "etcd", contract.EtcdName(cp.Name))
-		out.deletes(fmt.Sprintf("Etcd %s is not this ControlPlane's, so its store and the claims its StatefulSet uses are left alone", contract.EtcdName(cp.Name)))
-		out.Released, out.Err = r.release(ctx, cp)
+	case set == nil:
+		r.endClaims(ctx, cp, memory, out)
+	case metav1.IsControlledBy(set, cp):
+		r.endEtcd(ctx, cp, set, memory, apiServersEnded, out)
 	default:
-		out.deletes("the Etcd is gone, and its claims go as the class says")
-		if out.Err = r.reclaimClaims(ctx, cp, memory); out.Err == nil {
-			out.Released, out.Err = r.release(ctx, cp)
-		}
+		memory.log.Info(ctx, r.Clock.Now(), "leaving the StatefulSet, its store and the claims it uses alone", errors.New("the ControlPlane does not control it"), "statefulSet", name)
+		out.deletes(fmt.Sprintf("StatefulSet %s is not this ControlPlane's, so its store and the claims it uses are left alone", name))
+		out.Released, out.Err = r.release(ctx, cp)
 	}
 	out.tellRefused(append(refused, refusedIn(out.Err)...))
 	return out
@@ -103,33 +102,57 @@ func refusedIn(err error) []apistatus.Refusal {
 	return nil
 }
 
-// endEtcd deletes the Etcd once each of its claims has its label and the API servers have ended.
+// endEtcd deletes the StatefulSet once the API servers have ended.
 // They cannot without a member that is ready, so it waits for them only while there is one.
-func (r *Part) endEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, memory *Memory, apiServersEnded bool, out *Built) {
-	// A claim that has no label yet can only be this Etcd's: VolumesExist kept that from being created while anything else stood there.
-	_, unlabelled := r.labelClaims(ctx, cp, etcd.Class())
-	rollout, unread := r.Druid.Rollout(ctx, r.Client, r.Reader, &memory.engine, etcd)
-	if out.datastore = cp.Status.Datastore; unread == nil {
-		out.datastore = datastoreStatus(cp, etcd, rollout)
+func (r *Part) endEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, set *appsv1.StatefulSet, memory *Memory, apiServersEnded bool, out *Built) {
+	out.datastore = cp.Status.Datastore
+	// A record that cannot be read holds up no deletion.
+	if current, err := etcdSetOf(set); err == nil {
+		out.datastore = datastoreStatus(cp, current)
 	}
-	out.Err = errors.Join(unlabelled, unread)
+	deleting := !set.DeletionTimestamp.IsZero()
 	left := memory.deletedSince.Add(contract.PodsEndWithin).Sub(r.Clock.Now())
-	waits := !etcd.Deleting() && !apiServersEnded && left > 0 && (unread != nil || etcd.ReadyMembers(rollout) > 0)
-	if waits {
-		out.deletes("the API servers end first, within two minutes, and the Etcd goes after them")
-	} else {
-		out.deletes("the Etcd goes, then its snapshots and its claims as the class says")
-	}
-	switch {
-	case etcd.Deleting() || unlabelled != nil:
-	case waits:
+	if !deleting && !apiServersEnded && left > 0 && set.Status.ReadyReplicas > 0 {
+		out.deletes("the API servers end first, within two minutes, and the StatefulSet goes after them")
 		out.Again = left
-	default:
-		err := client.IgnoreNotFound(r.Druid.Delete(ctx, r.Client, etcd))
-		if err == nil {
-			logf.FromContext(ctx).Info("deleting the Etcd", "etcd", etcd.Name())
+		return
+	}
+	out.deletes("the StatefulSet goes, then its snapshots and its claims as the class says")
+	if deleting {
+		return
+	}
+	if err := client.IgnoreNotFound(r.Delete(ctx, set, client.Preconditions{UID: &set.UID})); err != nil {
+		out.Err = writeOf("StatefulSet "+set.Name, err)
+		return
+	}
+	logf.FromContext(ctx).Info("deleting the StatefulSet", "statefulSet", set.Name)
+}
+
+// podsAgain is when a deletion looks at the pods again, which no watch brings.
+const podsAgain = 5 * time.Second
+
+// endClaims has the claims go once the StatefulSet and its pods are gone, and lets cp go after them.
+func (r *Part) endClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, memory *Memory, out *Built) {
+	const gone = "the StatefulSet is gone, and its claims go as the class says"
+	pods, err := etcdPods(ctx, r.Reader, cp)
+	if err != nil {
+		out.deletes(gone)
+		out.Err = err
+		return
+	}
+	if len(pods) > 0 {
+		names := make([]string, 0, len(pods))
+		for i := range pods {
+			names = append(names, pods[i].Name)
 		}
-		out.Err = errors.Join(out.Err, writeOf("Etcd "+etcd.Name(), err))
+		slices.Sort(names)
+		out.deletes(gone + " once its pods have ended: " + strings.Join(names, ", "))
+		out.Again = podsAgain
+		return
+	}
+	out.deletes(gone)
+	if out.Err = r.reclaimClaims(ctx, cp, memory); out.Err == nil {
+		out.Released, out.Err = r.release(ctx, cp)
 	}
 }
 

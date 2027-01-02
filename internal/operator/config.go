@@ -67,6 +67,7 @@ type ControllersConfig struct {
 	ComponentCredential ControllerConfig `json:"componentCredential"`
 	Backup              ControllerConfig `json:"backup"`
 	BackupRehearsal     ControllerConfig `json:"backupRehearsal"`
+	DatastoreMembers    ControllerConfig `json:"datastoreMembers"`
 	DatastoreSample     ControllerConfig `json:"datastoreSample"`
 	DatastoreSpace      ControllerConfig `json:"datastoreSpace"`
 	DatastoreEncryption ControllerConfig `json:"datastoreEncryption"`
@@ -121,8 +122,8 @@ func DefaultConfig() Config {
 		Fleet: FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5, MaxConcurrentRestoreRehearsals: 5},
 		Controllers: ControllersConfig{
 			KubeconfigRequest: ControllerConfig{10}, ComponentCredential: ControllerConfig{10}, Backup: ControllerConfig{10}, BackupRehearsal: ControllerConfig{10},
-			DatastoreSample: ControllerConfig{10}, DatastoreSpace: ControllerConfig{10}, DatastoreEncryption: ControllerConfig{10}, ControlPlane: ControllerConfig{20}, Tenant: ControllerConfig{10},
-			Health: ControllerConfig{100}, HealthNodes: ControllerConfig{100}, Rehearsal: ControllerConfig{10},
+			DatastoreMembers: ControllerConfig{10}, DatastoreSample: ControllerConfig{10}, DatastoreSpace: ControllerConfig{10}, DatastoreEncryption: ControllerConfig{10},
+			ControlPlane: ControllerConfig{20}, Tenant: ControllerConfig{10}, Health: ControllerConfig{100}, HealthNodes: ControllerConfig{100}, Rehearsal: ControllerConfig{10},
 		},
 		Network: egress.Default(),
 		Defaults: DefaultsConfig{Resources: map[string]lodiav1alpha1.Resources{
@@ -246,13 +247,10 @@ func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
 }
 
 // validateNetwork refuses what the dry run of TryNetwork cannot.
-// That is a rule that the API server admits and some engines turn against the control plane, and a section that cuts pods off from DNS or the management API.
+// That is a rule that the API server admits and some engines turn against the control plane, and a section that cuts pods off from DNS.
 func validateNetwork(n egress.Network) error {
 	if len(n.DNSPorts) == 0 {
 		return errors.New("network.dnsPorts is empty, want the target ports of the cluster's DNS: without one no control plane pod resolves a name")
-	}
-	if len(n.ManagementAPIPorts) == 0 {
-		return errors.New("network.managementAPIPorts is empty, want the ports the management API server serves on: without one etcd's sidecar and the compaction Job cannot reach it")
 	}
 	for i, prefix := range n.BlockCIDRs {
 		if !prefix.IsValid() {

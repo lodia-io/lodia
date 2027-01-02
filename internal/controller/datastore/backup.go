@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
@@ -26,7 +27,6 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
@@ -37,13 +37,12 @@ const (
 	BackupFieldManager = "lodia/" + BackupName
 )
 
-// BackupReconciler answers for each Backup why it cannot be taken: no Etcd has a store.
+// BackupReconciler answers for each Backup why it cannot be taken: no etcd has a store.
 type BackupReconciler struct {
 	client.Client
 	// Reader must not be a cache.
 	Reader client.Reader
 	Events events.EventRecorder
-	Druid  *etcddruid.Engine
 }
 
 func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -53,7 +52,7 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		For(&lodiav1alpha1.Backup{}, builder.WithPredicates(ownWatch)).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.backupsOf), builder.WithPredicates(sourceWatch)).
-		Watches(r.Druid.StoreObject(), handler.EnqueueRequestsFromMapFunc(r.backupsOfEtcd), builder.WithPredicates(r.Druid.StoreChanged())).
+		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.backupsOfEtcd), builder.WithPredicates(comesOrGoes)).
 		Complete(r)
 }
 
@@ -88,9 +87,9 @@ func (r *BackupReconciler) backupsOf(ctx context.Context, cp client.Object) []re
 	return requests
 }
 
-func (r *BackupReconciler) backupsOfEtcd(ctx context.Context, etcd client.Object) []reconcile.Request {
+func (r *BackupReconciler) backupsOfEtcd(ctx context.Context, set client.Object) []reconcile.Request {
 	var requests []reconcile.Request
-	for _, source := range r.Druid.ControlPlaneOf(ctx, etcd) {
+	for _, source := range wake.Labelled(ctx, set) {
 		requests = append(requests, r.backupsOf(ctx, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: source.Namespace, Name: source.Name}})...)
 	}
 	return requests
@@ -99,7 +98,7 @@ func (r *BackupReconciler) backupsOfEtcd(ctx context.Context, etcd client.Object
 // +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=backups/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
-// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
@@ -119,7 +118,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	if !held || restore.Final(backup, meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)) {
 		return ctrl.Result{}, nil
 	}
-	source, etcd, err := r.source(ctx, backup)
+	source, set, err := r.source(ctx, backup)
 	if err != nil {
 		return ctrl.Result{}, r.retry(ctx, backup, err)
 	}
@@ -128,10 +127,10 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	switch {
 	case source == nil:
 		ready.Reason, ready.Message = lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+name
-	case etcd == nil:
+	case set == nil:
 		ready.Reason, ready.Message = lodiav1alpha1.ReasonWaitingForDatastore, sealable(source)
 	default:
-		ready.Reason, ready.Message = lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s of ControlPlane %s has no backup store", etcd.Name(), name)
+		ready.Reason, ready.Message = lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("StatefulSet %s of ControlPlane %s has no backup store", set.Name, name)
 	}
 	return ctrl.Result{}, r.writeReady(ctx, backup, ready)
 }
@@ -153,29 +152,18 @@ func (r *BackupReconciler) retry(ctx context.Context, backup *lodiav1alpha1.Back
 	return errors.Join(err, r.writeReady(ctx, backup, standing))
 }
 
-// source is the ControlPlane that the Backup names with the Etcd that it controls, each nil where there is none.
-func (r *BackupReconciler) source(ctx context.Context, backup *lodiav1alpha1.Backup) (*lodiav1alpha1.ControlPlane, *etcddruid.Store, error) {
+// source is the ControlPlane that the Backup names with the StatefulSet of its etcd, each nil where there is none.
+func (r *BackupReconciler) source(ctx context.Context, backup *lodiav1alpha1.Backup) (*lodiav1alpha1.ControlPlane, *appsv1.StatefulSet, error) {
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: backup.Spec.ControlPlaneRef.Name}, cp); err != nil {
 		return nil, nil, client.IgnoreNotFound(err)
 	}
 	source := sourceReads(cp)
-	etcd, err := r.sourceEtcd(ctx, source)
-	return source, etcd, err
+	set, err := ownEtcd(ctx, r.Client, source)
+	return source, set, err
 }
 
-func (r *BackupReconciler) sourceEtcd(ctx context.Context, source *lodiav1alpha1.ControlPlane) (*etcddruid.Store, error) {
-	etcd, err := r.Druid.Get(ctx, r.Client, source)
-	if err != nil || etcd == nil {
-		return nil, err
-	}
-	if !etcd.ControlledBy(source) {
-		return nil, nil
-	}
-	return etcd, nil
-}
-
-// sealable is what a source without an Etcd waits for.
+// sealable is what a source without an etcd waits for.
 func sealable(source *lodiav1alpha1.ControlPlane) string {
 	ready := meta.FindStatusCondition(source.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	switch {
@@ -190,7 +178,7 @@ func sealable(source *lodiav1alpha1.ControlPlane) string {
 	case ready.ObservedGeneration != source.Generation:
 		return fmt.Sprintf("DatastoreReady of %s does not cover its last edit yet", source.Name)
 	}
-	return fmt.Sprintf("ControlPlane %s controls no Etcd %s", source.Name, contract.EtcdName(source.Name))
+	return fmt.Sprintf("ControlPlane %s controls no StatefulSet %s", source.Name, contract.EtcdName(source.Name))
 }
 
 func (r *BackupReconciler) setFinalizer(ctx context.Context, backup *lodiav1alpha1.Backup, held bool) error {

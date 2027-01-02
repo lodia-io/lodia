@@ -1163,50 +1163,12 @@ func TestAHeldPasssOwnWriteIsNoVerdictOnTheGrants(t *testing.T) {
 	expect(t, "a process without a verdict has not learnt of", untold, []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonRefusedBeforeHold})
 }
 
-func TestAnotherWriteOfAnObjectHasAVerdictOfItsOwn(t *testing.T) {
-	const (
-		condition = lodiav1alpha1.ConditionDatastoreReady
-		asked     = "the API server refuses the request on a: forbidden: denied by a policy"
-		wouldBe   = "a dry run shows that the API server would refuse the next write of ConfigMap a: forbidden: denied by a policy"
-	)
-	cp := controlPlane(t)
-	c := started()
-	own := objectwrite.Object{Render: file(cp, "a", "1"), Condition: condition}
-	request := own
-	request.Named, request.Apart = "the request on a", true
-
-	ctx, pass := c.pass(t, cp, false)
-	pass.Apply(ctx, own)
-	pass.Judge(request, objectwrite.Result{Refused: denied})
-	pass.Whole(condition)
-	expect(t, "after a refused request there is", standing(pass, condition), []string{"complete: true", "Refused: " + asked})
-
-	ctx, pass = c.pass(t, cp, false)
-	pass.Apply(ctx, own)
-	expect(t, "after a pass whose request got no answer there is", standing(pass, condition), []string{"complete: true", "Refused: " + asked})
-
-	own.Always, own.Grant = true, file(cp, "a", "2")
-	c.on["dry run of ConfigMap a"] = func() error { return denied }
-	ctx, pass = c.pass(t, cp, true)
-	pass.Apply(ctx, own)
-	pass.Judge(request, objectwrite.Result{Refused: denied})
-	pass.Whole(condition)
-	if err := pass.Try(ctx, own); !errors.Is(err, denied) {
-		t.Fatalf("a refused dry run beside a refused request returned %v", err)
-	}
-	expect(t, "after a held pass whose request and dry run are refused there is", standing(pass, condition), []string{"complete: true", "Refused: " + asked + "; " + wouldBe})
-
-	ctx, pass = c.pass(t, cp, true)
-	pass.Apply(ctx, own)
-	pass.Whole(condition)
-	expect(t, "after a pass that has nothing to request there is", standing(pass, condition), []string{"complete: true", "Refused: " + wouldBe})
-}
-
 func TestTheRefusalOfARepairStandsBesideThatOfTheApplyUntilNoneIsOwed(t *testing.T) {
 	const (
 		condition = lodiav1alpha1.ConditionAPIServerReady
 		unapplied = "Refused: the API server refuses Deployment main: forbidden: denied by a policy"
 		both      = "Refused: the API server refuses Deployment main, the restart of Deployment main: forbidden: denied by a policy"
+		beside    = "Refused: the API server refuses the restart of Deployment main: forbidden: denied by a policy; a dry run shows that the API server would refuse the next write of Deployment main: forbidden: denied by a policy"
 	)
 	cp := controlPlane(t)
 	c := started()
@@ -1235,6 +1197,16 @@ func TestTheRefusalOfARepairStandsBesideThatOfTheApplyUntilNoneIsOwed(t *testing
 		pass.Whole(condition)
 		expect(t, "after a repair that "+step.name+" there is", standing(pass, condition), []string{"complete: true", step.says})
 	}
+	o.Repair = restart("later")
+	c.on["patch of Deployment main"] = func() error { return denied }
+	c.on["dry run of Deployment main"] = func() error { return denied }
+	ctx, pass = c.pass(t, cp, true)
+	pass.Repair(ctx, o)
+	pass.Whole(condition)
+	if err := pass.Try(ctx, o); !errors.Is(err, denied) {
+		t.Fatalf("a refused dry run beside a refused repair returned %v", err)
+	}
+	expect(t, "after a held pass whose repair and dry run are refused there is", standing(pass, condition), []string{"complete: true", beside})
 }
 
 func judged(condition string, renders ...client.Object) []objectwrite.Object {

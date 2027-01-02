@@ -144,6 +144,8 @@ controllers:
     concurrentSyncs: 10
   backupRehearsal:
     concurrentSyncs: 10
+  datastoreMembers:
+    concurrentSyncs: 10
   datastoreSample:
     concurrentSyncs: 10
   datastoreSpace:

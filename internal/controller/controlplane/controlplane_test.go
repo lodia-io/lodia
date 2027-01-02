@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -25,7 +24,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -36,7 +34,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -51,7 +49,7 @@ var k8s client.WithWatch
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the tests of the builder's pass")
-	env := buildertest.Start(testenv.Options{})
+	env := testenv.Start(testenv.Options{})
 	k8s = env.Client
 	if err := buildertest.Node(context.Background(), k8s, "node", "192.0.2.10"); err != nil {
 		env.Fatal("node", err)
@@ -209,49 +207,44 @@ func TestANewTenantPausedOrDeletedSinceItsReadGetsNoFinalizerAndThePassGoesByTha
 	}
 }
 
-func TestThePassThatFindsTheFirstReadyMemberWritesTheDeployments(t *testing.T) {
-	classed := onClass(t, "builder-first-member")
-	for _, row := range []struct {
-		name    string
-		through func(*testing.T) client.WithWatch
-		fails   func(error) bool
-	}{
-		{"and marks the Etcd", func(*testing.T) client.WithWatch { return k8s }, nil},
-		{"while the Etcd refuses the mark", refusingTheEtcd, apistatus.Refused},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			cp := controlPlane(t, classed)
-			b := operatorAt(k8s, revisionA)
-			buildertest.Decide(t, b, cp)
-			for range 2 {
-				mustPass(t, b, cp)
-				if d := deployment(t, cp, lodiav1alpha1.APIServerComponent); d != nil {
-					t.Fatal("the API server's Deployment is written before a member of etcd was ready")
-				}
-				if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonProvisioning {
-					t.Fatalf("DatastoreReady is %+v, want it Provisioning", c)
-				}
-				if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore {
-					t.Fatalf("APIServerReady is %+v, want False WaitingForDatastore", c)
-				}
-			}
-			testenv.Eventually(t, func() error { return druidtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name) })
+func TestThePassThatFindsTheFirstClusterOnRecordWritesTheDeployments(t *testing.T) {
+	cp := controlPlane(t, onClass(t, "builder-first-cluster"))
+	b := operatorAt(k8s, revisionA)
+	buildertest.Decide(t, b, cp)
+	waits := func(when string) {
+		t.Helper()
+		mustPass(t, b, cp)
+		if d := deployment(t, cp, lodiav1alpha1.APIServerComponent); d != nil {
+			t.Fatalf("the API server's Deployment is written %s", when)
+		}
+		if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonProvisioning {
+			t.Fatalf("DatastoreReady is %+v %s, want it Provisioning", c, when)
+		}
+		if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore {
+			t.Fatalf("APIServerReady is %+v %s, want False WaitingForDatastore", c, when)
+		}
+	}
+	waits("by the pass that creates the etcd")
+	waits("before a member of etcd has a pod")
+	set := etcdOf(t, cp)
+	set.Status = appsv1.StatefulSetStatus{ObservedGeneration: set.Generation, Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1, UpdatedReplicas: 1}
+	if err := k8s.Status().Update(t.Context(), set); err != nil {
+		t.Fatal(err)
+	}
+	waits("beside a ready pod and no cluster on record")
+	testenv.Eventually(t, func() error { return etcdtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name) })
 
-			var requests testenv.Requests
-			if _, err := pass(t.Context(), operatorAt(requests.Writes(row.through(t)), revisionA), cp); row.fails == nil && err != nil || row.fails != nil && !row.fails(err) {
-				t.Errorf("the pass returned %v", err)
-			}
-			expectDeploymentsAndOneStatus(t, requests.Take())
-			if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionTrue {
-				t.Errorf("DatastoreReady is %+v, want True", c)
-			}
-		})
+	var requests testenv.Requests
+	mustPass(t, operatorAt(requests.Writes(k8s), revisionA), cp)
+	expectDeploymentsAndOneStatus(t, requests.Take())
+	if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionTrue {
+		t.Errorf("DatastoreReady is %+v, want True", c)
 	}
 }
 
 func TestTheDeploymentsGoOnWhateverBecomesOfAnEtcdThatHasServed(t *testing.T) {
 	stays := func(*testing.T, *lodiav1alpha1.ControlPlane) {}
-	refused := func(t *testing.T, b *controlplane.Reconciler) { b.Client = refusingTheEtcd(t) }
+	refused := func(t *testing.T, b *controlplane.Reconciler) { b.Client = refusingTheStatefulSet(t) }
 	for _, row := range []struct {
 		name    string
 		change  func(*testing.T, *lodiav1alpha1.ControlPlane)
@@ -261,21 +254,18 @@ func TestTheDeploymentsGoOnWhateverBecomesOfAnEtcdThatHasServed(t *testing.T) {
 		message string
 	}{
 		{"it is refused", stays, refused, apistatus.Refused, metav1.ConditionTrue, "has quorum"},
-		{"its claims cannot be listed", stays, func(_ *testing.T, b *controlplane.Reconciler) {
-			b.Datastore.Reader = unlisted("PersistentVolumeClaimList")
-		}, apierrors.IsServiceUnavailable, metav1.ConditionTrue, "has quorum"},
-		{"no member of it is ready", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+		{"no member of it serves", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			buildertest.SetQuorum(t, k8s, cp, false)
-		}, nil, nil, metav1.ConditionFalse, "has 0 of 1 members ready"},
+		}, nil, nil, metav1.ConditionFalse, "has 0 of 1 members serving"},
 		{"a Secret that it mounts is missing, and it refuses the next certificates", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			buildertest.DeleteSecret(t, k8s, cp, contract.EtcdCertificateSecretName(cp.Name, contract.EtcdServerRole, 1))
-		}, refused, apistatus.Refused, metav1.ConditionFalse, "Secrets Etcd dev-etcd mounts do not exist"},
+		}, refused, apistatus.Refused, metav1.ConditionFalse, "Secrets StatefulSet dev-etcd mounts do not exist"},
 		{"it is being deleted", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			holdEtcd(t, cp)
 			if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
 				t.Fatal(err)
 			}
-		}, nil, nil, metav1.ConditionFalse, "Etcd dev-etcd is being deleted"},
+		}, nil, nil, metav1.ConditionFalse, "StatefulSet dev-etcd is being deleted"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := ran(t)
@@ -314,7 +304,7 @@ func TestNoDeploymentIsWrittenBesideTheEtcdOfAnother(t *testing.T) {
 	mustPass(t, b, cp)
 	for _, component := range buildertest.Components {
 		if deployment(t, cp, component) != nil {
-			t.Errorf("the Deployment of %s is written beside the Etcd of another ControlPlane", component)
+			t.Errorf("the Deployment of %s is written beside the etcd of another ControlPlane", component)
 		}
 	}
 	if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore {
@@ -331,7 +321,9 @@ func TestASlotIsKeptWhileAnEtcdRollsThatTheCacheLacks(t *testing.T) {
 		}
 		return nil
 	}
+	const nextHelper = "registry.example/lodia-etcd:next"
 	release := operatorAt(k8s, revisionB)
+	release.Datastore.HelperImage = nextHelper
 	for range 2 {
 		mustPass(t, release, cp)
 	}
@@ -342,17 +334,19 @@ func TestASlotIsKeptWhileAnEtcdRollsThatTheCacheLacks(t *testing.T) {
 		t.Fatal("the tenant has no slot while its etcd rolls")
 	}
 
-	mustPass(t, operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		if _, ok := obj.(*druidv1alpha1.Etcd); ok {
-			return apierrors.NewNotFound(druidv1alpha1.Resource("etcds"), key.Name)
+	lacking := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*appsv1.StatefulSet); ok {
+			return apierrors.NewNotFound(appsv1.Resource("statefulsets"), key.Name)
 		}
 		return c.Get(ctx, key, obj, opts...)
-	}}), revisionB), cp)
+	}}), revisionB)
+	lacking.Datastore.HelperImage = nextHelper
+	mustPass(t, lacking, cp)
 	if slot() == nil {
 		t.Errorf("status.maintenance is %+v, want the slot kept while the etcd rolls", get(t, cp).Status.Maintenance)
 	}
 
-	if err := druidtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
+	if err := etcdtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
 		t.Fatal(err)
 	}
 	mustPass(t, release, cp)
@@ -531,7 +525,9 @@ func TestAPartThatFailsOrHangsLeavesTheNextItsTimeAndTheStatusItsWrite(t *testin
 			buildertest.TakeUp(t, k8s, cp)
 			until := map[string]time.Time{}
 			b := operatorAt(applying(t, func(ctx context.Context, kind, _ string) error {
-				until[kind], _ = ctx.Deadline()
+				if _, began := until[kind]; !began {
+					until[kind], _ = ctx.Deadline()
+				}
 				if kind == "Service" {
 					return row.err
 				}
@@ -548,8 +544,8 @@ func TestAPartThatFailsOrHangsLeavesTheNextItsTimeAndTheStatusItsWrite(t *testin
 			if result, err := pass(t.Context(), b, cp); !errors.Is(err, row.err) || result != (ctrl.Result{}) {
 				t.Errorf("the pass returned %+v, %v, want %v without a time", result, err, row.err)
 			}
-			if exposes, stores, deploys := until["Service"], until["Etcd"], until["Deployment"]; exposes.IsZero() || !stores.After(exposes) || !deploys.After(stores) {
-				t.Errorf("the Services had time until %s, the Etcd until %s and the Deployments until %s, want each part a deadline of its own", exposes, stores, deploys)
+			if exposes, stores, deploys := until["Service"], until["StatefulSet"], until["Deployment"]; exposes.IsZero() || !stores.After(exposes) || !deploys.After(stores) {
+				t.Errorf("the Services had time until %s, the StatefulSet until %s and the Deployments until %s, want each part a deadline of its own", exposes, stores, deploys)
 			}
 			if left < 50*time.Second {
 				t.Errorf("the run over the certificates had %s left when it listed the Secrets, want a minute of its own", left)
@@ -848,20 +844,15 @@ func TestAReleaseWaitsUntilTheStatefulSetCountsEveryMemberOfEtcd(t *testing.T) {
 	cp := ran(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})
-	count := func(ready int32) {
+	serve := func(options ...etcdtest.Option) {
 		t.Helper()
-		sts, err := druidtest.StatefulSet(t.Context(), k8s, etcdOf(t, cp))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sts.Status.ReadyReplicas, sts.Status.AvailableReplicas = ready, ready
-		if err := k8s.Status().Update(t.Context(), sts); err != nil {
+		if err := etcdtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name, options...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	release := operatorAt(k8s, revisionB)
 
-	count(2)
+	serve(etcdtest.Down(2))
 	mustPass(t, release, cp)
 	expectRevisions(t, cp, revisionA, revisionA)
 	if err := expectProgressing(t, cp, revisionA, lodiav1alpha1.ReasonRollingOut); err != nil {
@@ -871,17 +862,18 @@ func TestAReleaseWaitsUntilTheStatefulSetCountsEveryMemberOfEtcd(t *testing.T) {
 		t.Errorf("Progressing says %q, want it to end with %q", c.Message, waits)
 	}
 
-	count(3)
+	serve()
 	mustPass(t, release, cp)
 	expectRevisions(t, cp, revisionB, "")
 }
 
-func TestAReleaseWaitsUntilEtcdDruidHasServedTheEtcd(t *testing.T) {
+func TestAReleaseWaitsUntilTheStatefulSetsStatusIsOfItsNewestTemplate(t *testing.T) {
 	cp := ran(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})
-	asked := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+druidv1alpha1.DruidOperationAnnotation+`":"`+druidv1alpha1.DruidOperationReconcile+`"}}}`))
-	if err := k8s.Patch(t.Context(), etcdOf(t, cp), asked, client.FieldOwner("kubectl-annotate")); err != nil {
+	set := etcdOf(t, cp)
+	set.Spec.MinReadySeconds = 1
+	if err := k8s.Update(t.Context(), set); err != nil {
 		t.Fatal(err)
 	}
 	release := operatorAt(k8s, revisionB)
@@ -892,7 +884,7 @@ func TestAReleaseWaitsUntilEtcdDruidHasServedTheEtcd(t *testing.T) {
 		t.Errorf("Progressing says %q, want %q", c.Message, says)
 	}
 
-	if err := druidtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
+	if err := etcdtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
 		t.Fatal(err)
 	}
 	mustPass(t, release, cp)
@@ -1023,10 +1015,10 @@ func expectDeploymentsAndOneStatus(t *testing.T, sent []string) {
 	}
 }
 
-func refusingTheEtcd(t *testing.T) client.WithWatch {
+func refusingTheStatefulSet(t *testing.T) client.WithWatch {
 	return applying(t, func(_ context.Context, kind, name string) error {
-		if kind == "Etcd" {
-			return apierrors.NewForbidden(druidv1alpha1.Resource("etcds"), name, errors.New("denied by a policy"))
+		if kind == "StatefulSet" {
+			return apierrors.NewForbidden(appsv1.Resource("statefulsets"), name, errors.New("denied by a policy"))
 		}
 		return nil
 	})
@@ -1194,9 +1186,9 @@ func removeTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}
 }
 
-func etcdOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) *druidv1alpha1.Etcd {
+func etcdOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) *appsv1.StatefulSet {
 	t.Helper()
-	etcd := &druidv1alpha1.Etcd{}
+	etcd := &appsv1.StatefulSet{}
 	switch err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, etcd); {
 	case apierrors.IsNotFound(err):
 		return nil

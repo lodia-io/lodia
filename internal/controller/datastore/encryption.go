@@ -277,19 +277,6 @@ func (r *EncryptionReconciler) pass(ctx context.Context, cp *lodiav1alpha1.Contr
 	return nil
 }
 
-// ownEtcd is nil where cp has no StatefulSet of etcd, or another owner's has its name.
-func ownEtcd(ctx context.Context, c client.Reader, cp *lodiav1alpha1.ControlPlane) (*appsv1.StatefulSet, error) {
-	set := &appsv1.StatefulSet{}
-	name := contract.EtcdName(cp.Name)
-	if err := client.IgnoreNotFound(c.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, set)); err != nil {
-		return nil, fmt.Errorf("read StatefulSet %s: %w", name, err)
-	}
-	if !metav1.IsControlledBy(set, cp) {
-		return nil, nil
-	}
-	return set, nil
-}
-
 // serving finds the etcd of cp, and the pod of its first member that serves.
 func serving(ctx context.Context, c client.Reader, cp *lodiav1alpha1.ControlPlane) (*appsv1.StatefulSet, *corev1.Pod, error) {
 	set, err := ownEtcd(ctx, c, cp)

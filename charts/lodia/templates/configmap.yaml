@@ -24,7 +24,7 @@ data:
         concurrentSyncs: {{ toJson $controller.concurrentSyncs }}
       {{- end }}
     network:
-      {{- toYaml .Values.network | nindent 6 }}
+      {{- toYaml (omit .Values.network "managementAPIPorts") | nindent 6 }}
     {{- $resources := dict }}
     {{- range $container := list "kube-apiserver" "kube-controller-manager" "kube-scheduler" "konnectivity-server" "tunnel" "lodia-signer" "konnectivity-gate" "audit" "etcd" "etcd-backup-restore" }}
     {{- $_ := set $resources $container dict }}

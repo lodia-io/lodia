@@ -50,8 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
-	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/secretcache"
 	"go.lodia.io/lodia/internal/testenv"
@@ -126,7 +125,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "find the Gateway API module:", err)
 		os.Exit(1)
 	}
-	env := buildertest.Start(testenv.Options{
+	env := testenv.Start(testenv.Options{
 		Scheme:                 operator.Scheme(),
 		CRDDirs:                []string{filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard"), filepath.Join("testdata", "envoy-gateway")},
 		EnforceOwnerReferences: true,
@@ -158,14 +157,14 @@ func TestMain(m *testing.M) {
 	if err := built.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
-	if err := druidtest.SetupWithManager(mgr, k8s); err != nil {
-		env.Fatal("etcd-druid's stand-in", err)
+	if err := etcdtest.SetupWithManager(mgr, k8s); err != nil {
+		env.Fatal("etcd's stand-in", err)
 	}
 	copies := startCopies(env)
 	newRehearsal = func() *workloads.RehearsalReconciler {
 		return &workloads.RehearsalReconciler{
 			Client: mgr.GetClient(), Reader: apiReader, Secrets: secrets, Clock: rehearsalClock, SignerImage: signerImage,
-			Network: network, Resources: resources, Druid: &etcddruid.Engine{}, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: copies.dial,
+			Network: network, Resources: resources, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: copies.dial,
 		}
 	}
 	startedRehearsal = func() (*workloads.RehearsalReconciler, error) {
@@ -652,9 +651,8 @@ func TestWhatThePlatformSetsUnderNetworkReachesThePoliciesOfATenant(t *testing.T
 	pause(t, cp)
 	blocked := netip.MustParsePrefix("198.51.100.0/24")
 	platform := egress.Network{
-		DNSPorts:           []int32{5353},
-		BlockCIDRs:         []netip.Prefix{blocked},
-		ManagementAPIPorts: []int32{6443},
+		DNSPorts:   []int32{5353},
+		BlockCIDRs: []netip.Prefix{blocked},
 		APIServerEgress: []networkingv1.NetworkPolicyEgressRule{{
 			To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "203.0.113.0/24"}}},
 			Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8443))}},

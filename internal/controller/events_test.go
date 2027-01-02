@@ -176,21 +176,6 @@ func asTheOperator(t *testing.T, k8s client.Client, cfg *rest.Config) *rest.Conf
 		role.Name = "operator-" + role.Name
 		bind(t, k8s, role, user)
 	}
-	druid := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "etcd-druid"}}
-	deployment := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: "lodia-etcd-druid", Namespace: druid.Name},
-		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, ResourceNames: []string{"etcd-druid"}, Verbs: []string{"get"}}},
-	}
-	binding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "lodia-etcd-druid", Namespace: druid.Name},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: deployment.Name},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
-	}
-	for _, obj := range []client.Object{druid, deployment, binding} {
-		if err := k8s.Create(t.Context(), obj); err != nil {
-			t.Fatal(err)
-		}
-	}
 	allowed(t, k8s, user, "", "create")
 	operator := rest.CopyConfig(cfg)
 	operator.Impersonate = rest.ImpersonationConfig{UserName: user}

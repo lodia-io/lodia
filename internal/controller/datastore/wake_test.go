@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -34,7 +34,7 @@ func TestAMessageBringsTheBuilderAPassOnlyFromAConditionThatItDoesNotWrite(t *te
 	createClass(t, newClass("speaks", "Retain"))
 	create(t, controlPlane(ns, name, "speaks"))
 	waitEtcd(t, ns, name, namesGeneration(1))
-	readyOn(t, ns, name, 1)
+	readyOn(t, ns, name)
 	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum")
 	key := client.ObjectKey{Namespace: ns, Name: name}
 	cp := getControlPlane(t, ns, name)
@@ -92,10 +92,8 @@ func TestADenialInOtherWordsAtEachTryIsRetriedByTheBackOffAlone(t *testing.T) {
 	t.Run("the builder", func(t *testing.T) {
 		ns := namespace(t)
 		const name = "counted"
-		denials := countDenials(t, ns, admissionregistrationv1.Create, druidv1alpha1.SchemeGroupVersion, "etcds", func() error {
-			return k8s.Create(t.Context(), &druidv1alpha1.Etcd{
-				ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}, Spec: druidv1alpha1.EtcdSpec{Replicas: 1, Labels: map[string]string{"app": "etcd"}},
-			}, client.DryRunAll)
+		denials := countDenials(t, ns, admissionregistrationv1.Create, appsv1.SchemeGroupVersion, "statefulsets", func() error {
+			return k8s.Create(t.Context(), plainSet(ns, "probe"), client.DryRunAll)
 		})
 		createClass(t, newClass("counts", "Retain"))
 		create(t, controlPlane(ns, name, "counts"))

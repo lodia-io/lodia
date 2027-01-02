@@ -399,7 +399,6 @@ func (f *fleet) rest() {
 	}
 	f.tenants.record.reset()
 	s := sample(f.op)
-	refreshed := f.platform.refresh.Load()
 	time.Sleep(restWindow)
 	peak, last, _ := s.end()
 	after, err := f.op.read(f.t.Context())
@@ -410,8 +409,8 @@ func (f *fleet) rest() {
 	d := diff(before, after)
 	secrets := float64(d.requests["get secrets"]) / restWindow.Seconds()
 	f.report("at rest, %d tenants, over %s: %.1f requests/s to the API server: %s", f.size, restWindow, float64(total(d.requests))/restWindow.Seconds(), counts(d.requests, restWindow))
-	f.report("at rest: uncached Secret reads %.1f/s, %.2f per tenant per 5 s; status writes %.2f/s; etcd-druid's refresh %.1f status writes/s",
-		secrets, secrets*5/float64(f.size), float64(d.requests[statusWrites])/restWindow.Seconds(), float64(f.platform.refresh.Load()-refreshed)/restWindow.Seconds())
+	f.report("at rest: uncached Secret reads %.1f/s, %.2f per tenant per 5 s; status writes %.2f/s",
+		secrets, secrets*5/float64(f.size), float64(d.requests[statusWrites])/restWindow.Seconds())
 	if n := d.requests["get secrets"]; n > 0 {
 		f.t.Errorf("at rest the operator sent %d reads of Secrets in %s, want none: Tenant, health, health-nodes and the etcd sampler read them from memory", n, restWindow)
 	}
@@ -638,7 +637,7 @@ func (f *fleet) wave() {
 	settings.Version, settings.MaxConcurrentRollouts = nextVersion, f.size
 	s := f.start(settings)
 	revision, err := operator.Inputs{Config: operator.DefaultConfig(), Version: nextVersion, SignerImage: "registry.example/lodia-signer:fleet", ExecImage: "registry.example/lodia-exec:fleet",
-		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, OperatorNamespace: operatorNamespace}.Revision()
+		EtcdHelperImage: helperImage, OperatorNamespace: operatorNamespace}.Revision()
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -740,7 +739,7 @@ func (f *fleet) defaultWave() {
 	settings.Version = thirdVersion
 	s := f.start(settings)
 	revision, err := operator.Inputs{Config: operator.DefaultConfig(), Version: thirdVersion, SignerImage: "registry.example/lodia-signer:fleet", ExecImage: "registry.example/lodia-exec:fleet",
-		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, OperatorNamespace: operatorNamespace}.Revision()
+		EtcdHelperImage: helperImage, OperatorNamespace: operatorNamespace}.Revision()
 	if err != nil {
 		f.t.Fatal(err)
 	}

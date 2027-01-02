@@ -25,13 +25,10 @@ type Network struct {
 	// APIServerEgress and StoreEgress, for etcd's pods, come on top of the public networks.
 	APIServerEgress []networkingv1.NetworkPolicyEgressRule `json:"apiServerEgress,omitempty"`
 	StoreEgress     []networkingv1.NetworkPolicyEgressRule `json:"storeEgress,omitempty"`
-	// ManagementAPIPorts are for etcd's sidecar and the compaction Job.
-	ManagementAPIPorts []int32 `json:"managementAPIPorts,omitempty"`
 }
 
 func Default() Network {
-	// 443 is the kubernetes Service's port, for an engine that checks a rule before the address is rewritten, and 6443 the API server's own.
-	return Network{DNSPorts: []int32{53}, ManagementAPIPorts: []int32{443, 6443}}
+	return Network{DNSPorts: []int32{53}}
 }
 
 var private = []netip.Prefix{
@@ -64,15 +61,6 @@ func (n Network) DNSOverUDP() []networkingv1.NetworkPolicyEgressRule {
 	for _, number := range n.DNSPorts {
 		ports = append(ports, port(corev1.ProtocolUDP, number))
 	}
-	return portsAlone(ports)
-}
-
-func (n Network) ManagementAPI() []networkingv1.NetworkPolicyEgressRule {
-	var ports []networkingv1.NetworkPolicyPort
-	for _, number := range n.ManagementAPIPorts {
-		ports = append(ports, port(corev1.ProtocolTCP, number))
-	}
-	// The address is the node's or the cloud's, and no peer names that on every engine.
 	return portsAlone(ports)
 }
 

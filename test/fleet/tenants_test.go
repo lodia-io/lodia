@@ -34,7 +34,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/tenant"
-	"go.lodia.io/lodia/internal/etcddruid"
 )
 
 const (
@@ -174,11 +173,10 @@ func (s *tenantServer) tenant(namespace string) *stubTenant {
 
 func (s *tenantServer) classify(name string) (*stubTenant, string) {
 	labels := strings.Split(name, ".")
-	etcd, _ := etcddruid.Endpoint(contract.EtcdName(controlPlaneName))
 	switch {
 	case len(labels) == 3 && labels[2] == "svc" && labels[0] == lodiav1alpha1.APIServerServiceName(controlPlaneName):
 		return s.tenant(labels[1]), pathService
-	case len(labels) == 3 && labels[2] == "svc" && labels[0] == etcd:
+	case len(labels) == 3 && labels[2] == "svc" && labels[0] == contract.EtcdClientServiceName(controlPlaneName):
 		return s.tenant(labels[1]), pathEtcd
 	case len(labels) == 4 && labels[2]+"."+labels[3] == hostSuffix:
 		switch labels[0] {

@@ -71,7 +71,7 @@ func digest(fields *metav1.FieldsV1) string {
 }
 
 func contentOf(sent *unstructured.Unstructured) (string, error) {
-	// Every write of etcd-druid's moves the version that an apply of the Etcd is locked on, and only its first apply names no UID.
+	// Every write of the members' controller moves the version that an apply of the StatefulSet is locked on, and only its first apply names no UID.
 	version, uid := sent.GetResourceVersion(), sent.GetUID()
 	defer func() {
 		sent.SetResourceVersion(version)

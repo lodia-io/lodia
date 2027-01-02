@@ -6,7 +6,6 @@ package controlplane_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -31,16 +29,16 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/discovery"
+	"go.lodia.io/lodia/internal/etcd/etcdtest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
 const (
-	apiServersFirst = "the ControlPlane is being deleted: the API servers end first, within two minutes, and the Etcd goes after them"
+	apiServersFirst = "the ControlPlane is being deleted: the API servers end first, within two minutes, and the StatefulSet goes after them"
 
 	scale        = "patch Deployment dev-kube-apiserver"
 	balancer     = "delete Service dev-kube-apiserver"
 	konnectivity = "delete Service dev-konnectivity"
-	label        = "patch PersistentVolumeClaim dev-etcd-dev-etcd-0"
 	statusWrite  = "patch status of ControlPlane dev"
 )
 
@@ -94,7 +92,7 @@ func TestTheEtcdOfADeletedTenantGoesOnceNoAPIServerNeedsIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			if stands := etcdOf(t, cp) != nil; stands == row.goes {
-				t.Fatalf("the Etcd stands: %t, want %t", stands, !row.goes)
+				t.Fatalf("the StatefulSet stands: %t, want %t", stands, !row.goes)
 			}
 			if row.goes {
 				return
@@ -111,11 +109,7 @@ func TestTheEtcdOfADeletedTenantGoesOnceNoAPIServerNeedsIt(t *testing.T) {
 
 func TestTheFirstPassThatActsOnADeletionDoesAllThatWaitsForNothing(t *testing.T) {
 	onNodePorts := func(*lodiav1alpha1.ControlPlaneSpec) {}
-	highlyAvailable := func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		balanced(spec)
-		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
-	}
-	all := []string{scale, balancer, konnectivity, label, statusWrite}
+	all := []string{scale, balancer, konnectivity, statusWrite}
 	for _, row := range []struct {
 		name          string
 		spec          func(*lodiav1alpha1.ControlPlaneSpec)
@@ -124,21 +118,13 @@ func TestTheFirstPassThatActsOnADeletionDoesAllThatWaitsForNothing(t *testing.T)
 		first, second []string
 	}{
 		{"behind load balancers", balanced, false, "", all, nil},
-		{"on node ports", onNodePorts, false, "", []string{scale, label, statusWrite}, nil},
+		{"on node ports", onNodePorts, false, "", []string{scale, statusWrite}, nil},
 		{"the scale gets no answer", balanced, false, scale, all, []string{scale}},
 		{"a Service gets no answer", balanced, false, balancer, all, []string{balancer}},
-		{"the first label of three gets no answer", highlyAvailable, false, label, []string{
-			scale, balancer, konnectivity, label, "patch PersistentVolumeClaim dev-etcd-dev-etcd-1", "patch PersistentVolumeClaim dev-etcd-dev-etcd-2", statusWrite,
-		}, []string{label}},
-		{"the Deployment and the Services are another owner's", balanced, true, "", []string{label, "delete Etcd dev-etcd", statusWrite}, []string{"patch ControlPlane dev"}},
+		{"the Deployment and the Services are another owner's", balanced, true, "", []string{"delete StatefulSet dev-etcd", statusWrite}, []string{"patch ControlPlane dev"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := ran(t, row.spec)
-			for ordinal := range etcdOf(t, cp).Spec.Replicas {
-				if err := k8s.Create(t.Context(), memberClaim(cp, ordinal)); err != nil {
-					t.Fatal(err)
-				}
-			}
 			services := &corev1.ServiceList{}
 			if err := k8s.List(t.Context(), services, client.InNamespace(cp.Namespace)); err != nil {
 				t.Fatal(err)
@@ -174,6 +160,9 @@ func TestTheFirstPassThatActsOnADeletionDoesAllThatWaitsForNothing(t *testing.T)
 				if sent := requests.Take(); !slices.Equal(sent, want) {
 					t.Errorf("the pass sent %q, want %q", sent, want)
 				}
+				if err := etcdtest.Collect(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
@@ -181,10 +170,7 @@ func TestTheFirstPassThatActsOnADeletionDoesAllThatWaitsForNothing(t *testing.T)
 
 func TestAServiceThatHangsInADeletionLeavesTheEtcdsPartItsTime(t *testing.T) {
 	cp := ran(t, balanced)
-	if err := k8s.Create(t.Context(), memberClaim(cp, 0)); err != nil {
-		t.Fatal(err)
-	}
-	var services, claims time.Time
+	var services, etcds time.Time
 	b := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if _, ok := obj.(*corev1.Service); ok {
@@ -193,19 +179,21 @@ func TestAServiceThatHangsInADeletionLeavesTheEtcdsPartItsTime(t *testing.T) {
 			}
 			return c.Delete(ctx, obj, opts...)
 		},
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
-				claims, _ = ctx.Deadline()
-			}
-			return c.Patch(ctx, obj, patch, opts...)
-		},
 	}), revisionA)
-	doom(t, b, cp)
+	b.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok {
+				etcds, _ = ctx.Deadline()
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	doom(t, buildertest.Drive(b), cp)
 	if _, err := pass(t.Context(), b, cp); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the pass returned %v, want the Services' deadline", err)
 	}
-	if services.IsZero() || !claims.After(services) {
-		t.Errorf("the Services had time until %s and the claims until %s, want the etcd's part a deadline of its own", services, claims)
+	if services.IsZero() || !etcds.After(services) {
+		t.Errorf("the Services had time until %s and the StatefulSet until %s, want the etcd's part a deadline of its own", services, etcds)
 	}
 }
 
@@ -230,7 +218,7 @@ func TestAStatefulSetThatCannotBeReadKeepsTheEtcdOfRunningAPIServersAndItsCounts
 		t.Errorf("the pass returned %v, want the injected error", err)
 	}
 	if etcdOf(t, cp) == nil {
-		t.Error("the Etcd went while an API server runs and nobody knows whether a member is ready")
+		t.Error("the StatefulSet went while an API server runs and nobody knows whether a member is ready")
 	}
 	if after := get(t, cp).Status.Datastore; !equality.Semantic.DeepEqual(after, counted) {
 		t.Errorf("status.datastore is %+v, want what it was before, %+v", after, counted)
@@ -249,13 +237,13 @@ func TestAPassOverAnEtcdThatSomebodyElseDeletedNeitherWaitsForTheAPIServersNorDe
 	requests.Take()
 	for _, want := range [][]string{{scale, statusWrite}, nil} {
 		if result, err := pass(t.Context(), b, cp); err != nil || result.RequeueAfter != 0 {
-			t.Errorf("the pass returned %+v, %v, want no time: the end of the Etcd brings the next one", result, err)
+			t.Errorf("the pass returned %+v, %v, want no time: the end of the StatefulSet brings the next one", result, err)
 		}
 		if sent := requests.Take(); !slices.Equal(sent, want) {
 			t.Errorf("the pass sent %q, want %q", sent, want)
 		}
 	}
-	const goes = "the ControlPlane is being deleted: the Etcd goes, then its snapshots and its claims as the class says"
+	const goes = "the ControlPlane is being deleted: the StatefulSet goes, then its snapshots and its claims as the class says"
 	if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonDeleting || c.Message != goes {
 		t.Errorf("DatastoreReady is %+v, want Deleting: %s", c, goes)
 	}
@@ -384,47 +372,12 @@ func TestARefusalToEndTheAPIServersIsToldAndHoldsTheEtcdForTwoMinutes(t *testing
 				t.Errorf("a pass whose refusal DatastoreReady has already wrote the lines %q, want none", lines)
 			}
 			if etcdOf(t, cp) == nil {
-				t.Fatal("the Etcd went before two minutes were over")
+				t.Fatal("the StatefulSet went before two minutes were over")
 			}
 			clock.SetTime(clock.Now().Add(30 * time.Second))
 			passes(time.Minute)
 			if etcdOf(t, cp) != nil {
-				t.Error("the Etcd stays once two minutes are over")
-			}
-		})
-	}
-}
-
-func TestAClaimMadeDuringADeletionIsLabelled(t *testing.T) {
-	for _, row := range []struct {
-		name   string
-		before func(*testing.T, *lodiav1alpha1.ControlPlane)
-		after  time.Duration
-	}{
-		{"while the API servers end", func(*testing.T, *lodiav1alpha1.ControlPlane) {}, 2 * time.Minute},
-		{"while the Etcd goes, which no time is set for", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			remove(t, cp, lodiav1alpha1.APIServerComponent)
-			holdEtcd(t, cp)
-		}, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			cp := ran(t)
-			row.before(t, cp)
-			b, _ := operatorWithClock(k8s)
-			doom(t, b, cp)
-			mustPass(t, b, cp)
-			claim := memberClaim(cp, 0)
-			if err := k8s.Create(t.Context(), claim); err != nil {
-				t.Fatal(err)
-			}
-			if result, err := pass(t.Context(), b, cp); err != nil || result.RequeueAfter != row.after {
-				t.Errorf("the pass returned %+v, %v, want the next one after %s", result, err, row.after)
-			}
-			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(claim), claim); err != nil {
-				t.Fatal(err)
-			}
-			if claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel] != string(cp.UID) {
-				t.Errorf("the claim carries labels %v, want the ControlPlane's UID %s", claim.Labels, cp.UID)
+				t.Error("the StatefulSet stays once two minutes are over")
 			}
 		})
 	}
@@ -440,7 +393,7 @@ func TestTheTwoMinutesOfADeletionBeginOnceThePauseEnds(t *testing.T) {
 	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = nil })
 	buildertest.Decide(t, b, cp)
 	if result, err := pass(t.Context(), b, cp); err != nil || result.RequeueAfter != 2*time.Minute || etcdOf(t, cp) == nil {
-		t.Errorf("the first pass after an hour's pause returned %+v, %v and left the Etcd %v, want it to stay for two minutes", result, err, etcdOf(t, cp))
+		t.Errorf("the first pass after an hour's pause returned %+v, %v and left the StatefulSet %v, want it to stay for two minutes", result, err, etcdOf(t, cp))
 	}
 }
 
@@ -541,14 +494,4 @@ func doom(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPla
 		t.Fatal(err)
 	}
 	buildertest.Decide(t, b, cp)
-}
-
-func memberClaim(cp *lodiav1alpha1.ControlPlane, ordinal int32) *corev1.PersistentVolumeClaim {
-	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("dev-etcd-dev-etcd-%d", ordinal), Namespace: cp.Namespace},
-		Spec: corev1.PersistentVolumeClaimSpec{
-			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
-		},
-	}
 }

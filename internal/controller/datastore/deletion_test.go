@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/go-logr/logr/funcr"
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,7 +49,7 @@ func newDoomed(t *testing.T) *doomed {
 			return err
 		}
 		if etcdOf(t, d) == nil {
-			return errors.New("no Etcd yet")
+			return errors.New("no StatefulSet yet")
 		}
 		return nil
 	})
@@ -148,9 +148,9 @@ func TestAFinalizerPatchThatMeetsAnUnreadWriteIsTriedAgain(t *testing.T) {
 	}
 }
 
-func etcdOf(t *testing.T, d *doomed) *druidv1alpha1.Etcd {
+func etcdOf(t *testing.T, d *doomed) *appsv1.StatefulSet {
 	t.Helper()
-	etcd := &druidv1alpha1.Etcd{}
+	etcd := &appsv1.StatefulSet{}
 	switch err := k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: contract.EtcdName(doomedCP)}, etcd); {
 	case apierrors.IsNotFound(err):
 		return nil
@@ -175,28 +175,27 @@ func TestTheClassIsReadLive(t *testing.T) {
 			return nil
 		},
 	})
-	create(t, claim(d.ns, "doomed-etcd-doomed-etcd-0", nil))
+	create(t, ownClaim(getControlPlane(t, d.ns, doomedCP), 0, d.ns))
 	d.delete(t)
 	d.passUntilGone(t, d.reconciler(stale))
-	untouched(t, d.ns, "doomed-etcd-doomed-etcd-0")
+	untouched(t, d.ns, "data-doomed-etcd-0")
 }
 
 func TestARefusedStepOfADeletionIsToldWithItsAnswerAndHoldsTheRest(t *testing.T) {
 	t.Parallel()
-	const member = "PersistentVolumeClaim doomed-etcd-doomed-etcd-0"
+	const member = "PersistentVolumeClaim data-doomed-etcd-0"
 	for _, row := range []struct {
 		name, verb, object, step string
 		etcdStands               bool
 	}{
-		{"a claim's label", "patch", member, "the Etcd goes, then its snapshots and its claims as the class says", true},
-		{"the Etcd", "delete", "Etcd doomed-etcd", "the Etcd goes, then its snapshots and its claims as the class says", true},
-		{"a claim", "delete", member, "the Etcd is gone, and its claims go as the class says", false},
-		{"the ControlPlane's finalizer", "patch", "ControlPlane doomed", "the Etcd is gone, and its claims go as the class says", false},
+		{"the StatefulSet", "delete", "StatefulSet doomed-etcd", "the StatefulSet goes, then its snapshots and its claims as the class says", true},
+		{"a claim", "delete", member, "the StatefulSet is gone, and its claims go as the class says", false},
+		{"the ControlPlane's finalizer", "patch", "ControlPlane doomed", "the StatefulSet is gone, and its claims go as the class says", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			d := newDoomed(t)
-			create(t, claim(d.ns, "doomed-etcd-doomed-etcd-0", nil))
+			create(t, ownClaim(getControlPlane(t, d.ns, doomedCP), 0, d.ns))
 			d.delete(t)
 			tries := 0
 			requests := &testenv.Requests{Answer: func(request string) error {
@@ -228,7 +227,7 @@ func TestARefusedStepOfADeletionIsToldWithItsAnswerAndHoldsTheRest(t *testing.T)
 				t.Errorf("after %d tries the status is\n%+v, want 2 and what the first wrote", tries, after.Status)
 			}
 			if stands := etcdOf(t, d) != nil; stands != row.etcdStands {
-				t.Errorf("the Etcd stands: %t, want %t", stands, row.etcdStands)
+				t.Errorf("the StatefulSet stands: %t, want %t", stands, row.etcdStands)
 			}
 			d.passUntilGone(t, d.reconciler(k8s))
 		})
@@ -243,20 +242,20 @@ func TestALineOfADeletionComesOnceAndNotAtEachPass(t *testing.T) {
 		before        func(*testing.T, *doomed)
 		lines         map[string]int
 	}{
-		{"a policy that keeps the Etcd", "delete Etcd doomed-etcd", func(*testing.T, *doomed) {}, map[string]int{"deleting the Etcd": 0}},
+		{"a policy that keeps the StatefulSet", "delete StatefulSet doomed-etcd", func(*testing.T, *doomed) {}, map[string]int{"deleting the StatefulSet": 0}},
 		{"a class that is gone, and a policy that keeps the ControlPlane", "patch ControlPlane doomed", func(t *testing.T, d *doomed) {
-			create(t, claim(d.ns, "doomed-etcd-doomed-etcd-0", nil))
+			create(t, ownClaim(getControlPlane(t, d.ns, doomedCP), 0, d.ns))
 			if err := k8s.Delete(t.Context(), &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: d.ns}}); err != nil {
 				t.Fatal(err)
 			}
-		}, map[string]int{"deleting the Etcd": 1, "keeping the claim": 1}},
-		{"an Etcd of another's, and a policy that keeps the ControlPlane", "patch ControlPlane doomed", func(t *testing.T, d *doomed) {
+		}, map[string]int{"deleting the StatefulSet": 1, "keeping the claim": 1}},
+		{"a StatefulSet of another's, and a policy that keeps the ControlPlane", "patch ControlPlane doomed", func(t *testing.T, d *doomed) {
 			etcd := etcdOf(t, d)
 			etcd.OwnerReferences[0].UID = "11111111-2222-3333-4444-555555555555"
 			if err := k8s.Update(t.Context(), etcd); err != nil {
 				t.Fatal(err)
 			}
-		}, map[string]int{"leaving the Etcd, its store and the claims its StatefulSet uses alone": 1}},
+		}, map[string]int{"leaving the StatefulSet, its store and the claims it uses alone": 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

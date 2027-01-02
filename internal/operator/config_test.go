@@ -387,7 +387,6 @@ func TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart(t *testing.T) {
 		{"a key of the network section", "network:\n  dnsPort: [53]\n", `"network.dnsPort"`},
 		{"a key of a rule", "network:\n  storeEgress:\n  - too: []\n", `"network.storeEgress[0].too"`},
 		{"no DNS ports", "network:\n  dnsPorts: []\n", "network.dnsPorts"},
-		{"no management API ports", "network:\n  managementAPIPorts: []\n", "network.managementAPIPorts"},
 		{"an empty rule", "network:\n  apiServerEgress: [{}]\n", "network.apiServerEgress[0] would admit every address"},
 		{"a rule of no peers and no ports", "network:\n  storeEgress:\n  - ports: [{port: 7070}]\n  - to: []\n    ports: []\n", "network.storeEgress[1] would admit every address"},
 		{"a rule of no peer and a port without a number", "network:\n  apiServerEgress:\n  - ports: [{protocol: TCP}]\n", "network.apiServerEgress[0] would admit every address"},

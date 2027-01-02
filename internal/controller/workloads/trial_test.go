@@ -118,8 +118,8 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
-	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))-3); n != want {
-		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object but the two Services, which LoadBalancerReady reports, and etcd's policy, which DatastoreReady does", n, want)
+	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))-5); n != want {
+		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object but the two Services that LoadBalancerReady reports, and etcd's two with its policy, which DatastoreReady does", n, want)
 	}
 }
 
@@ -240,7 +240,7 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 			switch {
 			case dryRun(opts):
 				dryRuns.Add(1)
-			case kindOf(t, obj) != "Etcd":
+			case kindOf(t, obj) != "StatefulSet":
 				write()
 			}
 			return c.Apply(ctx, obj, opts...)
@@ -277,7 +277,7 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(unpaused(), next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	const servicesAndThePolicies = 4
+	const servicesAndThePolicies = 6
 	want := int32(len(objectsOf(t, cp)) - servicesAndThePolicies)
 	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-controller-manager"}}
 	file := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-egress-selector"}}

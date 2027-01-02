@@ -121,13 +121,16 @@ func encrypted(t *testing.T, name string, cfg testetcd.Config, file []byte) *enc
 	return e
 }
 
+func etcdClass(quota int64, limits corev1.ResourceList) *lodiav1alpha1.DatastoreClass {
+	return &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{
+		Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")},
+		Etcd:    &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: resource.NewQuantity(quota, resource.BinarySI), Resources: &lodiav1alpha1.Resources{Limits: limits}},
+	}}
+}
+
 func runsEtcd(t *testing.T, c client.Client, cp *lodiav1alpha1.ControlPlane, quota int64, options ...etcdtest.Option) {
 	t.Helper()
-	class := &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{
-		Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("16Gi")},
-		Etcd:    &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: resource.NewQuantity(quota, resource.BinarySI)},
-	}}
-	if _, err := etcdtest.Apply(t.Context(), c, engine.Inputs{ControlPlane: cp, Class: class}); err != nil {
+	if _, err := etcdtest.Apply(t.Context(), c, engine.Inputs{ControlPlane: cp, Class: etcdClass(quota, nil)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := etcdtest.Serve(t.Context(), c, cp.Namespace, cp.Name, options...); err != nil {
@@ -775,7 +778,7 @@ func TestALookGoesToTheFirstMemberThatServesAndElseTheLogSaysWhyThereIsNone(t *t
 			cp.Spec.HighAvailability.FailureTolerance = "Node"
 			runsEtcd(t, e.stored, cp, spaceQuota)
 			runsEtcd(t, e.stored, cp, spaceQuota, etcdtest.Down(0))
-		}, "chosen-etcd-1", ""},
+		}, "chosen chosen-etcd-1", ""},
 		"without a quorum": {func(t *testing.T, e *encryptedTenant, cp *lodiav1alpha1.ControlPlane) {
 			runsEtcd(t, e.stored, cp, spaceQuota, etcdtest.QuorumLost())
 		}, "", "no member of StatefulSet chosen-etcd serves"},
@@ -785,7 +788,7 @@ func TestALookGoesToTheFirstMemberThatServesAndElseTheLogSaysWhyThereIsNone(t *t
 		e := encrypted(t, "chosen", testetcd.Config{}, encryptionFile(t, "key-1"))
 		dialled, dial := "", e.r.EtcdClient
 		e.r.EtcdClient = func(ctx context.Context, cp string, set *appsv1.StatefulSet, pod *corev1.Pod) (*clientv3.Client, error) {
-			dialled = pod.Name
+			dialled = cp + " " + pod.Name
 			return dial(ctx, cp, set, pod)
 		}
 		c.has(t, e, e.controlPlane(t))

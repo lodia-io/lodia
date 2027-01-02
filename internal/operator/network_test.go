@@ -46,7 +46,6 @@ func TestTheStartTriesTheNetworkSectionByDryRun(t *testing.T) {
 		refused string
 	}{
 		{"a DNS port of 0", with(func(n *egress.Network) { n.DNSPorts = []int32{0} }), "egress[0].ports[0].port"},
-		{"a management API port above 65535", with(func(n *egress.Network) { n.ManagementAPIPorts = []int32{65536} }), "egress[1].ports[0].port"},
 		{"a malformed store rule", with(func(n *egress.Network) {
 			n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"not a key": "x"}}}}}}
 		}), "podSelector.matchLabels"},

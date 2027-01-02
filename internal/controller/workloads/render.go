@@ -968,7 +968,7 @@ func restarts(cp *lodiav1alpha1.ControlPlane, deployments map[string]*appsv1.Dep
 	out := map[string]string{}
 	for _, component := range components {
 		switch stored := deployments[component]; {
-		// @todo: stop this restart for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; one that starts empty keeps it (todo.md).
+		// @todo: stop this restart for an etcd that starts from a save once Lodia restores one with RevisionBump and MarkCompacted, and keep it for one that starts empty (todo.md).
 		case component == apiServer, follow:
 			out[component] = at
 		case stored != nil:
