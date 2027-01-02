@@ -248,10 +248,28 @@ func TestAShrinkBesideAMemberZeroWhoseNoteCannotBeWrittenGoesOnWithItsNextPod(t 
 	}
 }
 
+func (n *tenant) passesWhere(changes func(*tenant)) []string {
+	n.t.Helper()
+	changed := false
+	n.reads = func(obj runtime.Object) error {
+		if _, is := obj.(*appsv1.StatefulSet); is && !changed {
+			changed = true
+			changes(n)
+		}
+		return nil
+	}
+	_, sent := n.pass()
+	if !changed {
+		n.t.Errorf("nothing is read before it sends %q", sent)
+	}
+	return sent
+}
+
 func TestNoPodIsEvictedOnceTheClusterOrTheStatefulSetHasChanged(t *testing.T) {
 	t.Parallel()
 	for name, changes := range map[string]func(*tenant){
 		"another voter has left":       func(n *tenant) { n.removes(1) },
+		"another voter is silent":      func(n *tenant) { n.shuts(0) },
 		"the StatefulSet wants others": func(n *tenant) { n.wants(1) },
 		"another operator deletes a pod": func(n *tenant) {
 			set, records := n.set(), n.records()
@@ -269,16 +287,32 @@ func TestNoPodIsEvictedOnceTheClusterOrTheStatefulSetHasChanged(t *testing.T) {
 			n.buildsANewerTemplate()
 			n.passes(2)
 			n.after(45 * time.Second)
-			changed := false
-			n.reads = func(obj runtime.Object) error {
-				if _, is := obj.(*appsv1.StatefulSet); is && !changed {
-					changed = true
-					changes(n)
-				}
-				return nil
+			if sent := n.passesWhere(changes); slices.Contains(sent, "create eviction of Pod dev-etcd-2") {
+				t.Errorf("it sends %q", sent)
 			}
-			if _, sent := n.pass(); !changed || slices.Contains(sent, "create eviction of Pod dev-etcd-2") {
-				t.Errorf("changed right before the eviction, %t, and it sends %q", changed, sent)
+		})
+	}
+}
+
+func TestNoPodGoesWithoutTheBudgetOnceTheOthersDoNotSuffice(t *testing.T) {
+	t.Parallel()
+	for name, changes := range map[string]func(*tenant){
+		"another voter has left":  func(n *tenant) { n.removes(1) },
+		"another voter is silent": func(n *tenant) { n.shuts(0) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := newTenantOfThree(t)
+			n.leads(0)
+			n.buildsANewerTemplate()
+			n.clock.SetTime(time.Now())
+			n.after(52 * time.Minute)
+			n.passes(1)
+			if ends := n.records().Formed.Ends; ends == nil || ends.Name != "dev-etcd-2" {
+				t.Fatalf("eight minutes before the end of its certificates the record names %+v to end", ends)
+			}
+			if sent := n.passesWhere(changes); slices.Contains(sent, "delete Pod dev-etcd-2") {
+				t.Errorf("it sends %q", sent)
 			}
 		})
 	}
