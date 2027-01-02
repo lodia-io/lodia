@@ -129,7 +129,7 @@ func newTenantWith(t *testing.T, change func(*appsv1.StatefulSet)) *tenant {
 			HelperImage: "registry.example/lodia-etcd:test", EtcdImage: "registry.example/etcd:test",
 		},
 	}
-	n.kubelet = etcdtest.New(t, env.Client, helper)
+	n.kubelet = etcdtest.New(t, env.Client, ns.Name, helper)
 	n.restart()
 	n.build()
 	return n

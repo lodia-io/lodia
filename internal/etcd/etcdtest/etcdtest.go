@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -105,35 +106,41 @@ func Certificates(cp *lodiav1alpha1.ControlPlane, generation int) ([]client.Obje
 	return secrets, nil
 }
 
-// StandIn is both for the StatefulSets that its Pass is called for.
+// StandIn is the StatefulSet controller, the kubelets, the scheduler and the provisioner of volumes for one tenant.
 type StandIn struct {
 	// Loses says whether the kubelet misses a change of the word's annotation to this text.
 	Loses func(word string) bool
 	// NoImage is the image of an etcd container that never starts.
 	NoImage string
 
-	t      testing.TB
-	c      client.Client
-	helper string
-	etcd   string
-	dir    string
+	t         testing.TB
+	c         client.Client
+	namespace string
+	helper    string
+	etcd      string
+	dir       string
 	// proxy is the address of the one that etcd reaches its peers through.
 	proxy string
 
 	mu   sync.Mutex
 	pods map[types.UID]*pod
 	next byte
-	// ports are of this machine, by the pod's name and the pod's own, and stay as one pod follows another.
-	ports map[[2]string]string
-	// tunnels are the connections between two pods, each by its name there, and cut those that the proxy refuses.
-	tunnels map[net.Conn][2]string
+	// ports are of this machine, by the pod's name and its own, and stay as one pod follows another that has ended.
+	ports map[string]map[string]string
+	// tunnels are the connections between two pods, and cut the lines, by the pods' names, that the proxy refuses.
+	tunnels map[net.Conn][2]*pod
 	cut     map[[2]string]bool
+	// nodes are the tenant's own, and off those that are cut off.
+	nodes []string
+	off   map[string]bool
 }
 
 // pod is what the kubelet knows of one.
 type pod struct {
 	name  string
+	node  string
 	ip    string
+	ports map[string]string
 	dir   string
 	files map[string]string
 	// mounts are the directories of the volumes, by the path in the container.
@@ -152,11 +159,14 @@ type process struct {
 }
 
 // New needs the directory that Build has built into.
-func New(t testing.TB, c client.Client, helper string) *StandIn {
+func New(t testing.TB, c client.Client, namespace, helper string) *StandIn {
 	t.Helper()
 	s := &StandIn{
-		t: t, c: c, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(),
-		pods: map[types.UID]*pod{}, ports: map[[2]string]string{}, cut: map[[2]string]bool{}, tunnels: map[net.Conn][2]string{},
+		t: t, c: c, namespace: namespace, helper: helper, etcd: testetcd.EngineBinary(t), dir: t.TempDir(),
+		pods: map[types.UID]*pod{}, ports: map[string]map[string]string{}, cut: map[[2]string]bool{}, tunnels: map[net.Conn][2]*pod{}, off: map[string]bool{},
+	}
+	for range etcd.MostMembers {
+		s.AddNode()
 	}
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -186,22 +196,36 @@ func (s *StandIn) Dial(ctx context.Context, network, address string) (net.Conn, 
 	if err != nil {
 		return nil, err
 	}
-	return s.dial(ctx, network, port, func(p *pod) bool { return p.ip == host })
+	_, conn, err := s.dial(ctx, network, port, func(p *pod) bool { return p.ip == host && !s.off[p.node] })
+	return conn, err
 }
 
-func (s *StandIn) dial(ctx context.Context, network, port string, to func(*pod) bool) (net.Conn, error) {
+// DialOnItsNode is Dial from the pod's own node, which may be cut off.
+func (s *StandIn) DialOnItsNode(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	_, conn, err := s.dial(ctx, network, port, func(p *pod) bool { return p.ip == host })
+	return conn, err
+}
+
+// dial asks under the lock whether a pod is the one.
+func (s *StandIn) dial(ctx context.Context, network, port string, is func(*pod) bool) (*pod, net.Conn, error) {
 	s.mu.Lock()
+	var to *pod
 	local := ""
 	for _, p := range s.pods {
-		if to(p) && p.runs != nil {
-			local = s.ports[[2]string{p.name, port}]
+		if p.runs != nil && is(p) {
+			to, local = p, p.ports[port]
 		}
 	}
 	s.mu.Unlock()
 	if local == "" {
-		return nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+		return nil, nil, &net.OpError{Op: "dial", Net: network, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	}
-	return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", local))
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", local))
+	return to, conn, err
 }
 
 // Cut keeps the etcd of one pod from reaching that of another, which still reaches it, until Mend.
@@ -209,8 +233,12 @@ func (s *StandIn) Cut(from, to string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cut[[2]string{from, to}] = true
+	s.breaks(func(line [2]*pod) bool { return path.Base(line[0].name) == from && path.Base(line[1].name) == to })
+}
+
+func (s *StandIn) breaks(which func(line [2]*pod) bool) {
 	for conn, line := range s.tunnels {
-		if line == [2]string{from, to} {
+		if which(line) {
 			_ = conn.Close()
 		}
 	}
@@ -222,21 +250,18 @@ func (s *StandIn) Mend(from, to string) {
 	delete(s.cut, [2]string{from, to})
 }
 
-// tunnel connects an etcd, which signs in by the name of its pod, to the peer whose host it names.
+// tunnel connects an etcd, which signs in by the UID of its pod, to the peer whose host it names.
 func (s *StandIn) tunnel(w http.ResponseWriter, r *http.Request) {
 	r.Header.Set("Authorization", r.Header.Get("Proxy-Authorization"))
-	from, _, _ := r.BasicAuth()
+	uid, _, _ := r.BasicAuth()
 	host, port, _ := net.SplitHostPort(r.Host)
 	labels := strings.Split(host, ".")
-	line := [2]string{from, labels[0]}
-	s.mu.Lock()
-	cut := s.cut[line]
-	s.mu.Unlock()
-	if r.Method != http.MethodConnect || cut || len(labels) < 3 {
-		http.Error(w, "no way from "+from+" to "+r.Host, http.StatusBadGateway)
-		return
-	}
-	peer, err := s.dial(r.Context(), "tcp", port, func(p *pod) bool { return p.name == labels[2]+"/"+labels[0] })
+	var from *pod
+	to, peer, err := s.dial(r.Context(), "tcp", port, func(p *pod) bool {
+		from = s.pods[types.UID(uid)]
+		return r.Method == http.MethodConnect && from != nil && !s.off[from.node] && !s.off[p.node] &&
+			len(labels) >= 3 && p.name == labels[2]+"/"+labels[0] && !s.cut[[2]string{path.Base(from.name), labels[0]}]
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -248,7 +273,7 @@ func (s *StandIn) tunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = conn.Close() }()
 	s.mu.Lock()
-	s.tunnels[conn] = line
+	s.tunnels[conn] = [2]*pod{from, to}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -292,7 +317,7 @@ func (s *StandIn) Freeze(uid types.UID) {
 	}
 }
 
-// Pass does once what the two do for a StatefulSet and its pods, and what it finds missing waits for the next.
+// Pass does once what they do for a StatefulSet and its pods, and what it finds missing waits for the next.
 func (s *StandIn) Pass(ctx context.Context, key types.NamespacedName) error {
 	set := &appsv1.StatefulSet{}
 	if err := s.c.Get(ctx, key, set); err != nil {
@@ -379,15 +404,25 @@ func (s *StandIn) stands(ctx context.Context, set *appsv1.StatefulSet, revision 
 		if err := s.release(ctx, set, name); err != nil || beyond {
 			return nil, err
 		}
-		return standing(ctx, s.c, set, revision, ordinal, node)
+		on, err := s.takes(ctx, set, ordinal)
+		if err != nil {
+			return nil, err
+		}
+		pod, err := standing(ctx, s.c, set, revision, ordinal, on)
+		if err != nil || pod == nil {
+			return nil, err
+		}
+		return pod, s.provides(ctx, set, pod)
 	case err == nil && beyond && found.DeletionTimestamp.IsZero():
 		return nil, client.IgnoreNotFound(s.c.Delete(ctx, found, client.Preconditions{UID: &found.UID}))
+	case err == nil && found.Spec.NodeName == "":
+		return found, s.places(ctx, set, found, ordinal)
 	default:
 		return found, err
 	}
 }
 
-// node is the name of the one that takes each pod, so that only a forced deletion or a terminal phase ends the pod.
+// node is the name of the one that takes each pod of Serve, so that only a forced deletion or a terminal phase ends the pod.
 const node = "node-1"
 
 // standing is the pod of an ordinal, made with its claims where there is none, and nil while one of these is being deleted
@@ -406,28 +441,36 @@ func standing(ctx context.Context, c client.Client, set *appsv1.StatefulSet, rev
 	made.Labels[appsv1.StatefulSetPodNameLabel] = name
 	made.Labels[appsv1.PodIndexLabel] = strconv.Itoa(ordinal)
 	made.Spec.Hostname, made.Spec.Subdomain, made.Spec.NodeName = name, set.Spec.ServiceName, on
+	if stay, err := claimed(ctx, c, set, name); err != nil || !stay {
+		return nil, err
+	}
 	for _, template := range set.Spec.VolumeClaimTemplates {
-		claim, stored := template.DeepCopy(), &corev1.PersistentVolumeClaim{}
-		claim.Name, claim.Namespace = template.Name+"-"+name, set.Namespace
-		switch err := c.Get(ctx, client.ObjectKeyFromObject(claim), stored); {
-		case apierrors.IsNotFound(err):
-			if err := c.Create(ctx, claim); err != nil {
-				return nil, err
-			}
-		case err != nil:
-			return nil, err
-		case !stored.DeletionTimestamp.IsZero():
-			return nil, nil
-		}
 		made.Spec.Volumes = append(made.Spec.Volumes, corev1.Volume{Name: template.Name, VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name},
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: template.Name + "-" + name},
 		}})
 	}
 	return made, c.Create(ctx, made)
 }
 
-// release lets go of the claims of a pod that is not there, where they are marked for deletion
-// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/volume/pvcprotection/pvc_protection_controller.go).
+// claimed makes the claims of a pod that are missing, and says whether none is being deleted.
+func claimed(ctx context.Context, c client.Client, set *appsv1.StatefulSet, pod string) (stay bool, err error) {
+	for _, template := range set.Spec.VolumeClaimTemplates {
+		claim, stored := template.DeepCopy(), &corev1.PersistentVolumeClaim{}
+		claim.Name, claim.Namespace = template.Name+"-"+pod, set.Namespace
+		switch err := c.Get(ctx, client.ObjectKeyFromObject(claim), stored); {
+		case apierrors.IsNotFound(err):
+			if err := c.Create(ctx, claim); err != nil {
+				return false, err
+			}
+		case err != nil || !stored.DeletionTimestamp.IsZero():
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// release lets go of the claims that are marked for deletion, of a pod that is not there or has no node
+// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/volume/pvcprotection/pvc_protection_controller.go#L455-L475).
 func (s *StandIn) release(ctx context.Context, set *appsv1.StatefulSet, pod string) error {
 	for _, template := range set.Spec.VolumeClaimTemplates {
 		claim := &corev1.PersistentVolumeClaim{}
@@ -452,17 +495,28 @@ func (s *StandIn) release(ctx context.Context, set *appsv1.StatefulSet, pod stri
 func (s *StandIn) run(ctx context.Context, stands *corev1.Pod) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The processes of a pod that was deleted at once end as the kubelet finds it gone.
+	// The processes of a pod that was deleted at once end as its kubelet finds it gone.
+	name, left := stands.Namespace+"/"+stands.Name, false
 	for uid, p := range s.pods {
-		if p.name == stands.Namespace+"/"+stands.Name && uid != stands.UID {
+		switch {
+		case p.name != name || uid == stands.UID:
+		case s.off[p.node]:
+			left = true
+		default:
 			p.kill()
 			delete(s.pods, uid)
 		}
 	}
+	if stands.Spec.NodeName == "" || s.off[stands.Spec.NodeName] {
+		return nil
+	}
 	p := s.pods[stands.UID]
 	if p == nil {
+		if left || s.ports[name] == nil {
+			s.ports[name] = map[string]string{}
+		}
 		s.next++
-		p = &pod{name: stands.Namespace + "/" + stands.Name, ip: net.IPv4(10, 244, 0, s.next).String(), dir: filepath.Join(s.dir, string(stands.UID))}
+		p = &pod{name: name, node: stands.Spec.NodeName, ip: net.IPv4(10, 244, 0, s.next).String(), ports: s.ports[name], dir: filepath.Join(s.dir, string(stands.UID))}
 		if err := s.mount(ctx, stands, p); err != nil {
 			return err
 		}
@@ -569,15 +623,17 @@ var (
 
 // port is where this machine serves the port of a pod.
 func (s *StandIn) port(pod, port string) string {
-	key := [2]string{pod, port}
-	if s.ports[key] == "" {
-		s.ports[key] = testetcd.Port(s.t, "127.0.0.1")
+	if s.ports[pod] == nil {
+		s.ports[pod] = map[string]string{}
 	}
-	return s.ports[key]
+	if s.ports[pod][port] == "" {
+		s.ports[pod][port] = testetcd.Port(s.t, "127.0.0.1")
+	}
+	return s.ports[pod][port]
 }
 
 func (s *StandIn) start(p *pod, container corev1.Container, stands *corev1.Pod) error {
-	env := []string{"HTTPS_PROXY=http://" + stands.Name + ":x@" + s.proxy}
+	env := []string{"HTTPS_PROXY=http://" + string(stands.UID) + ":x@" + s.proxy}
 	var vars []string
 	for _, e := range container.Env {
 		value := e.Value
