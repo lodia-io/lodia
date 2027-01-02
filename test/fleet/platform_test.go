@@ -163,7 +163,7 @@ func asOperator(cfg *rest.Config) *rest.Config {
 
 type platform struct{ mgr ctrl.Manager }
 
-func startPlatform(t *testing.T, cfg *rest.Config, admin client.Client, logs io.Writer) *platform {
+func startPlatform(t *testing.T, cfg *rest.Config, admin client.Client, tenants *tenantServer, logs io.Writer) *platform {
 	t.Helper()
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:     operator.Scheme(),
@@ -182,6 +182,9 @@ func startPlatform(t *testing.T, cfg *rest.Config, admin client.Client, logs io.
 		},
 		func() error {
 			return ctrl.NewControllerManagedBy(mgr).Named("fleet-routes").For(&gatewayv1.TLSRoute{}).WithOptions(workers(16)).Complete(routes{c})
+		},
+		func() error {
+			return ctrl.NewControllerManagedBy(mgr).Named("fleet-etcds").For(&appsv1.StatefulSet{}).Owns(&corev1.Pod{}).WithOptions(workers(16)).Complete(etcds{c, tenants})
 		},
 	} {
 		if err := setup(); err != nil {

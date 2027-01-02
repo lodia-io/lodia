@@ -33,6 +33,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/controller/tenant"
+	"go.lodia.io/lodia/internal/etcd/members"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testetcd"
 )
@@ -64,9 +65,11 @@ const (
 	boundedRSS                = 1536 << 20
 	delayedCreateTime         = 25 * time.Second
 	statusWritesPerConflict   = 50
+
+	untilAKeyIsFiveMinutesOld = "list pods"
 )
 
-var periodic = []string{health.Name, health.NodesName, datastore.SampleName, datastore.EncryptionName, tenant.Name}
+var periodic = []string{health.Name, health.NodesName, datastore.SampleName, datastore.EncryptionName, members.Name, tenant.Name}
 
 func TestMain(m *testing.M) {
 	if settings := os.Getenv(operatorEnv); settings != "" {
@@ -149,6 +152,7 @@ func TestASmallFleetComesToRest(t *testing.T) {
 		}
 	}
 	f.wantNone(passes)
+	f.atRest(untilAKeyIsFiveMinutesOld)
 	f.write()
 }
 
@@ -166,10 +170,10 @@ func startFleet(t *testing.T, dir string) *fleet {
 	cfg, admin := startManagement(t)
 	grantOperator(t, admin)
 	f := &fleet{t: t, cfg: cfg, admin: admin, dir: dir}
-	f.platform = startPlatform(t, cfg, admin, logs)
-	f.cache = f.platform.mgr.GetCache()
 	f.tenants = startTenants(t, admin, cfg, nodesPerTenant, testetcd.Start(t, testetcd.Config{}).ClientURL)
-	f.settings = operatorSettings{Tenants: f.tenants.address(), Etcd: f.tenants.etcd, Version: firstVersion, MaxConcurrentRollouts: operator.DefaultConfig().Fleet.MaxConcurrentRollouts}
+	f.platform = startPlatform(t, cfg, admin, f.tenants, logs)
+	f.cache = f.platform.mgr.GetCache()
+	f.settings = operatorSettings{Tenants: f.tenants.address(), Helpers: f.tenants.pages.Addr().String(), Version: firstVersion, MaxConcurrentRollouts: operator.DefaultConfig().Fleet.MaxConcurrentRollouts}
 	return f
 }
 
@@ -393,6 +397,10 @@ func (f *fleet) rest() {
 		return cp.Status.Addons != nil && cp.Status.Addons.TrustTime != nil && cp.Status.Encryption.Rewritten != ""
 	})
 	f.settle(10 * time.Minute)
+	f.atRest("")
+}
+
+func (f *fleet) atRest(besides string) {
 	before, err := f.op.read(f.t.Context())
 	if err != nil {
 		f.t.Fatal(err)
@@ -405,7 +413,7 @@ func (f *fleet) rest() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	intervals := f.tenants.record.take()
+	intervals, asked := f.tenants.record.take()
 	d := diff(before, after)
 	secrets := float64(d.requests["get secrets"]) / restWindow.Seconds()
 	f.report("at rest, %d tenants, over %s: %.1f requests/s to the API server: %s", f.size, restWindow, float64(total(d.requests))/restWindow.Seconds(), counts(d.requests, restWindow))
@@ -417,6 +425,7 @@ func (f *fleet) rest() {
 	if n := d.requests[statusWrites]; n > 0 {
 		f.t.Errorf("at rest the operator wrote a status %d times in %s, want never", n, restWindow)
 	}
+	delete(d.requests, besides)
 	if n := total(d.requests); n > idleRequests {
 		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d for the watches that it opens again, however many tenants it has: %s", n, restWindow, idleRequests, counts(d.requests, restWindow))
 	}
@@ -427,6 +436,7 @@ func (f *fleet) rest() {
 	f.wantNone(only(d.reconciles))
 	f.report("at rest: passes %s; errors %s; the status writes that conflicted: %s", counts(d.reconciles, restWindow), counts(d.errors, 0), counts(d.conflicts, 0))
 	f.report("at rest: health passes a tenant every %s; health-nodes every %s", quantiles(intervals[kindProbe+"/"+classHonest]), quantiles(intervals[kindNodeLeases+"/"+classHonest]))
+	f.report("at rest: what the etcds of %d tenants were asked in %s, each but the page on a connection of its own: %s", f.size, restWindow, counts(asked, 0))
 	f.report("at rest: memory at the end %s; peak %s; %s a tenant by RSS, %s by heap in use", last, peak, kib(last.RSS, f.size), kib(last.HeapInuse, f.size))
 }
 
@@ -697,7 +707,7 @@ func (f *fleet) hang(share float64) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	intervals := f.tenants.record.take()
+	intervals, _ := f.tenants.record.take()
 	for _, i := range picked {
 		f.tenants.tenant(namespaceOf(i)).hanging.Store(false)
 		classes.Delete(namespaceOf(i))
@@ -721,7 +731,7 @@ func (f *fleet) bound() {
 	s := sample(f.op)
 	time.Sleep(boundsWindow)
 	peak, last, _ := s.end()
-	intervals := f.tenants.record.take()
+	intervals, _ := f.tenants.record.take()
 	for _, i := range picked {
 		f.tenants.tenant(namespaceOf(i)).bounded.Store(false)
 		classes.Delete(namespaceOf(i))

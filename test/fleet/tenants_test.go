@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +36,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/tenant"
+	"go.lodia.io/lodia/internal/etcdpage"
 )
 
 const (
@@ -55,11 +58,17 @@ type tenantServer struct {
 	listener  net.Listener
 	conns     chan net.Conn
 	server    *http.Server
-	etcd      string
+
+	pages       net.Listener
+	etcdConns   chan net.Conn
+	kv          etcdserverpb.KVClient
+	cluster     etcdserverpb.ClusterClient
+	maintenance etcdserverpb.MaintenanceClient
 
 	mu      sync.Mutex
 	tenants map[string]*stubTenant
-	certs   map[string]*tls.Certificate
+	helpers map[string]*stubTenant
+	certs   map[string]*tls.Config
 
 	version    atomic.Int64
 	unexpected atomic.Int64
@@ -78,6 +87,7 @@ type stubTenant struct {
 	bounded   atomic.Bool
 	slow      atomic.Bool
 	matching  atomic.Pointer[tenantApply]
+	etcd      member
 
 	mu      sync.Mutex
 	objects map[string]stored
@@ -110,13 +120,18 @@ func startTenants(t *testing.T, admin client.Client, cfg *rest.Config, nodes int
 	if err != nil {
 		t.Fatal(err)
 	}
+	pages, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	httpClient, err := rest.HTTPClientFor(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := &tenantServer{
 		admin: admin, discovery: &discovery{client: httpClient, host: strings.TrimSuffix(cfg.Host, "/"), cached: map[string]*answer{}}, nodes: nodes,
-		listener: listener, conns: make(chan net.Conn), etcd: strings.TrimPrefix(etcd, "http://"), tenants: map[string]*stubTenant{}, certs: map[string]*tls.Certificate{},
+		listener: listener, conns: make(chan net.Conn), pages: pages, etcdConns: make(chan net.Conn),
+		tenants: map[string]*stubTenant{}, helpers: map[string]*stubTenant{}, certs: map[string]*tls.Config{},
 		padding: bytes.Repeat([]byte{'x'}, boundedBody), record: recorder{last: map[string]time.Time{}}, states: map[net.Conn]http.ConnState{},
 	}
 	s.server = &http.Server{
@@ -135,11 +150,17 @@ func startTenants(t *testing.T, admin client.Client, cfg *rest.Config, nodes int
 			s.states[c] = state
 		},
 	}
-	go func() { _ = s.server.Serve(&chanListener{s: s, closed: make(chan struct{})}) }()
+	helpers := &http.Server{Handler: http.HandlerFunc(s.servePage), ReadHeaderTimeout: pastEveryTimeout}
+	s.startEtcd(t, etcd)
+	go func() {
+		_ = s.server.Serve(&chanListener{conns: s.conns, address: listener.Addr(), closed: make(chan struct{})})
+	}()
+	go func() { _ = helpers.Serve(pages) }()
 	go s.accept()
 	t.Cleanup(func() {
 		_ = listener.Close()
 		_ = s.server.Close()
+		_ = helpers.Close()
 	})
 	return s
 }
@@ -176,8 +197,8 @@ func (s *tenantServer) classify(name string) (*stubTenant, string) {
 	switch {
 	case len(labels) == 3 && labels[2] == "svc" && labels[0] == lodiav1alpha1.APIServerServiceName(controlPlaneName):
 		return s.tenant(labels[1]), pathService
-	case len(labels) == 3 && labels[2] == "svc" && labels[0] == contract.EtcdClientServiceName(controlPlaneName):
-		return s.tenant(labels[1]), pathEtcd
+	case len(labels) == 4 && name == contract.EtcdMemberHost(labels[2], controlPlaneName, contract.EtcdPodName(controlPlaneName, 0)):
+		return s.tenant(labels[2]), pathEtcd
 	case len(labels) == 4 && labels[2]+"."+labels[3] == hostSuffix:
 		switch labels[0] {
 		case pathAPI, pathTunnel, pathKonnectivity:
@@ -206,6 +227,9 @@ func (s *tenantServer) handshake(raw net.Conn) {
 			s.unexpected.Add(1)
 			return nil, fmt.Errorf("no tenant answers %q", hello.ServerName)
 		}
+		if _, page := tenant.etcd.stands(); path == pathEtcd && page.State != etcdpage.StateRuns {
+			return nil, errors.New("no etcd runs")
+		}
 		if tenant.hanging.Load() && path != pathEtcd {
 			time.Sleep(pastEveryTimeout)
 			return nil, errors.New("hanging")
@@ -228,7 +252,7 @@ func (s *tenantServer) handshake(raw net.Conn) {
 		return
 	case pathEtcd:
 		_ = raw.SetDeadline(time.Time{})
-		s.relayToEtcd(outer)
+		hand(s.etcdConns, &etcdConn{Conn: outer, tenant: tenant, record: &s.record})
 		return
 	case pathTunnel:
 		inner := tls.Server(outer, &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
@@ -242,24 +266,15 @@ func (s *tenantServer) handshake(raw net.Conn) {
 	}
 	s.handshakes.Add(1)
 	_ = raw.SetDeadline(time.Time{})
-	select {
-	case s.conns <- &tenantConn{Conn: conn, tenant: tenant, path: path}:
-	case <-time.After(pastEveryTimeout):
-		_ = raw.Close()
-	}
+	hand(s.conns, &tenantConn{Conn: conn, tenant: tenant, path: path})
 }
 
-func (s *tenantServer) relayToEtcd(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
-	etcd, err := net.Dial("tcp", s.etcd)
-	if err != nil {
-		return
+func hand(conns chan<- net.Conn, conn net.Conn) {
+	select {
+	case conns <- conn:
+	case <-time.After(pastEveryTimeout):
+		_ = conn.Close()
 	}
-	go func() {
-		_, _ = io.Copy(etcd, conn)
-		_ = etcd.Close()
-	}()
-	_, _ = io.Copy(conn, etcd)
 }
 
 func (s *tenantServer) serving(tenant *stubTenant, path string) (*tls.Config, error) {
@@ -274,36 +289,46 @@ func (s *tenantServer) serving(tenant *stubTenant, path string) (*tls.Config, er
 	}
 	key := tenant.namespace + "/" + secret
 	s.mu.Lock()
-	cert := s.certs[key]
+	config := s.certs[key]
 	s.mu.Unlock()
-	if cert == nil {
-		read := &corev1.Secret{}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := s.admin.Get(ctx, client.ObjectKey{Namespace: tenant.namespace, Name: secret}, read); err != nil {
-			return nil, err
-		}
-		pair, err := tls.X509KeyPair(read.Data[corev1.TLSCertKey], read.Data[corev1.TLSPrivateKeyKey])
-		if err != nil {
-			return nil, err
-		}
-		cert = &pair
-		s.mu.Lock()
-		s.certs[key] = cert
-		s.mu.Unlock()
+	if config != nil {
+		return config, nil
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*cert}, ClientAuth: tls.RequestClientCert, NextProtos: []string{protocol}}, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	read := &corev1.Secret{}
+	if err := s.admin.Get(ctx, client.ObjectKey{Namespace: tenant.namespace, Name: secret}, read); err != nil {
+		return nil, err
+	}
+	pair, err := tls.X509KeyPair(read.Data[corev1.TLSCertKey], read.Data[corev1.TLSPrivateKeyKey])
+	if err != nil {
+		return nil, err
+	}
+	config = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequestClientCert, NextProtos: []string{protocol}}
+	if path == pathEtcd {
+		ca := &corev1.Secret{}
+		if err := s.admin.Get(ctx, client.ObjectKey{Namespace: tenant.namespace, Name: contract.EtcdCertificateSecretName(controlPlaneName, contract.EtcdCARole, 1)}, ca); err != nil {
+			return nil, err
+		}
+		config.ClientAuth, config.ClientCAs = tls.RequireAndVerifyClientCert, x509.NewCertPool()
+		config.ClientCAs.AppendCertsFromPEM(ca.Data[lodiav1alpha1.CACertKey])
+	}
+	s.mu.Lock()
+	s.certs[key] = config
+	s.mu.Unlock()
+	return config, nil
 }
 
 type chanListener struct {
-	s      *tenantServer
-	once   sync.Once
-	closed chan struct{}
+	conns   <-chan net.Conn
+	address net.Addr
+	once    sync.Once
+	closed  chan struct{}
 }
 
 func (l *chanListener) Accept() (net.Conn, error) {
 	select {
-	case conn := <-l.s.conns:
+	case conn := <-l.conns:
 		return conn, nil
 	case <-l.closed:
 		return nil, net.ErrClosed
@@ -315,7 +340,7 @@ func (l *chanListener) Close() error {
 	return nil
 }
 
-func (l *chanListener) Addr() net.Addr { return l.s.listener.Addr() }
+func (l *chanListener) Addr() net.Addr { return l.address }
 
 const (
 	leasePath     = "/apis/coordination.k8s.io/v1/namespaces/kube-system/leases/"
@@ -751,6 +776,7 @@ type recorder struct {
 	mu        sync.Mutex
 	last      map[string]time.Time
 	intervals map[string][]time.Duration
+	etcd      map[string]int64
 }
 
 func (r *recorder) saw(kind, namespace string) {
@@ -764,18 +790,26 @@ func (r *recorder) saw(kind, namespace string) {
 	r.last[key] = now
 }
 
+func (r *recorder) etcdAsked(what string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.etcd != nil {
+		r.etcd[what]++
+	}
+}
+
 func (r *recorder) reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.intervals = map[string][]time.Duration{}
+	r.intervals, r.etcd = map[string][]time.Duration{}, map[string]int64{}
 }
 
-func (r *recorder) take() map[string][]time.Duration {
+func (r *recorder) take() (map[string][]time.Duration, map[string]int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := r.intervals
-	r.intervals = nil
-	return out
+	intervals, etcd := r.intervals, r.etcd
+	r.intervals, r.etcd = nil, nil
+	return intervals, etcd
 }
 
 var classes sync.Map
