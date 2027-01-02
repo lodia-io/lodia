@@ -316,6 +316,16 @@ func (m *member) say(word string) {
 	}
 }
 
+func (m *member) hides() {
+	m.t.Helper()
+	if err := os.Symlink(m.cfg.Own, m.cfg.Word+".new"); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.Rename(m.cfg.Word+".new", m.cfg.Word); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
 func empty(id string, goes bool) string {
 	if goes {
 		return `{"id":"` + id + `","from":"empty","go":true}`

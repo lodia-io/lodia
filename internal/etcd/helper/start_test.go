@@ -433,16 +433,7 @@ func TestAVolumeThatCannotBeUsedStartsNoEtcd(t *testing.T) {
 func TestAWordThatCannotBeReadIsNeitherObeyedNorAbsent(t *testing.T) {
 	t.Parallel()
 	m := newMember(t)
-	unreadable := func() {
-		t.Helper()
-		if err := os.Symlink(m.cfg.Own, m.cfg.Word+".new"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(m.cfg.Word+".new", m.cfg.Word); err != nil {
-			t.Fatal(err)
-		}
-	}
-	unreadable()
+	m.hides()
 	m.start()
 	eventually(t, "the page says what it waits for", func() bool { return strings.Contains(m.page().Waits, m.cfg.Word) })
 	time.Sleep(5 * m.times.look)
@@ -452,7 +443,7 @@ func TestAWordThatCannotBeReadIsNeitherObeyedNorAbsent(t *testing.T) {
 
 	m.say(empty(wordA, false))
 	m.await(etcdpage.StateTried)
-	unreadable()
+	m.hides()
 	eventually(t, "the page says what it waits for", func() bool { return strings.Contains(m.page().Waits, m.cfg.Word) })
 	time.Sleep(5 * m.times.look)
 	if page := m.page(); page.State != etcdpage.StateTried || page.Word != wordA || len(m.launches()) > 0 {

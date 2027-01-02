@@ -113,6 +113,8 @@ func TestWhatATrialLeftIsSettledAtTheNextLook(t *testing.T) {
 		{name: "a finished trial, and another word that does not hold", has: []func(*member){data, tried(false)}, word: word(wordC, wordC, true), state: etcdpage.StateFailed, failed: "gives up", gone: []string{trialB}},
 		{name: "a finished trial over data that its word does not give up", done: true, has: []func(*member){data, tried(false)}, word: word(wordB, "", true), state: etcdpage.StateFailed, failed: "gives up none"},
 
+		{name: "a finished trial, and go over what is left of a cluster that has lived here", done: true, has: []func(*member){func(m *member) { m.notes(m.claim, wordA) }, remains, tried(false)}, word: word(wordB, "", true), state: etcdpage.StateFailed, failed: "has lived here"},
+
 		{name: "a directory without facts", has: []func(*member){data, older, func(m *member) { m.holds(trialB+"/restored", wordB) }}, word: word(wordB, wordA, true), trial: wordB, gone: []string{trialB}},
 		{name: "a directory without facts, and no word", has: []func(*member){data, older, func(m *member) { m.holds(trialB+"/restored", wordB) }}, word: none, runs: wordA, gone: []string{trialB}},
 		{name: "facts without a directory", has: []func(*member){data, func(m *member) { m.foundB(false) }}, word: word(wordB, wordA, true), trial: wordB, gone: []string{trialB}},

@@ -344,6 +344,12 @@ func TestASaveIsTriedAndStartsItsClusterWithGo(t *testing.T) {
 	})
 	m.tries(wordA, s, 0)
 	m.isDown()
+	said := strings.Join(m.recorded("output"), "")
+	for _, by := range []string{"restored snapshot", "ready to serve client requests"} {
+		if !strings.Contains(said, by) {
+			t.Errorf("the container's log lacks %q, want what the trial's programs say:\n%s", by, said)
+		}
+	}
 	m.isGone(file)
 	m.nothingRuns()
 	if own := sums(t, m.cfg.Own); len(own) > 0 {
@@ -837,6 +843,25 @@ func TestAWordThatIsTakenOffEndsItsTrialAndTheMemberRunsOn(t *testing.T) {
 				m.noEtcdsMet()
 			})
 		}
+	}
+}
+
+func TestAWordThatCannotBeReadForAMomentEndsNoTrial(t *testing.T) {
+	t.Parallel()
+	s := aSave(t)
+	m := newMember(t)
+	m.stands("etcdutl", paused+"\n"+waits+restores, testetcd.EngineBinary(t))
+	m.fetch(wordA, s.raw)
+	m.say(written(s.word(wordA, false)))
+	m.start()
+	eventually(t, "the restore has begun", m.pausedYet)
+	m.hides()
+	time.Sleep(20 * m.times.hurry)
+	m.say(written(s.word(wordA, false)))
+	m.goesOn()
+	m.tries(wordA, s, 0)
+	if restores := m.recorded("restores"); len(restores) != 1 {
+		t.Errorf("etcdutl ran as %q, want the one trial to go on", restores)
 	}
 }
 
