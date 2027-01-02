@@ -20,7 +20,7 @@ func whole() etcd.Records {
 		Born: new(etcdpage.ID(0xa1)),
 		Formed: &etcd.Formed{Cluster: 0xa1, From: etcdpage.FromEmpty, Minor: "3.7", Voters: []etcd.Voter{{Name: "dev-etcd-0", ID: 0xb2}}, Joins: []etcd.Join{
 			{Name: "dev-etcd-1", ID: 0xc3, Added: time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)}, {Name: "dev-etcd-2"},
-		}},
+		}, Ends: &etcd.Ending{Name: "dev-etcd-0", Pod: "pod-1"}},
 		Seeding: &etcd.Seeding{From: etcdpage.FromEmpty, Member: "dev-etcd-0", Words: []string{"first", "second"}, Go: "pod-1"},
 		Says: &etcd.Says{
 			Members: []etcd.MemberSays{{Name: "dev-etcd-0", Pod: "pod-1", State: etcdpage.StateRuns, ID: new(etcdpage.ID(0xb2)), Votes: true, Serves: true, Revision: "dev-etcd-5d", Says: "nothing"}},
@@ -34,7 +34,7 @@ func whole() etcd.Records {
 var wholeWritten = map[string]string{
 	"lodia.io/etcd-born": `00000000000000a1`,
 	"lodia.io/etcd-formed": `{"cluster":"00000000000000a1","from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}],` +
-		`"joins":[{"name":"dev-etcd-1","id":"00000000000000c3","added":"2027-01-01T12:00:00Z"},{"name":"dev-etcd-2"}]}`,
+		`"joins":[{"name":"dev-etcd-1","id":"00000000000000c3","added":"2027-01-01T12:00:00Z"},{"name":"dev-etcd-2"}],"ends":{"name":"dev-etcd-0","pod":"pod-1"}}`,
 	"lodia.io/etcd-seeding": `{"from":"empty","member":"dev-etcd-0","words":["first","second"],"go":"pod-1"}`,
 	"lodia.io/etcd-says": `{"members":[{"name":"dev-etcd-0","pod":"pod-1","state":"Runs","id":"00000000000000b2","votes":true,"serves":true,"revision":"dev-etcd-5d","says":"nothing"}],` +
 		`"cluster":"00000000000000a1","alarms":["NOSPACE"],"started":{"cluster":"00000000000000a1","from":"empty","member":"dev-etcd-0","word":"second"},"waits":"nobody"}`,
@@ -65,7 +65,7 @@ func TestARecordOfTheMembersControllerThatCannotBeReadIsAnErrorThatNamesItsKey(t
 		values []string
 	}{
 		"lodia.io/etcd-born": {"is not an ID of 16 lower-case hex digits", []string{``, `a1`, `00000000000000A1`, `null`, `{}`}},
-		"lodia.io/etcd-formed": {`it is not a JSON object with "cluster", "from", "minor" and "voters", each with "name" and "id", and with the "name" of each of "joins" and both its "id" and "added" or neither`, []string{
+		"lodia.io/etcd-formed": {`it is not a JSON object with "cluster", "from", "minor" and "voters", each with "name" and "id", and with the "name" of each of "joins" and both its "id" and "added" or neither, and with the "name" and the "pod" of "ends"`, []string{
 			``, `null`, `[]`, `{}`, `{"cluster":`,
 			`{"from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}]}`,
 			`{"cluster":161,"from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}]}`,
@@ -77,6 +77,8 @@ func TestARecordOfTheMembersControllerThatCannotBeReadIsAnErrorThatNamesItsKey(t
 			`{"cluster":"00000000000000a1","from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}],"joins":[{}]}`,
 			`{"cluster":"00000000000000a1","from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}],"joins":[{"name":"dev-etcd-1","id":"00000000000000c3"}]}`,
 			`{"cluster":"00000000000000a1","from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}],"joins":[{"name":"dev-etcd-1","added":"2027-01-01T12:00:00Z"}]}`,
+			`{"cluster":"00000000000000a1","from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}],"ends":{"name":"dev-etcd-0"}}`,
+			`{"cluster":"00000000000000a1","from":"empty","minor":"3.7","voters":[{"name":"dev-etcd-0","id":"00000000000000b2"}],"ends":{"pod":"pod-1"}}`,
 		}},
 		"lodia.io/etcd-seeding": {`it is not a JSON object with "from", "member" and "words"`, []string{
 			`null`, `{}`, `{"member":"dev-etcd-0","words":["first"]}`, `{"from":"empty","words":["first"]}`, `{"from":"empty","member":"dev-etcd-0"}`, `{"from":"empty","member":"dev-etcd-0","words":[""]}`,
