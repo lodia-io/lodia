@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"maps"
 	"path"
 	"slices"
 	"time"
@@ -26,12 +27,32 @@ const (
 	gone = time.Minute
 )
 
+// nowhere is a size that no object has.
+const nowhere = -1
+
+// saves lists what the agent knows of a cluster's directory: a save whose Put failed is none to it, whatever the store holds under its name.
+// It forgets such a name once the store lists none, or the whole of a save whose last answer alone was lost.
+func (a *Agent) saves(ctx context.Context, b *bucket, cluster etcdpage.ID) ([]objectstore.Save, map[string]int64, error) {
+	saves, sizes, err := b.saves(ctx, cluster)
+	if err != nil {
+		return nil, nil, err
+	}
+	maps.DeleteFunc(a.unmade, func(key string, whole int64) bool {
+		held, listed := sizes[key]
+		return !listed || held == whole
+	})
+	return slices.DeleteFunc(saves, func(s objectstore.Save) bool {
+		_, failed := a.unmade[s.Key()]
+		return failed
+	}), sizes, nil
+}
+
 func (a *Agent) list(ctx context.Context, v view) error {
 	b, err := a.cfg.Store.open()
 	if err != nil {
 		return err
 	}
-	saves, _, err := b.saves(ctx, v.cluster)
+	saves, _, err := a.saves(ctx, b, v.cluster)
 	if err != nil {
 		return err
 	}
@@ -81,7 +102,7 @@ func (a *Agent) retain(ctx context.Context, v view) error {
 	if err != nil {
 		return err
 	}
-	saves, _, err := b.saves(ctx, v.cluster)
+	saves, _, err := a.saves(ctx, b, v.cluster)
 	if err != nil {
 		return err
 	}

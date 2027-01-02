@@ -445,6 +445,17 @@ func TestASaveWhoseLastCallGotNoAnswerCountsByTheListing(t *testing.T) {
 	}
 }
 
+func TestASaveWhoseLastCallGotNoAnswerCountsByALaterListing(t *testing.T) {
+	w, _ := beside(t, nil)
+	w.store.Next("CompleteMultipartUpload", slices.Repeat([]storetest.Fault{{Answer: true, Cut: true}}, 5)...)
+	w.store.Next("ListObjectsV2", storetest.Fault{}, storetest.Fault{Status: http.StatusForbidden, Code: "AccessDenied"})
+	w.start()
+	page := w.await("the save is there", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Failed.Save == nil })
+	if objects := w.objects(); !slices.Equal(objects, []string{page.Newest.Object}) || count(w.store.Operations(), "CreateMultipartUpload") != 1 {
+		t.Errorf("the store has %q after %q, want the one save that the page names", objects, w.store.Operations())
+	}
+}
+
 func TestASaveEndsWithTheCredentialsThatItBeganWith(t *testing.T) {
 	w, _ := beside(t, nil)
 	hold := make(chan struct{})

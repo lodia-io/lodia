@@ -35,8 +35,8 @@ type Upload struct {
 	Started time.Time
 }
 
-// ErrOutcomeUnknown is of a Put after which the object, or a part under its name, may be in the store, or come to be there later.
-// A listing says what is there, and of which size.
+// ErrOutcomeUnknown is of a Put whose last request got no answer that tells, and which took no object back.
+// The object may be in the store, or come to be there later: it is whole where a listing shows all that was sent.
 var ErrOutcomeUnknown = errors.New("nobody can tell whether the object arrived")
 
 const partSize = 16 << 20
@@ -62,11 +62,12 @@ func (h *Handle) full(key string) (string, error) {
 	return full, nil
 }
 
-// Put puts what r gives until io.EOF, in parts of 16 MiB, each held in memory to be resent.
-// It returns nil only once the store has the whole object, and else leaves neither object nor upload, or says which.
-// An upload whose beginning got no answer stays, and a late part can bring back an ended one: list them again
+// Put puts what r gives until io.EOF, in parts of 16 MiB held in memory.
+// It returns nil only once the store has the whole object, else leaves nothing or says what.
+// Untold stay an upload whose beginning got no answer, and an unanswered part that Google took for the whole.
+// A late part can bring back an ended upload: list them again
 // (https://docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html).
-// It closes r, if an io.Closer, once it reads no more. A read that blocks holds it past ctx.
+// It closes an io.Closer once it reads no more. A read that blocks holds it past ctx.
 func (h *Handle) Put(ctx context.Context, key string, r io.Reader) error {
 	from := &source{Reader: r, key: key}
 	defer from.letGo()

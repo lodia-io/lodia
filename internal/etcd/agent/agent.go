@@ -63,6 +63,8 @@ type Agent struct {
 	// What follows belongs to the passes alone.
 
 	left []leftover
+	// unmade are the saves whose Put failed, by their keys, with the size that makes one a save after all, or nowhere.
+	unmade map[string]int64
 	// tidied is when the retention went through, for the era that it was in.
 	tidied    time.Time
 	tidiedEra int
@@ -111,6 +113,7 @@ func New(cfg Config, log *slog.Logger) (*Agent, error) {
 		cfg: cfg, log: log, member: &member{host: at.Host, files: cfg.Files},
 		plan:  plan{schedule: schedule, shift: shift(cfg.Store.ControlPlane), period: cfg.Period},
 		every: time.Second, now: time.Now, wall: func() time.Time { return time.Now().UTC().Round(0) },
+		unmade: map[string]int64{},
 	}, nil
 }
 

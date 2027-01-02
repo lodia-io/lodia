@@ -13,7 +13,8 @@ import (
 
 // backend is a bucket of one provider. It takes whole keys, and returns a Refused for a failure that no retry would help.
 type backend interface {
-	// put returns nil only once the store has all that r gives until io.EOF, and ErrOutcomeUnknown where nobody can tell.
+	// put returns nil only once the store has all that r gives until io.EOF.
+	// It returns ErrOutcomeUnknown only where the last request got no answer that tells, and it took no object back.
 	put(ctx context.Context, key string, r *source) error
 	// get returns a length below zero where the store does not say it.
 	get(ctx context.Context, key string) (io.ReadCloser, int64, error)

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,13 +87,17 @@ func TestARefusalOfGooglesIsOnThePageWithoutTheAccount(t *testing.T) {
 }
 
 func TestASaveOfWhichGoogleTookAPartForTheWholeIsNotCounted(t *testing.T) {
+	const stays = "objects.insert: the store answered a part with an object; the object that it left was not deleted: forbidden: no right to delete"
+	refuse := []storetest.Fault{{Status: http.StatusForbidden, Code: "forbidden", Says: "no right to delete"}}
 	for name, c := range map[string]struct {
-		faults []storetest.Fault
-		left   int
-		words  string
+		database int
+		faults   []storetest.Fault
+		left     int
+		words    string
 	}{
-		"and the part is taken back": {nil, 0, "objects.insert: the store answered a part with an object"},
-		"and the part stays":         {[]storetest.Fault{{Status: http.StatusForbidden, Code: "forbidden", Says: "no right to delete"}}, 1, "objects.insert: the store answered a part with an object; the object that it left was not deleted: forbidden: no right to delete"},
+		"and the part is taken back":                         {20 << 20, nil, 0, "objects.insert: the store answered a part with an object"},
+		"and the part stays":                                 {20 << 20, refuse, 1, stays},
+		"and the part stays, with all that etcd was to send": {16<<20 - 200, refuse, 1, stays},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := storetest.NewGCS(t, "saves")
@@ -100,7 +105,7 @@ func TestASaveOfWhichGoogleTookAPartForTheWholeIsNotCounted(t *testing.T) {
 				r.Header.Del("Content-Range")
 				store.ServeHTTP(w, r)
 			}))
-			etcd.set(func(f *fakeEtcd) { f.database = random(20 << 20) })
+			etcd.set(func(f *fakeEtcd) { f.database = random(c.database) })
 			store.Next("Delete", c.faults...)
 			w.start()
 			w.await("the member leads", func(p etcdpage.Saves) bool { return p.Leads })
@@ -113,6 +118,93 @@ func TestASaveOfWhichGoogleTookAPartForTheWholeIsNotCounted(t *testing.T) {
 			}
 			if left := store.Left(); len(left) != c.left {
 				t.Errorf("the store keeps %v, want %d", left, c.left)
+			}
+		})
+	}
+}
+
+func TestAWholeSaveWhoseDeletionGotNoAnswerIsNotCounted(t *testing.T) {
+	w, _, store := onGoogle(t)
+	answers := 0
+	store.Replace["Last"] = func(body string) string {
+		if answers++; answers > 1 {
+			return body
+		}
+		return strings.Replace(body, `"size":"`, `"size":"9`, 1)
+	}
+	store.Next("Delete", slices.Repeat([]storetest.Fault{{Cut: true}}, 3)...)
+	w.start()
+	w.await("the save ended", func(p etcdpage.Saves) bool { return p.Failed.Save != nil || p.Newest != nil })
+	store.Await(t, "List", 2)
+	time.Sleep(200 * time.Millisecond)
+	page, err := w.get()
+	left := store.Left()
+	if err != nil || page.Failed.Save == nil || page.Newest != nil || !page.Current.IsZero() || len(left) != 1 {
+		t.Fatalf("the store keeps %v, and the page is %s, %v; want the whole save, whose deletion may still come, and no word of it but the failure", left, text(page), err)
+	}
+	store.DropCurrent(strings.Fields(left[0])[1])
+	w.clock.pass(time.Minute)
+	page = w.await("the next save is done", func(p etcdpage.Saves) bool { return p.Newest != nil })
+	if left := store.Left(); len(left) != 1 || !strings.Contains(left[0], page.Newest.Object) {
+		t.Errorf("the store keeps %v, want %s", left, page.Newest.Object)
+	}
+}
+
+func TestAHalfThatAFailedSaveLeftIsNoneToTheAgentThatMadeIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		operation string
+		faults    []storetest.Fault
+	}{
+		"its deletion was refused":          {"Delete", []storetest.Fault{{Status: http.StatusForbidden, Code: "forbidden"}}},
+		"the answers to the part were lost": {"Last", slices.Repeat([]storetest.Fault{{Answer: true, Cut: true}}, 3)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := storetest.NewGCS(t, "saves")
+			var drops atomic.Bool
+			drops.Store(true)
+			w, etcd := before(t, store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if drops.Load() {
+					r.Header.Del("Content-Range")
+				}
+				store.ServeHTTP(w, r)
+			}))
+			etcd.set(func(f *fakeEtcd) { f.database = random(20 << 20) })
+			w.plan.period = time.Second
+			now := time.Now()
+			var old []string
+			for i := range int64(4) {
+				old = append(old, key(fakeCluster, i+1, now.Add(time.Duration(i-10)*time.Minute), objectstore.CausePeriod))
+				store.Put(ownPrefix + "/" + old[i])
+			}
+			store.Next(c.operation, c.faults...)
+			w.start()
+			w.await("the save failed", func(p etcdpage.Saves) bool { return p.Failed.Save != nil })
+			half := slices.DeleteFunc(store.Left(), func(entry string) bool { return !strings.Contains(entry, "/0000000000000000007-") })
+			if len(half) != 1 {
+				t.Fatalf("the store keeps %v of the save that failed, want one half", half)
+			}
+			isNone := func(page etcdpage.Saves) {
+				if page.Newest.Object != old[3] || !page.Current.Equal(page.Newest.Time) || page.Failed.Save == nil {
+					t.Errorf("the page is %s, want %s as the newest save, nothing known since, and the failure", text(page), old[3])
+				}
+			}
+			isNone(w.await("the save failed again", func(p etcdpage.Saves) bool { return p.Failed.Save != nil && p.Failed.Save.Count > 1 }))
+			etcd.leads(false)
+			w.await("the member does not lead", func(p etcdpage.Saves) bool { return !p.Leads })
+			etcd.leads(true)
+			isNone(w.await("the directory is read again", func(p etcdpage.Saves) bool { return p.Read }))
+			drops.Store(false)
+			page := w.await("the next save is done", func(p etcdpage.Saves) bool { return p.Newest != nil && p.Newest.Revision == 7 })
+			want := []string{strings.Fields(half[0])[1], ownPrefix + "/" + old[2], ownPrefix + "/" + old[3], ownPrefix + "/" + page.Newest.Object}
+			w.await("the retention went through", func(etcdpage.Saves) bool { _, there := store.Object(ownPrefix + "/" + old[1]); return !there })
+			w.stop()
+			var left []string
+			for _, entry := range store.Left() {
+				left = append(left, strings.Fields(entry)[1])
+			}
+			if slices.Sort(left); !slices.Equal(left, slices.Sorted(slices.Values(want))) {
+				t.Errorf("the store keeps %q, want %q: the three newest saves, and the half as it is", left, want)
 			}
 		})
 	}

@@ -402,8 +402,8 @@ func TestAnObjectThatIsNotWhatWasPutIsTakenBack(t *testing.T) {
 		f.Next("Delete", storetest.Fault{Status: http.StatusForbidden, Code: "forbidden", Says: "no right to delete"})
 		err := withoutItsRange(t, f, func(*http.Request) {}).Put(t.Context(), savedKey, bytes.NewReader(large))
 		left := f.Left()
-		if !errors.Is(err, objectstore.ErrOutcomeUnknown) || len(left) != 1 {
-			t.Fatalf("got %v, and the store keeps %v; want a doubt and the one object", err, left)
+		if errors.Is(err, objectstore.ErrOutcomeUnknown) || len(left) != 1 {
+			t.Fatalf("got %v, and the store keeps %v; want the one object and no doubt", err, left)
 		}
 		generation := strings.Fields(left[0])[2]
 		if want := "the object " + generation + " of " + savedKey + " was not deleted: forbidden: no right to delete"; !strings.Contains(err.Error(), want) {
@@ -424,8 +424,8 @@ func TestAnObjectThatIsNotWhatWasPutIsTakenBack(t *testing.T) {
 			_, _ = io.WriteString(w, "<html>welcome</html>")
 			return true
 		})
-		if err := opened(t, l, c).Put(t.Context(), savedKey, bytes.NewReader(large)); !errors.Is(err, objectstore.ErrOutcomeUnknown) {
-			t.Errorf("got %v, want an error that says that nobody can tell", err)
+		if err := opened(t, l, c).Put(t.Context(), savedKey, bytes.NewReader(large)); err == nil || errors.Is(err, objectstore.ErrOutcomeUnknown) {
+			t.Errorf("got %v, want a failure without a doubt, since the last call never went out", err)
 		}
 		holds(t, f, 1)
 	})
@@ -443,9 +443,21 @@ func TestAnObjectThatIsNotWhatWasPutIsTakenBack(t *testing.T) {
 		p := gcsOver(t, f)
 		smaller(p)
 		p.Next("Last", storetest.Fault{Answer: true, Cut: true})
-		if err := p.open(t).Put(t.Context(), savedKey, bytes.NewReader(small)); !errors.Is(err, objectstore.ErrOutcomeUnknown) {
-			t.Errorf("got %v, want the doubt that the first try left", err)
+		if err := p.open(t).Put(t.Context(), savedKey, bytes.NewReader(small)); err == nil || errors.Is(err, objectstore.ErrOutcomeUnknown) {
+			t.Errorf("got %v, want a failure without a doubt", err)
 		}
+		holds(t, f, 0)
+	})
+	t.Run("an object of another size whose deletion gets no answer", func(t *testing.T) {
+		f := storetest.NewGCS(t, bucket)
+		p := gcsOver(t, f)
+		smaller(p)
+		p.Next("Delete", times(3, storetest.Fault{Cut: true})...)
+		err := p.open(t).Put(t.Context(), savedKey, bytes.NewReader(small))
+		if err == nil || errors.Is(err, objectstore.ErrOutcomeUnknown) || !strings.Contains(err.Error(), " was not deleted: ") {
+			t.Errorf("got %v, want a failure without a doubt that names what is left", err)
+		}
+		holds(t, f, 1)
 	})
 	t.Run("once its reader is closed", func(t *testing.T) {
 		r := &closer{Reader: bytes.NewReader(large), closed: make(chan struct{})}
